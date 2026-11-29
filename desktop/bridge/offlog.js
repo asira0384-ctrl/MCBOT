@@ -92,7 +92,7 @@ function connect(a){
  if(registered && !/regist/i.test(title) && a.create){log(a,'登録送信後、ログイン画面を受信');}
  const fields=f.content.map(x=>String(x.text).replace(/§./g,'').trim().toLowerCase());
  if(!['username','password'].every(x=>fields.filter((v,i)=>v===x&&f.content[i].type==='input').length===1))return log(a,'入力欄を識別できません');
- value=f.content.map((x,i)=>{if(x.type==='label')return null;if(x.type==='toggle')return x.default===true;if(x.type==='input'&&fields[i]==='username')return a.id;if(x.type==='input'&&fields[i]==='password')return open(a);throw Error()});
+ value=f.content.map((x,i)=>{if(x.type==='label')return null;if(x.type==='toggle')return x.default===true;if(x.type==='input'&&fields[i]==='username')return /regist/i.test(title)||a.id.endsWith('_001')?a.id:a.id+'_001';if(x.type==='input'&&fields[i]==='password')return open(a);throw Error()});
  if(/regist/i.test(title)){registered=true;log(a,'登録情報を送信');}
  else {sent=true;}
  }else return log(a,'unrecognized form');
