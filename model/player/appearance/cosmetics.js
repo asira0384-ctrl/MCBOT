@@ -10,7 +10,13 @@ function imported(d){
 function attach(m,id,b){
  const c=b.client,cache=new Map(),names=new Map();let timer,last='',idx=0;
  const cfg=()=>m.store.bot(id).cosmetic||{};
- const updateFace=s=>{const f=require('./skin-face').face(s?.skin_data||s);if(f)b.hudFace=f;};
+ const updateFace=s=>{const f=require('./skin-face').face(s?.skin_data||s);if(f){b.hudFace=f;const v=s.skin_data||s,w=Number(v.width),h=Number(v.height),buf=Buffer.from(v.data,typeof v.data==='string'?'base64':undefined);
+ // Sample the six back-facing body surfaces for the chase camera.
+ const surfaces=[[24,8,8,8],[32,20,8,12],[52,20,4,12],[44,52,4,12],[12,20,4,12],[28,52,4,12]];
+ b.pilotBody=surfaces.map(([u,v,a,c],i)=>Array.from({length:a*c},(_,j)=>{
+ if(h===w/2&&i===3){u=52;v=20;}if(h===w/2&&i===5){u=12;v=20;}
+ const k=4*(Math.floor((v+Math.floor(j/a))*w/64)*w+Math.floor((u+j%a)*w/64));
+ return (buf[k]<<16)|(buf[k+1]<<8)|buf[k+2];}));}};
  function send(s){if(!s||!b.connected||b.ended||!c.profile?.uuid)return false;c.queue('player_skin',{uuid:c.profile.uuid,skin:s,skin_name:s.skin_id,old_skin_name:last,is_verified:false});updateFace(s);last=s.skin_id;return true;}
  function apply(){const v=cfg();return send(v.target?cache.get(norm(v.target)):v.image?imported(v.image):null);}
  function tick(){if(!b.connected||b.dead||b.ended)return;idx=(idx+1+Math.floor(Math.random()*(emotes.length-1)))%emotes.length;c.queue('emote',{entity_id:BigInt(b._runtimeEntityId),emote_id:emotes[idx],emote_length_ticks:0,xuid:String(c.profile?.xuid||''),platform_id:'',flags:0});}

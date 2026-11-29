@@ -7,14 +7,29 @@ std::string pilotBinding(const std::string& name){
 }
 void drawPilotScene(Graphics& g,float left,float top,float width,float height){
  if(!pilotScene.value("connected",false)){txt(g,"Waiting for live terrain",left,top,width,36,theme("Text"),13);return;}
- constexpr int rw=192,rh=112;
+ const int rw=std::clamp(int(width*.45f),240,800),rh=std::clamp(int(rw*height/width),128,650);
  const auto& scene=pilotScene;
  int n=scene.value("width",0),h=scene.value("height",0);
  if(n<=0||n>64||h<=0||h>32)return;
- auto cells=scene.at("cells").get<std::vector<int>>();
+ static std::vector<int> cells;static unsigned cached=~0u;
+ static std::vector<std::vector<unsigned>> atlas;
+ if(cached!=pilotRevision){cached=pilotRevision;cells=scene.at("cells").get<std::vector<int>>();atlas.clear();
+ for(auto& entry:scene.at("palette")){auto name=entry.get<std::string>();auto base=terrain(name);
+ if(name.find("obsidian")!=std::string::npos)base=Color(255,44,30,69);
+ else if(name.find("netherrack")!=std::string::npos)base=Color(255,119,45,44);
+ else if(name.find("end_stone")!=std::string::npos)base=Color(255,215,216,157);
+ else if(name.find("blackstone")!=std::string::npos)base=Color(255,51,43,52);
+ else if(name.find("dirt")!=std::string::npos)base=Color(255,134,94,62);
+ else if(name.find("planks")!=std::string::npos)base=Color(255,172,135,86);
+ else if(name.find("lava")!=std::string::npos)base=Color(255,240,103,19);
+ else if(name.find("nether_brick")!=std::string::npos)base=Color(255,62,32,38);std::vector<unsigned> tex(256);
+ for(int j=0;j<16;j++)for(int i=0;i<16;i++){unsigned seed=(i*73856093u)^(j*19349663u);seed^=seed>>13;double v=.78+(seed%40)*.01;
+ if(name.find("obsidian")!=std::string::npos)v=(.45+((i+j*2+(seed%3))%11<3?.85:.2))*v;
+ if(name.find("brick")!=std::string::npos&&(j%5==0||(i+(j/5)*4)%9==0))v*=.60;
+ if(name.find("plank")!=std::string::npos)v*=j%4==0?.56:1.;
+ auto ch=[&](int c){return unsigned(std::clamp(int(c*v),0,255));};
+ tex[j*16+i]=(ch(base.GetRed())<<16)|(ch(base.GetGreen())<<8)|ch(base.GetBlue());}atlas.push_back(std::move(tex));}}
  if(cells.size()!=size_t(n*n*h))return;
- std::vector<Color> colors;
- for(auto& name:scene.at("palette"))colors.push_back(terrain(name.get<std::string>()));
  int ox=scene.value("x",0),oy=scene.value("y",0),oz=scene.value("z",0);
  auto at=[&](double x,double y,double z){
   int i=(int)std::floor(x)-ox,j=(int)std::floor(y)-oy,k=(int)std::floor(z)-oz;
@@ -22,6 +37,11 @@ void drawPilotScene(Graphics& g,float left,float top,float width,float height){
  };
  const auto& pos=scene.at("position");
  double px=number(pos,"x"),py=number(pos,"y"),pz=number(pos,"z");
+ static double viewX=0,viewY=0,viewZ=0;static ULONGLONG lastFrame=0;
+ auto now=GetTickCount64();double blend=1-std::exp(-double(now-lastFrame)/68.);
+ if(!lastFrame||std::hypot(px-viewX,pz-viewZ)>4||std::abs(py-viewY)>4)blend=1;
+ viewX+=(px-viewX)*blend;viewY+=(py-viewY)*blend;viewZ+=(pz-viewZ)*blend;lastFrame=now;
+ px=viewX;py=viewY;pz=viewZ;
  double sy=std::sin(pilotYaw),cy=std::cos(pilotYaw),sp=std::sin(pilotPitch),cp=std::cos(pilotPitch);
  double ex=px,ey=py+1.62,ez=pz;
  if(pilotThird)for(int step=1;step<=15;step++){
@@ -32,18 +52,24 @@ void drawPilotScene(Graphics& g,float left,float top,float width,float height){
  Bitmap frame(rw,rh,PixelFormat32bppARGB);BitmapData bits;
  Rect rect(0,0,rw,rh);
  if(frame.LockBits(&rect,ImageLockModeWrite,PixelFormat32bppARGB,&bits)!=Ok)return;
- float depth[rw*rh];
+ std::vector<float> depth(rw*rh);
+ int dim=scene.value("dimension",0);
  for(int j=0;j<rh;j++)for(int i=0;i<rw;i++){
   double u=(i+.5-rw*.5)/(rh*.8),v=(rh*.5-j-.5)/(rh*.8);
   double dx=sy*(cp-v*sp)+cy*u,dy=sp+v*cp,dz=cy*(cp-v*sp)-sy*u;
-  unsigned argb=0xff4c7384;float distance=20;
-  for(float t=.12f;t<20;t+=.16f){
-   double x=ex+dx*t,y=ey+dy*t,z=ez+dz*t;int idx=at(x,y,z);
-   if(idx<=0||idx>=int(colors.size()))continue;
-   auto c=colors[idx];int pattern=((int)std::floor(x*5)^(int)std::floor(y*5)^(int)std::floor(z*5))&3;
-   double light=(.81+pattern*.055)*(1-t*.025);
-   argb=0xff000000|(unsigned(c.GetRed()*light)<<16)|(unsigned(c.GetGreen()*light)<<8)|unsigned(c.GetBlue()*light);
-   distance=t;break;
+  unsigned argb=dim==1?0xff49272b:0xff84b0d0;float distance=40;
+  int ix=int(std::floor(ex)),iy=int(std::floor(ey)),iz=int(std::floor(ez));
+  int ax=dx>0?1:-1,ay=dy>0?1:-1,az=dz>0?1:-1;
+  double hx=1/std::max(std::abs(dx),1e-9),hy=1/std::max(std::abs(dy),1e-9),hz=1/std::max(std::abs(dz),1e-9);
+  double tx=(ax==1?ix+1-ex:ex-ix)*hx,ty=(ay==1?iy+1-ey:ey-iy)*hy,tz=(az==1?iz+1-ez:ez-iz)*hz;
+  for(int step=0;step<90;step++){double t;int side;
+   if(tx<ty&&tx<tz){t=tx;tx+=hx;ix+=ax;side=0;}else if(ty<tz){t=ty;ty+=hy;iy+=ay;side=1;}else{t=tz;tz+=hz;iz+=az;side=2;}
+   int X=ix-ox,Y=iy-oy,Z=iz-oz;if(X<0||X>=n||Y<0||Y>=h||Z<0||Z>=n)break;
+   int id=cells[(Y*n+Z)*n+X];if(id<=0||id>=int(atlas.size()))continue;
+   double u=side==0?ez+dz*t:ex+dx*t,v=side==1?ez+dz*t:-(ey+dy*t);
+   auto col=atlas[id][(int(std::floor(v*16))&15)*16+(int(std::floor(u*16))&15)];
+   double shade=(side==1?(ay<0?1.:.62):side==0?.86:.73)*(1.-std::min(.27,t*.008));
+   argb=0xff000000|(unsigned(((col>>16)&255)*shade)<<16)|(unsigned(((col>>8)&255)*shade)<<8)|unsigned((col&255)*shade);distance=float(t);break;
   }
   depth[j*rw+i]=distance;
   reinterpret_cast<unsigned*>(static_cast<char*>(bits.Scan0)+j*bits.Stride)[i]=argb;
@@ -58,8 +84,15 @@ void drawPilotScene(Graphics& g,float left,float top,float width,float height){
   if(sx<0||sx>=rw||sz<0||sz>=rh||d>depth[int(sz)*rw+int(sx)]+.2)return;
   float x2=left+float(sx/rw)*width,y2=top+float(sz/rh)*height;
   float r=std::clamp(float(height/d*.026),3.f,32.f);
-  box(g,x2-r,y2-r,r*2,r*2,own?Color(255,85,225,183):Color(255,236,175,91),2);
-  txt(g,name,x2-28,y2-r-17,100,16,theme("Text"),10);
+  float unit=height*.8f/float(d)/16.f;
+  const int parts[][4]={{-4,-13,8,8},{-4,-5,8,12},{-8,-5,4,12},{4,-5,4,12},{-4,7,4,12},{0,7,4,12}};
+  for(int part=0;part<6;part++){auto& q=parts[part];
+   if(own&&scene.contains("skin")&&scene["skin"].is_array()&&scene["skin"].size()==6&&scene["skin"][part].size()==q[2]*q[3]){
+    for(int j=0;j<q[3];j++)for(int i=0;i<q[2];i++){SolidBrush brush(Color(0xff000000u|scene["skin"][part][j*q[2]+i].get<unsigned>()));
+     g.FillRectangle(&brush,x2+(q[0]+i)*unit,y2+(q[1]+j)*unit,unit+.4f,unit+.4f);}
+   }else box(g,x2+q[0]*unit,y2+q[1]*unit,q[2]*unit,q[3]*unit,part==0?Color(255,171,126,95):part<4?Color(255,57,129,135):Color(255,58,64,100),0);
+  }
+  if(!own)txt(g,name,x2-30,y2-unit*14-15,125,16,theme("Text"),10);
  };
  for(const auto& player:arrayMember(scene,"players"))marker(number(player,"x"),number(player,"y")+1,number(player,"z"),str(player,"name"),false);
  if(pilotThird)marker(px,py+1,pz,"Pilot",true);
@@ -69,7 +102,7 @@ void drawPilotScene(Graphics& g,float left,float top,float width,float height){
 void drawPilot(Graphics& g,float W,float H){
  box(g,0,42,W,H-42,Color(255,15,25,28),0);
  txt(g,"PILOT VIEW",22,53,220,28,Color(255,124,225,198),19);
- txt(g,"WASD move  /  Arrows look  /  F5 camera  /  T chat  /  "+pilotBinding("clickgui")+" for modules",22,84,W-44,25,theme("Text"),11);
+ txt(g,"Click to look  /  WASD move  /  Ctrl sprint  /  Space jump  /  F5 camera  /  T chat  /  "+pilotBinding("clickgui")+" for modules",22,84,W-44,25,theme("Text"),11);
  float width=std::max(32.f,W-44),height=std::max(32.f,H-180);
  drawPilotScene(g,22,115,width,height);
  float y=H-48;

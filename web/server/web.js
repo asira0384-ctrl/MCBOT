@@ -177,6 +177,15 @@ class WebControl{
     const route=pathname.slice('/api/desktop/'.length);
     if(route==='assistant'&&req.method==='POST'){this.mutate(req,session);const data=await body(req,32768);const result=await this.once(req,session,()=>require('../../desktop/bridge/desktop-assistant').chat(this,session,data));this.json(res,200,result);return;}
     if(route==='control'&&req.method==='POST'){this.mutate(req,session);const d=await body(req,65536),r=await this.once(req,session,()=>require('../../desktop/bridge/desktop-extra').apply(this,session,d));this.json(res,200,{ok:true,...r});this.requestPump();return;}
+    if(route==='pilot-input'&&req.method==='POST'){
+     this.mutate(req,session);
+     const d=await body(req,2048), ids=this.targets(d.target);
+     if(ids.length!==1)throw fail(400,'Select one bot');
+     const bot=this.manager.workers.get(ids[0])?.bot;
+     if(!bot?.connected)throw fail(409,'Bot disconnected');
+     require('../../desktop/bridge/pilot-scene').input(bot,d);
+     this.json(res,200,{ok:true,position:bot.entity.position});return;
+    }
     if(route==='pilot-scene'&&req.method==='GET'){
      const ids=this.targets(url.searchParams.get('target'));
      if(ids.length!==1)throw fail(400,'Select one bot');
