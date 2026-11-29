@@ -101,7 +101,7 @@ localDefs["HUDIGNGPT"]=J::array({R("Width",490,320,850),R("Height",350,240,700),
 localDefs["HUDMap"].push_back(R("Range",128,32,256,16));localDefs["HUDMap"].push_back(R("Y",127,-64,319));
 localOn={{"ClickGUI",true},{"Notification",true},{"Weather",true},{"ToggleSound",true},{"NameTags",true}};
 }
-std::atomic<bool> pilotView{false}; bool pilotMenu=false;std::string pilotCapture;
+std::atomic<bool> pilotView{false}; bool pilotMenu=false,pilotThird=false;double pilotYaw=0,pilotPitch=0;J pilotScene=J::object();std::string pilotCapture;
 std::atomic<bool> offlogView{false}; J offlineAccounts=J::array(); std::vector<std::string> offPages; std::map<std::string,std::pair<std::string,std::string>> offSubmitted; unsigned offPageSerial=0; std::string offlineRealm="2b2e",offlineId;
 void buildPanels(){panels.clear();if(prefs.contains("positions")&&!prefs["positions"].contains("Control")&&prefs["positions"].contains("Console"))prefs["positions"]["Control"]=prefs["positions"]["Console"];std::map<std::string,std::vector<std::string>>g;for(auto it=catalog.begin();it!=catalog.end();++it)g[it.value().value("group","Misc")].push_back(it.key());
 for(auto&[name,list]:g)for(auto it=list.begin();it!=list.end();)if(std::set<std::string>{"AutoTPA","Scaffold","CustomCommand","ChatQueue","Gemini","Greeter","AutoReply","ChatSuffix","Spam","TellSpam","ChatLog"}.count(*it))it=list.erase(it);else++it;
@@ -142,7 +142,12 @@ toast(r.value("ok",true)&&!job.module.empty()?job.module+(job.data.contains("ena
 if(!flowId.empty()&&!ready&&GetTickCount64()-flowPoll>800){flowPoll=GetTickCount64();auto r=api("/api/native/poll",{{"id",flowId},{"secret",flowSecret}});if(!r.value("pending",true)){csrf=r.value("csrf",csrf);auto a=r.contains("unlocked")?r:api("/api/desktop/access",{},false);finishDiscordLogin(a);flowId.clear();flowSecret.clear();}}
 
 if(ready&&GetTickCount64()-lastPoll>2000){changed=true;lastPoll=GetTickCount64();auto r=api("/api/desktop/state",{},false);std::lock_guard<std::recursive_mutex>l(dataMutex);state=r;csrf=r.value("csrf",csrf);if(offlogView)enqueue("/api/desktop/control",{{"action","offlog"},{"op","list"}},"off-list");}
-if(ready&&GetTickCount64()-lastMap>2200){lastMap=GetTickCount64();bool need=false;J bot;double size=128,y=127;{std::lock_guard<std::recursive_mutex>l(dataMutex);need=pilotView||localOn["HUDMap"];for(auto&b:arrayMember(state,"bots"))if(selectedBot(b)&&b.value("connected",false)){bot=b;break;}size=nv("HUDMap","Range",128);y=pilotView&&!bot.is_null()?std::floor(number(bot["position"],"y"))-1:nv("HUDMap","Y",127);}if(need&&!bot.is_null()){auto ws=api("/api/desktop/maps",{},false);std::string world;for(auto&w:ws["worlds"])if(w.value("host","")==bot["endpoint"].value("host",""))world=w["key"];if(!world.empty()){int x=(int)number(bot["position"],"x")-(int)size/2,z=(int)number(bot["position"],"z")-(int)size/2;auto r=api("/api/desktop/map?world="+world+"&dimension="+std::to_string(bot.value("dimension",0))+"&size="+std::to_string((int)size)+"&step=1&x="+std::to_string(x)+"&z="+std::to_string(z)+"&y="+std::to_string((int)y),{},false);std::lock_guard<std::recursive_mutex>l(dataMutex);mapData=r;changed=true;}}}
+if(ready&&pilotView&&GetTickCount64()-lastMap>650){
+ lastMap=GetTickCount64();std::string id;{std::lock_guard<std::recursive_mutex> lock(dataMutex);id=target;}
+ auto scene=api("/api/desktop/pilot-scene?target="+id,{},false);
+ std::lock_guard<std::recursive_mutex> lock(dataMutex);if(pilotView&&target==id){pilotScene=std::move(scene);changed=true;}
+}
+if(ready&&!pilotView&&GetTickCount64()-lastMap>2200){lastMap=GetTickCount64();bool need=false;J bot;double size=128,y=127;{std::lock_guard<std::recursive_mutex>l(dataMutex);need=pilotView||localOn["HUDMap"];for(auto&b:arrayMember(state,"bots"))if(selectedBot(b)&&b.value("connected",false)){bot=b;break;}size=nv("HUDMap","Range",128);y=pilotView&&!bot.is_null()?std::floor(number(bot["position"],"y"))-1:nv("HUDMap","Y",127);}if(need&&!bot.is_null()){auto ws=api("/api/desktop/maps",{},false);std::string world;for(auto&w:ws["worlds"])if(w.value("host","")==bot["endpoint"].value("host",""))world=w["key"];if(!world.empty()){int x=(int)number(bot["position"],"x")-(int)size/2,z=(int)number(bot["position"],"z")-(int)size/2;auto r=api("/api/desktop/map?world="+world+"&dimension="+std::to_string(bot.value("dimension",0))+"&size="+std::to_string((int)size)+"&step=1&x="+std::to_string(x)+"&z="+std::to_string(z)+"&y="+std::to_string((int)y),{},false);std::lock_guard<std::recursive_mutex>l(dataMutex);mapData=r;changed=true;}}}
 }catch(std::exception&e){if(job.kind=="form"){std::lock_guard<std::recursive_mutex>l(dataMutex);formSent.erase(job.data.value("token",""));}if(job.kind=="assistant"){std::lock_guard<std::recursive_mutex>l(dataMutex);aiBusy=false;aiAutoScroll=true;aiMessages.push_back({{"role","assistant"},{"text",e.what()}});}toast(e.what(),true);if(!job.module.empty()){std::lock_guard<std::recursive_mutex>l(dataMutex);optimistic.erase(job.module);moduleErrors[job.module]=e.what();}if(std::string(e.what()).find("DESKTOP_LOCKED")!=std::string::npos){ready=false;stage=0;PostMessage(hwnd,WM_APP+1,0,0);}}
 if(changed)PostMessage(hwnd,WM_APP+2,0,0);std::this_thread::sleep_for(std::chrono::milliseconds(60));}}
 float clipTop=-10000,clipBottom=10000;
@@ -320,7 +325,7 @@ void pickerPoint(float x,float y){if(pickerDrag=="sv"){picker.sat=std::clamp((x-
 void drawPicker(Graphics&g){if(!picker.open)return;float x=picker.x,y=picker.y;box(g,x,y,220,220,Color(253,30,28,40),5);hit(x,y,220,220,"block");txt(g,picker.k,x+12,y+8,178,20,theme("Text"),12);inlineButton(g,"×",x+195,y+4,20,"pickerclose");auto full=hsv(picker.hue,1,1);LinearGradientBrush base(PointF(x+12,y+30),PointF(x+208,y+30),Color(255,255,255),full);g.FillRectangle(&base,x+12,y+30,196.f,116.f);LinearGradientBrush shade(PointF(x+12,y+30),PointF(x+12,y+146),Color(0,0,0,0),Color(255,0,0,0));g.FillRectangle(&shade,x+12,y+30,196.f,116.f);Pen cross(Color(255,255,255),1.5);g.DrawEllipse(&cross,x+12+picker.sat*196-3,y+30+(1-picker.val)*116-3,6.f,6.f);hit(x+12,y+30,196,116,"picksv");for(int i=0;i<6;i++){LinearGradientBrush segment(PointF(x+12+i*196/6.f,y+158),PointF(x+12+(i+1)*196/6.f,y+158),hsv(i*60,1,1),hsv((i+1)*60%360,1,1));g.FillRectangle(&segment,x+12+i*196/6.f,y+158,196/6.f+1,13.f);}box(g,x+12+picker.hue/360*196-1,y+155,2,19,Color(255,255,255),0);hit(x+12,y+155,196,20,"pickhue");auto c=color(sv(picker.m,picker.k));box(g,x+12,y+186,32,20,c,2);if(!(editWnd&&editing.m==picker.m&&editing.k==picker.k))txt(g,sv(picker.m,picker.k),x+54,y+188,145,20,theme("Text"),12);hit(x+50,y+184,154,24,"text",picker.m,picker.k);}
 void drawChoices(Graphics&g){if(!choice.open)return;int count=std::min(8,(int)choice.options.size()),maxScroll=std::max(0,(int)choice.options.size()-count);choice.scroll=std::clamp(choice.scroll,0,maxScroll);choice.y=std::min(choice.y,(float)ch/(float)guiScale-count*25-8);box(g,choice.x,choice.y,choice.w,count*25+4,Color(253,30,28,40),3);hit(choice.x,choice.y,choice.w,count*25+4,"block");for(int i=0;i<count;i++){auto v=choice.options[choice.scroll+i];float y=choice.y+2+i*25;if(v==value(choice.m,choice.k))box(g,choice.x+2,y,choice.w-4,25,theme("On Fill",170),0);txt(g,v.is_string()?v.get<std::string>():v.dump(),choice.x+8,y+4,choice.w-16,20,theme("Text"),11);hit(choice.x+2,y,choice.w-4,25,"choice",choice.m,choice.k,v);}}
 void invoke(Hit h){auto m=h.m,k=h.k;
-if(h.type=="pilot-toggle"){if(!pilotView){auto chosen=bots();if(chosen.size()!=1||!chosen[0]->value("connected",false))throw std::runtime_error("Select one connected bot");mapData=J::object();mapTexture.reset();}pilotView=!pilotView;pilotMenu=false;pilotCapture.clear();return;}
+if(h.type=="pilot-toggle"){if(!pilotView){auto chosen=bots();if(chosen.size()!=1||!chosen[0]->value("connected",false))throw std::runtime_error("Select one connected bot");pilotScene=J::object();}pilotView=!pilotView;pilotMenu=false;pilotCapture.clear();return;}
 if(h.type=="pilot-send"){pilotChat();return;}
 if(h.type=="pilot-bind"){pilotCapture=m;return;}
 if(h.type=="pilot-module"){if(catalog.contains(m))sendModule(m,!on(m));return;}
@@ -429,6 +434,11 @@ case WM_ERASEBKGND:return 1;
 case WM_KEYDOWN:if(pilotView&&ready&&!(lp&(1LL<<30))){
  std::lock_guard<std::recursive_mutex> l(dataMutex);
  if(wp==VK_ESCAPE){if(!pilotCapture.empty())pilotCapture.clear();else if(pilotMenu)pilotMenu=false;else pilotView=false;}
+ else if(wp==VK_F5)pilotThird=!pilotThird;
+ else if(wp==VK_LEFT||wp==VK_RIGHT||wp==VK_UP||wp==VK_DOWN){
+  if(wp==VK_LEFT||wp==VK_RIGHT)pilotYaw+=wp==VK_RIGHT?.13:-.13;
+  else pilotPitch=std::clamp(pilotPitch+(wp==VK_UP?.09:-.09),-1.35,1.35);
+ }
  else if(wp=='T')startEdit(Hit{22,ch/(float)guiScale-48,std::max(20.f,cw/(float)guiScale-125),23,"text","Pilot","Message"});
  else if((wp>='A'&&wp<='Z')||(wp>='0'&&wp<='9')){
   std::string key(1,(char)wp);
@@ -440,9 +450,11 @@ case WM_KEYDOWN:if(pilotView&&ready&&!(lp&(1LL<<30))){
    auto chosen=bots();
    if(!bound&&!pilotMenu&&chosen.size()==1&&chosen[0]->value("connected",false)&&(key=="W"||key=="A"||key=="S"||key=="D")){
     auto& b=*chosen[0];int dim=b.value("dimension",0);
-    int x=(int)std::floor(number(b["position"],"x"))+(key=="D"?2:key=="A"?-2:0);
-    int y=(int)std::floor(number(b["position"],"y"));
-    int z=(int)std::floor(number(b["position"],"z"))+(key=="S"?2:key=="W"?-2:0);
+    auto p=pilotScene.value("position",b["position"]);
+    double forward=key=="W"?2:key=="S"?-2:0,right=key=="D"?2:key=="A"?-2:0;
+    int x=(int)std::floor(number(p,"x")+std::sin(pilotYaw)*forward+std::cos(pilotYaw)*right);
+    int y=(int)std::floor(number(p,"y"));
+    int z=(int)std::floor(number(p,"z")+std::cos(pilotYaw)*forward-std::sin(pilotYaw)*right);
     enqueue("/api/desktop/command",{{"target",target},{"command",std::string("goto walk ")+(dim==1?"nether":dim==2?"end":"overworld")+" "+std::to_string(x)+" "+std::to_string(y)+" "+std::to_string(z)}});
    }
   }
