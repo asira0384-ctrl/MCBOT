@@ -177,19 +177,20 @@ class WebControl{
     const route=pathname.slice('/api/desktop/'.length);
     if(route==='assistant'&&req.method==='POST'){this.mutate(req,session);const data=await body(req,32768);const result=await this.once(req,session,()=>require('../../desktop/bridge/desktop-assistant').chat(this,session,data));this.json(res,200,result);return;}
     if(route==='control'&&req.method==='POST'){this.mutate(req,session);const d=await body(req,65536),r=await this.once(req,session,()=>require('../../desktop/bridge/desktop-extra').apply(this,session,d));this.json(res,200,{ok:true,...r});this.requestPump();return;}
-    if(route==='pilot-input'&&req.method==='POST'){
+    if((route==='pilot-input'||route==='pilot-action')&&req.method==='POST'){
      this.mutate(req,session);
      const d=await body(req,2048), ids=this.targets(d.target);
      if(ids.length!==1)throw fail(400,'Select one bot');
      const bot=this.manager.workers.get(ids[0])?.bot;
      if(!bot?.connected)throw fail(409,'Bot disconnected');
+     if(route==='pilot-action'){await this.once(req,session,async()=>{await require('../../desktop/bridge/pilot-scene').action(bot,d);return {ok:true};});this.json(res,200,{ok:true});return;}
      require('../../desktop/bridge/pilot-scene').input(bot,d);
      this.json(res,200,{ok:true,position:bot.entity.position});return;
     }
     if(route==='pilot-scene'&&req.method==='GET'){
      const ids=this.targets(url.searchParams.get('target'));
      if(ids.length!==1)throw fail(400,'Select one bot');
-     this.json(res,200,require('../../desktop/bridge/pilot-scene').snapshot(this.manager,ids[0]));return;
+     this.json(res,200,await require('../../desktop/bridge/pilot-scene').snapshot(this.manager,ids[0]));return;
     }
     if(route==='catalog'&&req.method==='GET'){this.json(res,200,{catalog:require('../../desktop/bridge/desktop-modules').catalog});return;}
     if(route==='state'&&req.method==='GET'){this.renew(req,res,session);this.json(res,200,{...this.snapshot(),desktopModules:require('../../desktop/bridge/desktop-modules').snapshot(this.manager),csrf:session.csrf,profile:this.publicProfile(session),isOwner:(session.discordId||session.owner)===this.owner});return;}
