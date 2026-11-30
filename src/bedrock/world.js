@@ -60,8 +60,8 @@ class World {
   b.isAir=['air','cave_air','void_air'].includes(b.name);b.isLiquid=/^(flowing_)?(water|lava)$/.test(b.name);b.solid=b.boundingBox==='block'&&!b.isAir;b.isClimbable=['ladder','vine','scaffolding'].includes(b.name);if(this.blocks.size>=32768)this.blocks.clear();this.blocks.set(id,b);return b;
  }
  unknown(p,runtimeId){return {name:'unknown',runtimeId,position:p,boundingBox:'block',solid:true,isAir:false,isLiquid:false,diggable:false,hardness:-1};}
- trim(){const p=this.bot.entity?.position;if(!p)return;for(const k of this.columns.keys()){const[x,z]=k.split(',').map(Number);if(Math.abs(x-(p.x>>4))>(this.bot.config?.viewDistance||6)||Math.abs(z-(p.z>>4))>(this.bot.config?.viewDistance||6)){this.columns.delete(k);this.subchunkColumns.delete(k);for(let y=-4;y<20;y++)this.known.delete(`${x},${y},${z}`);}}
-  for(const k of this.refreshing.keys()){const[x,,z]=k.split(',').map(Number);if(Math.abs(x-(p.x>>4))>(this.bot.config?.viewDistance||6)||Math.abs(z-(p.z>>4))>(this.bot.config?.viewDistance||6))this.refreshing.delete(k);}
+ trim(){const p=this.bot.entity?.position;if(!p)return;for(const k of this.columns.keys()){const[x,z]=k.split(',').map(Number);if(Math.abs(x-(p.x>>4))>(this.bot.pilotViewDistance||this.bot.config?.viewDistance||6)||Math.abs(z-(p.z>>4))>(this.bot.pilotViewDistance||this.bot.config?.viewDistance||6)){this.columns.delete(k);this.subchunkColumns.delete(k);for(let y=-4;y<20;y++)this.known.delete(`${x},${y},${z}`);}}
+  for(const k of this.refreshing.keys()){const[x,,z]=k.split(',').map(Number);if(Math.abs(x-(p.x>>4))>(this.bot.pilotViewDistance||this.bot.config?.viewDistance||6)||Math.abs(z-(p.z>>4))>(this.bot.pilotViewDistance||this.bot.config?.viewDistance||6))this.refreshing.delete(k);}
   for(const k of this.overrides.keys()){const[x,,z]=k.split(',').map(Number);if(Math.abs(x-p.x)>112||Math.abs(z-p.z)>112){this.overrides.delete(k);this.overrideRevisions.delete(k);}}for(const k of this.blocks.keys()){const[x,,z]=k.split(',').map(Number);if(Math.abs(x-p.x)>112||Math.abs(z-p.z)>112)this.blocks.delete(k);}}
 }
 module.exports={World};

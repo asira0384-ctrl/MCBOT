@@ -19,13 +19,13 @@ struct PilotTiles{
 };
 void drawPilotScene(Graphics& g,float left,float top,float width,float height){
  if(!pilotScene.value("connected",false)){txt(g,"Waiting for live terrain",left,top,width,36,theme("Text"),13);return;}
- const int rw=std::clamp(int(width*.34f),240,640),rh=std::clamp(int(rw*height/width),128,650);
+ const int rw=std::clamp(int(width*.48f),320,850),rh=std::clamp(int(rw*height/width),128,650);
  const auto& scene=pilotScene;
  int n=scene.value("width",0),h=scene.value("height",0);
- if(n<=0||n>64||h<=0||h>32)return;
+ if(n<=0||n>97||h<=0||h>40)return;
  static std::vector<int> cells;static unsigned cached=~0u;
- static std::vector<std::vector<unsigned>> atlas;static PilotTiles tiles;static std::vector<std::array<int,3>> faces;
- if(cached!=pilotRevision){cached=pilotRevision;cells=scene.at("cells").get<std::vector<int>>();atlas.clear();faces.clear();
+ static std::vector<std::vector<unsigned>> atlas;static PilotTiles tiles;static std::vector<std::array<int,3>> faces;static std::vector<std::vector<std::array<double,6>>> geometry;
+ if(cached!=pilotRevision){cached=pilotRevision;if(scene.contains("runs")){cells.clear();const auto& runs=scene.at("runs");for(size_t i=0;i+1<runs.size();i+=2){int count=runs[i+1].get<int>();if(count<1||cells.size()+count>size_t(n*n*h))return;cells.insert(cells.end(),count,runs[i].get<int>());}}else cells=scene.at("cells").get<std::vector<int>>();atlas.clear();faces.clear();geometry.clear();if(scene.contains("shapes"))geometry=scene["shapes"].get<decltype(geometry)>();
  for(auto& entry:scene.at("palette")){auto name=entry.get<std::string>();auto base=terrain(name);auto found=tiles.lookup.find(name);faces.push_back(found==tiles.lookup.end()?std::array<int,3>{-1,-1,-1}:found->second);
  if(name.find("obsidian")!=std::string::npos)base=Color(255,44,30,69);
  else if(name.find("netherrack")!=std::string::npos)base=Color(255,119,45,44);
@@ -45,7 +45,11 @@ void drawPilotScene(Graphics& g,float left,float top,float width,float height){
  int ox=scene.value("x",0),oy=scene.value("y",0),oz=scene.value("z",0);
  auto at=[&](double x,double y,double z){
   int i=(int)std::floor(x)-ox,j=(int)std::floor(y)-oy,k=(int)std::floor(z)-oz;
-  return i>=0&&i<n&&j>=0&&j<h&&k>=0&&k<n?cells[(j*n+k)*n+i]:0;
+  if(i<0||i>=n||j<0||j>=h||k<0||k>=n)return 0;
+ const int id=cells[(j*n+k)*n+i];if(id<=0||size_t(id)>=geometry.size()||geometry[id].empty())return id;
+ x-=std::floor(x);y-=std::floor(y);z-=std::floor(z);
+ for(const auto& b:geometry[id])if(x>=b[0]&&y>=b[1]&&z>=b[2]&&x<b[3]&&y<b[4]&&z<b[5])return id;
+ return 0;
  };
  const auto& pos=scene.at("position");
  double px=number(pos,"x"),py=number(pos,"y"),pz=number(pos,"z");
@@ -62,10 +66,11 @@ void drawPilotScene(Graphics& g,float left,float top,float width,float height){
  double sy=std::sin(pilotYaw),cy=std::cos(pilotYaw),sp=std::sin(pilotPitch),cp=std::cos(pilotPitch);
  double ex=px,ey=py+1.62,ez=pz;
  if(pilotThird)for(int step=1;step<=15;step++){
-  double t=.2*step,x=px-sy*t,z=pz-cy*t,y=py+1.62+t*.32;
+  double t=.2*step,dir=pilotCamera==2?-1.:1.,x=px-sy*t*dir,z=pz-cy*t*dir,y=py+1.62-sp*t*dir;
   if(at(x,y,z))break;
   ex=x;ey=y;ez=z;
  }
+ if(pilotCamera==2){sy=-sy;cy=-cy;sp=-sp;}
  Bitmap frame(rw,rh,PixelFormat32bppARGB);BitmapData bits;
  Rect rect(0,0,rw,rh);
  if(frame.LockBits(&rect,ImageLockModeWrite,PixelFormat32bppARGB,&bits)!=Ok)return;
@@ -74,15 +79,29 @@ void drawPilotScene(Graphics& g,float left,float top,float width,float height){
  for(int j=0;j<rh;j++)for(int i=0;i<rw;i++){
   double u=(i+.5-rw*.5)/(rh*.8),v=(rh*.5-j-.5)/(rh*.8);
   double dx=sy*(cp-v*sp)+cy*u,dy=sp+v*cp,dz=cy*(cp-v*sp)-sy*u;
-  unsigned argb=dim==1?0xff49272b:0xff84b0d0;float distance=40;
+  unsigned argb=dim==1?0xff49272b:0xff84b0d0;float distance=64;
   int ix=int(std::floor(ex)),iy=int(std::floor(ey)),iz=int(std::floor(ez));
   int ax=dx>0?1:-1,ay=dy>0?1:-1,az=dz>0?1:-1;
   double hx=1/std::max(std::abs(dx),1e-9),hy=1/std::max(std::abs(dy),1e-9),hz=1/std::max(std::abs(dz),1e-9);
   double tx=(ax==1?ix+1-ex:ex-ix)*hx,ty=(ay==1?iy+1-ey:ey-iy)*hy,tz=(az==1?iz+1-ez:ez-iz)*hz;
-  for(int step=0;step<90;step++){double t;int side;
+  for(int step=0;step<170;step++){double t;int side;
    if(tx<ty&&tx<tz){t=tx;tx+=hx;ix+=ax;side=0;}else if(ty<tz){t=ty;ty+=hy;iy+=ay;side=1;}else{t=tz;tz+=hz;iz+=az;side=2;}
    int X=ix-ox,Y=iy-oy,Z=iz-oz;if(X<0||X>=n||Y<0||Y>=h||Z<0||Z>=n)break;
    int id=cells[(Y*n+Z)*n+X];if(id<=0||id>=int(atlas.size()))continue;
+   if(size_t(id)<geometry.size()&&!geometry[id].empty()){
+    double best=std::min({tx,ty,tz})+1e-5;bool hit=false;int face=side;
+    const double start[]={ex-ix,ey-iy,ez-iz},ray[]={dx,dy,dz};
+    for(const auto& bounds:geometry[id]){
+     double enter=t,leave=best;int axis=side;
+     for(int a=0;a<3;a++){
+      if(std::abs(ray[a])<1e-9){if(start[a]<bounds[a]||start[a]>bounds[a+3]){leave=-1;break;}continue;}
+      double p=(bounds[a]-start[a])/ray[a],q=(bounds[a+3]-start[a])/ray[a];if(p>q)std::swap(p,q);
+      if(p>enter){enter=p;axis=a;}leave=std::min(leave,q);
+     }
+     if(enter<=leave&&enter<best){hit=true;best=enter;face=axis;}
+    }
+    if(!hit)continue;t=best;side=face;
+   }
    double u=side==0?ez+dz*t:ex+dx*t,v=side==1?ez+dz*t:-(ey+dy*t);
    auto col=atlas[id][(int(std::floor(v*16))&15)*16+(int(std::floor(u*16))&15)];
    int tile=faces[id][side==1?(ay<0?1:2):0];if(tile>=0){int uv=(int(std::floor(v*16))&15)*16+(int(std::floor(u*16))&15);auto pixel=tiles.pixels+tile*768+uv*3;col=(pixel[0]<<16)|(pixel[1]<<8)|pixel[2];}
@@ -93,11 +112,11 @@ void drawPilotScene(Graphics& g,float left,float top,float width,float height){
   reinterpret_cast<unsigned*>(static_cast<char*>(bits.Scan0)+j*bits.Stride)[i]=argb;
  }
  frame.UnlockBits(&bits);
- auto old=g.GetInterpolationMode();g.SetInterpolationMode(InterpolationModeNearestNeighbor);
+ auto old=g.GetInterpolationMode();g.SetInterpolationMode(InterpolationModeHighQualityBilinear);
  g.DrawImage(&frame,RectF(left,top,width,height));g.SetInterpolationMode(old);
  auto marker=[&](double x,double y,double z,const std::string& name,bool own){
   double rx=x-ex,ry=y-ey,rz=z-ez,f=rx*sy+rz*cy;
-  double d=f*cp+ry*sp;if(d<.25||d>32)return;
+  double d=f*cp+ry*sp;if(d<.25||d>48)return;
   double sx=rw*.5+(rx*cy-rz*sy)/d*rh*.8,sz=rh*.5-(ry*cp-f*sp)/d*rh*.8;
   if(sx<0||sx>=rw||sz<0||sz>=rh||d>depth[int(sz)*rw+int(sx)]+.2)return;
   float x2=left+float(sx/rw)*width,y2=top+float(sz/rh)*height;
@@ -127,17 +146,28 @@ void drawPilot(Graphics& g,float W,float H){
  box(g,0,42,W,H-42,Color(255,15,25,28),0);
  drawPilotScene(g,0,42,W,H-88);
  if(!pilotThird&&!pilotInventory){auto state=g.Save();float bob=(pilotHeld&15)?std::sin(GetTickCount64()*.013)*3.f:0.f;
- g.TranslateTransform(W*.79f,H*.74f+bob);g.RotateTransform(-34.f);float pixel=std::max(4.f,H*.011f);
+ g.TranslateTransform(W*.82f,H*.80f+bob);g.RotateTransform(-25.f);float pixel=std::max(4.f,H*.011f);
  const auto& skin=arrayMember(pilotScene,"skin");
  for(int row=0;row<12;row++)for(int col=0;col<4;col++){unsigned rgb=skin.size()==6&&skin[2].size()==48?skin[2][(11-row)*4+col].get<unsigned>():(row<4?0xb7896a:0x367b85);
  SolidBrush brush(Color(0xff000000u|rgb));g.FillRectangle(&brush,col*pixel*2,row*pixel*2,pixel*2+.3f,pixel*2+.3f);}
  g.Restore(state);}
+ if(pilotScene.contains("health")&&pilotScene["health"].is_number()){
+  float hp=float(number(pilotScene,"health")),extra=float(number(pilotScene,"absorption"));int count=std::clamp(10+int(std::ceil(extra/2)),10,20);
+  float cx=W*.5f-count*8.f,cy=H-111;
+  for(int i=0;i<count;i++){
+   float x=cx+16*i;PointF heart[]={{x,cy+3},{x+3,cy},{x+6,cy},{x+7,cy+2},{x+9,cy},{x+12,cy},{x+14,cy+3},{x+14,cy+6},{x+7,cy+13},{x,cy+6}};
+   SolidBrush empty(Color(235,42,29,38));g.FillPolygon(&empty,heart,10);
+   float level=std::clamp(i<10?hp-2*i:extra-2*(i-10),0.f,2.f);
+   if(level>0){auto clip=g.Save();g.SetClip(RectF(x,cy,7.f*level,14),CombineModeIntersect);SolidBrush fill(i<10?Color(255,232,74,95):Color(255,238,191,73));g.FillPolygon(&fill,heart,10);g.Restore(clip);}
+  }
+ }
  auto chosen=bots();if(chosen.size()==1){auto inv=chosen[0]->value("inventory",J::array());float cell=std::min(38.f,W/10);
- for(int i=0;i<9&&i<int(inv.size());i++){float xx=(W-cell*9)/2+i*cell;bool selected=inv[i].value("selected",false);box(g,xx,H-58-cell,cell-1,cell,selected?Color(245,125,132,139):Color(220,38,40,45),1);drawItem(g,inv[i],xx+2,H-56-cell,cell-4);if(selected&&!pilotThird)drawItem(g,inv[i],W*.77f,H*.66f,100);}
+ for(int i=0;i<9&&i<int(inv.size());i++){float xx=(W-cell*9)/2+i*cell;bool selected=pilotSlot>=0?pilotSlot==i:inv[i].value("selected",false);box(g,xx,H-58-cell,cell-1,cell,selected?Color(245,125,132,139):Color(220,38,40,45),1);drawItem(g,inv[i],xx+2,H-56-cell,cell-4);if(selected&&!pilotThird)drawItem(g,inv[i],W*.78f,H*.72f,H*.135f);}
  if(pilotInventory){float xx=W/2-180,yy=70;box(g,xx-10,yy-8,380,H-150,Color(245,32,33,40),3);float first=yy+19;yy=drawInventory(g,xx,yy,360,false);
  for(int i=0;i<int(inv.size());i++)hit(xx+i%9*40,first+i/9*42,39,40,"pilot-store",std::to_string(i));
  int k=0;for(auto&v:arrayMember(pilotScene,"container")){drawItem(g,v,xx+k%9*36,yy+k/9*36,32);hit(xx+k%9*36,yy+k/9*36,35,35,"pilot-take",std::to_string(k));k++;}}
  }
+ auto status=str(pilotScene,"status");if(!status.empty())txt(g,status,W*.25f,H-143,W*.70f,23,theme("Text"),12);
  float y=H-48;
  box(g,22,y,std::max(20.f,W-125),23,theme("Field",180),2);
  if(!(editWnd&&editing.m=="Pilot"))txt(g,sv("Pilot","Message").empty()?"Chat  /  .b clickgui P  /  .b KillAura E":sv("Pilot","Message"),28,y+4,W-135,20,theme("Text"),11);

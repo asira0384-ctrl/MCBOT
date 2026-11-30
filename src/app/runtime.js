@@ -471,7 +471,7 @@ class Runtime {
         totem: this.config.autototem
       }));
       if (this.dirty && !this.paOwnsHand() && !b.actionHandBusy && !b.handUse) {
-        if (this.config.gear) await this.maintenance('防具装着', () => equipment.wear(b, {
+        if (this.config.gear && Date.now() > (this.manualSlotsUntil || 0)) await this.maintenance('防具装着', () => equipment.wear(b, {
           armor: true,
           totem: this.config.autototem,
           elytra: !!this.travel.flight
@@ -633,6 +633,7 @@ class Runtime {
       return;
     }
     if (await this.autoLog.check()) return;
+    if (b.pilotApply || b.pilotHandAction) return;
     this.ignActions.tick();
     if (w.startRequested) {
       if (!this.busy && !w.busy && !w.controlBusy && b.terrainReady!==false && !b.pendingServerForm) {
@@ -717,7 +718,7 @@ class Runtime {
           totem: this.config.autototem
         }, signal)],
         ['gear', '防具装着', () => equipment.wear(b, {
-          armor: this.config.gear,
+          armor: this.config.gear && Date.now() > (this.manualSlotsUntil || 0),
           totem: this.config.autototem,
           elytra: !!(this.travel.flight || this.travel.route?.mode === 'fly')
         }, signal)],
