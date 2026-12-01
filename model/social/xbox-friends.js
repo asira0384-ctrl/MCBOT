@@ -299,14 +299,14 @@ class XboxFriends {
   if(manager.connectRequests.get(id)?.finished===false)return {result:'Connection already pending'};
   if(state.connectionWanted===true&&!state.connectionBlocked){if(!joinNow)return {result:'Connection already pending'};manager.connectionKeeper?.wanted(id,false,'world-switch');}
   if(!joinNow&&this.joined.get(id)===key)return {result:'World already joined. Select it to reconnect.'};
-  if(!joinNow&&previous?.phase==='failed'&&Date.now()<previous.retryAt)return {result:previous.message};
+  if(!joinNow&&previous?.phase==='failed'&&(Date.now()<previous.retryAt||(previous.key===key&&previous.version===(state.builderVersion||'auto')&&previous.transportMismatch)))return {result:previous.message};
   const version=state.builderVersion||'auto';
   const advertised=brief(chosen.customProperties?.version||chosen.customProperties?.gameVersion||'');
   const attempt={phase:'connecting',message:'Joining world (version: '+version+')',key,version,advertised,at:Date.now(),stage:'Xbox session selection'};
   this.joinStates.set(id,attempt);
   const active=()=>current()&&this.joinStates.get(id)===attempt;
   const update=(stage,message)=>{if(!active())return;attempt.stage=stage;attempt.message=message||'Joining: '+stage;this.note(id,'join stage',stage);};
-  const fail=reason=>{if(!active())return;attempt.phase='failed';attempt.message='Join failed: '+brief(reason);attempt.retryAt=Date.now()+60000;this.cooldown.set(id,attempt.retryAt);this.note(id,'join failed',reason);};
+  const fail=reason=>{if(!active())return;attempt.phase='failed';attempt.transportMismatch=/connecterror:3\b|WrongTransportVersion/i.test(String(reason));attempt.message=attempt.transportMismatch?'Join failed: NetherNet transport version mismatch (3)':'Join failed: '+brief(reason);attempt.retryAt=Date.now()+60000;this.cooldown.set(id,attempt.retryAt);this.note(id,'join failed',reason);};
   this.note(id,'join',key+' version '+version+' host version '+(advertised||'unknown'));
   try{
    const result=await manager.connect(id,{world:{pickSession:available=>{

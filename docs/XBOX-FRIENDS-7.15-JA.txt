@@ -1,0 +1,14 @@
+7.15 — 1.21.2 NetherNet 互換性の試験修正（7.14の上書き用）
+
+今回のログ: connecterror:3 (WrongTransportVersion)。Minecraftのゲームパケットを受信する前に切断されています。
+旧NetherNetのSDP originの形式に合わせる互換処理を、1.21.2のフレンドワールド参加だけに追加しました。
+認証情報、参加許可、ICE候補、ゲームのバージョンは変更しません。
+Debugに実際のエラー番号とSDP originの変換有無を記録します。
+同じワールドの同じバージョンでエラー3が出た場合、自動参加の無限リトライを止めます。手動参加は可能です。
+
+GitHubへ上書き → Railwayを再デプロイ → 今のEXEでAuto JoinをOFFにしてSave → Refresh Worlds → 手動参加。
+EXEの再生成は不要。設定ファイルは含まれていません。
+
+検証: Node.js構文チェックおよびモックテスト11件成功。
+制限: 実際のnode-nethernet 1.1.2パッケージをこの環境に取得できず、実機接続とフックの実ライブラリ動作は未検証です。
+エラーが続く場合は、Debug内の Legacy NetherNet offer adapter active / Legacy SDP origin version / connecterror の各行を確認してください。
