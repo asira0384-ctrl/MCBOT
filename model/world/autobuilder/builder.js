@@ -15,8 +15,19 @@ function block(bot,p){
  if(!b||b.name==='unknown')throw Error('地形未受信 '+key(p));
  return b;
 }
+function record(job,event,details={}){
+ const state=job.manager.store.bot(job.id);
+ const debug=state.builderDebug??={events:[]};
+ const at=new Date().toISOString();
+ debug.lastStatus=job.status;
+ debug.events.push({at,event,...details});
+ if(debug.events.length>80)debug.events.shift();
+ job.manager.store.save();
+}
+const xyz=p=>[p.x,p.y,p.z];
 function report(job,msg,chat=true){
  job.status=msg;
+ record(job,'status',{message:msg.slice(0,1000)});
  const line=msg.replace(/\s*\n\s*/g,' / ');
  if(chat)for(let i=0;i<line.length;i+=183){
   job.manager.workers.get(job.id)?.bot.chat(line.slice(i,i+183)+' '+randomBytes(8).toString('hex'),false,{manual:true});
@@ -80,11 +91,13 @@ async function approach(bot,p,signal){
 async function build(bot,j,origin,signal){
  const {tasks,temps}=planned(bot,j,origin),owned=j.owned;
  const total=j.blueprint.cells.length;let done=0,last=0;
+ record(j,'build-plan',{scaffoldBlocks:temps.length,total});
  report(j,'建築 0% / 仮足場 '+j.scaffold+' '+temps.length+'個 / '+j.tool);
  const dimension=bot.dimensionId,generation=bot.worldGeneration;
  function check(){signal.throwIfAborted();if(!bot.connected||bot.dead||dimension!==bot.dimensionId||generation!==bot.worldGeneration)throw Error('ワールドまたは接続が変わりました');}
  for(let i=0;i<tasks.length;i++){
   check();const t=tasks[i];
+  j.step={position:xyz(t.p),block:t.name,temporary:!!t.temp};
   if(!matches(block(bot,t.p),t)){
    if(!block(bot,t.p).isAir)throw Error('貼付先を確認 '+key(t.p));
    let item=bot.find(t.name);
@@ -111,7 +124,7 @@ async function build(bot,j,origin,signal){
   if(!t.temp){done++;const pct=Math.min(99,Math.floor(100*done/total));j.status='建築 '+pct+'% ('+done+'/'+total+')';if(pct>=last+10){report(j,j.status);last=pct;}}
  }
  for(const [k,t] of [...owned].reverse()){
-  check();const v=block(bot,t.p);
+  check();j.step={position:xyz(t.p),block:t.name,operation:'remove-scaffold'};const v=block(bot,t.p);
   if(v.name===t.name){await approach(bot,t.p,signal);await bot.dig(v,signal,bot.miningTool?.(v));}
   if(!block(bot,t.p).isAir)throw Error('仮足場の回収待ち '+k);owned.delete(k);
  }
@@ -120,6 +133,7 @@ async function build(bot,j,origin,signal){
 }
 async function command(manager,id,d){
  if(d.op==='Version'){
+   if(!['1.21.2','Latest'].includes(d.version))throw Error('Choose 1.21.2 or Latest');
    const options=require('bedrock-protocol/src/options'),requested=d.version;
    const legacy=['1.21.2','1.21.0'].find(v=>Object.hasOwn(options.Versions,v));
    const version=requested==='Latest'?options.CURRENT_VERSION:legacy;
@@ -130,11 +144,13 @@ async function command(manager,id,d){
  }
  const bot=manager.workers.get(id)?.bot;if(!bot?.connected)throw Error('接続中のBotを選択してください');
  let j=jobs.get(id);if(!j){j={manager,id,status:'待機',materials:'',owned:new Map()};jobs.set(id,j);}
- if(d.op==='Stop')j.controller?.abort();
+ if(d.op==='Stop'&&j.controller){record(j,'stop-requested');j.controller.abort();}
  else if(d.op==='Copy'){
   if(j.busy||j.owned.size)throw Error('作業または仮足場が残っています');
   j.busy=true;try{
-   const blueprint=await copy(bot,coords(d.a),coords(d.b));
+   const a=coords(d.a), b=coords(d.b);
+   record(j,'copy-start',{from:xyz(a),to:xyz(b),dimension:bot.dimensionId});
+   const blueprint=await copy(bot,a,b);
    if(!blueprint.cells.length)throw Error('コピー範囲が空です');
    const meta=require('minecraft-data')('1.12.2');
    const scaffold=meta.blocks[Number(d.scaffold||3)];if(!scaffold||!bot.registry.blocksByName[scaffold.name])throw Error('仮足場の旧数値IDを確認してください');
@@ -142,13 +158,20 @@ async function command(manager,id,d){
    j.materials=[...blueprint.counts].map(([n,q])=>(meta.blocksByName[n]?.id??bot.registry.blocksByName[n]?.id??'?')+' minecraft:'+n+' ×'+q).join('\n');
    if(String(d.at||'').trim()){const estimate=planned(bot,j,coords(d.at));j.materials+='\n仮足場 '+j.scaffold+' ×'+estimate.temps.length+' / '+j.tool;}
    report(j,j.materials);j.status='コピー完了';
-  }finally{j.busy=false;}
+   manager.store.bot(id).builderDebug.blueprint={
+    from:xyz(a),to:xyz(b),dimension:bot.dimensionId,blocks:blueprint.cells.length,
+    scaffold:{id:Number(d.scaffold||3),name:j.scaffold,tool:j.tool},
+    materials:[...blueprint.counts].map(([name,count])=>({name,count,id:meta.blocksByName[name]?.id??bot.registry.blocksByName[name]?.id}))
+   };
+   record(j,'copy-complete');
+  }catch(error){j.status='コピー失敗 '+error.message;record(j,'copy-failed',{reason:error.message});throw error;}finally{j.busy=false;}
  }else if(d.op==='Start'){
   if(j.busy||!j.blueprint)throw Error('コピー完了後に開始してください');
   const origin=coords(d.at),scope=bot.config.host+'/'+bot.config.port+'/'+bot.dimensionId+'/'+key(origin);
   if(j.owned.size&&j.scope!==scope)throw Error('前回と同じ貼付先で仮足場を回収してください');
-  j.scope=scope;j.busy=true;j.controller=new AbortController();
-  build(bot,j,origin,j.controller.signal).catch(e=>{j.status='停止 '+e.message;}).finally(()=>{j.busy=false;j.controller=null;});
+  record(j,'build-start',{origin:xyz(origin),dimension:bot.dimensionId,blocks:j.blueprint.cells.length});
+  j.scope=scope;j.step=null;j.busy=true;j.controller=new AbortController();
+  build(bot,j,origin,j.controller.signal).catch(e=>{j.status='停止 '+e.message;record(j,'build-stopped',{reason:e.message,remainingScaffolds:j.owned.size,step:j.step});}).finally(()=>{j.busy=false;j.controller=null;});
  }
  return {report:j.status+'\n'+j.materials};
 }

@@ -15,7 +15,7 @@ class BedrockBot extends EventEmitter {
   const authflow=config.authflow||new(require('prismarine-auth').Authflow)(config.authUsername||`asira-bot-${config.id}`,require('../auth/auth-cache').factory(config.authDir),require('../auth/auth-cache').options(),data=>{if(!this.ended)authCallback(data);});
   this.client=bedrock.createClient({host:config.host,port:config.port,username:config.authUsername||`asira-bot-${config.id}`,offline:false,authflow,
    ...(config.version?{version:config.version}:{}),profilesFolder:config.authDir,raknetBackend:'raknet-native',followPort:false,
-   onMsaCode:data=>{if(!this.ended&&!this.client?._closed){this.connectionPhase='Microsoft認証待ち';authCallback(data);}},conLog:()=>{},connectTimeout:60000,transport:'raknet'});
+   onMsaCode:data=>{if(!this.ended&&!this.client?._closed){this.connectionPhase='Microsoft認証待ち';authCallback(data);}},conLog:()=>{},connectTimeout:60000,...(config.world?{world:config.world,transport:'nethernet'}:{transport:'raknet'})});
   require('../auth/auth-network').attach(this);
   this.client.prependOnceListener('connect_allowed',()=>require('./runtime-schema').patchRuntimeIds(this.client));
   this.client.on('packet',p=>{const name=p?.data?.name;if(!name)return;this.lastPacketAt=Date.now();this.packetCounts[name]=(this.packetCounts[name]||0)+1;});

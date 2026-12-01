@@ -12,7 +12,6 @@ function eventReport(manager,ids,field){
  return {bots,rows};
 }
 async function apply(web,s,d){const m=web.manager,ids=()=>web.targets(d.target);switch(d.action){
-case 'offlog':return require('./offlog').control(d);
 case 'create-group':{
  const name=String(d.name||'').trim(),groups=m.store.data.botGroups??=[];
  if(!name||name.length>48||groups.some(g=>g.name===name))throw fail('グループ名を確認してください');
@@ -39,6 +38,13 @@ case 'nuke-log':return {ok:true,report:{generatedAt:new Date().toISOString(),bot
  const w=m.workers.get(id);
  return {id,connected:!!w?.bot.connected,phase:w?.miningPhase,log:w?.nukeLog||[]};
 })}};
+case 'xbox-friends':{
+ const chosen=ids();
+ if(chosen.length!==1)throw fail('Botを1体選択してください');
+ if(d.op==='save')return m.xboxFriends.configure(chosen[0],d);
+ if(d.op==='join')return m.xboxFriends.queue(chosen[0],{joinNow:true});
+ throw fail('Unknown Xbox Friends operation');
+}
 case 'debug-export':return {ok:true,report:require('../../src/diagnostics/debug-report').report(m,ids())};
 case 'form-response':{const chosen=ids();if(chosen.length!==1)throw fail('Choose one bot form. Each form must be submitted manually.');return require('../../src/bedrock/server-forms').respond(m.workers.get(chosen[0])?.bot,d.token,d.response,d.cancel===true);}
 case 'relation':{if(!['friend','enemy'].includes(d.kind)||!['add','remove'].includes(d.operation))throw fail('リスト操作を選択してください');const name=require('../../model/chat/delivery/chat-output').name(d.name);return {result:await m.execute(String(m.names.keys().next().value),d.kind+' '+d.operation+' '+name,'web')};}
