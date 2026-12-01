@@ -34,6 +34,6 @@ function report(manager,ids){
   }
   return row;
  });
- return {format:'asira-debug-v1',build:'7.15',dependencies:{bedrockProtocol:require('bedrock-protocol/package.json').version,minecraftData:require('minecraft-data/package.json').version,prismarineChunk:require('prismarine-chunk/package.json').version},generatedAt:new Date().toISOString(),summary:{selected:rows.length,connected:rows.filter(r=>r.connected).length,mining:rows.filter(r=>r.running).length},bots:rows};
+ return {format:'asira-debug-v1',build:'7.16',processCrash:clean(require('./join-journal').crash(manager.store)),dependencies:{bedrockProtocol:require('bedrock-protocol/package.json').version,minecraftData:require('minecraft-data/package.json').version,prismarineChunk:require('prismarine-chunk/package.json').version},generatedAt:new Date().toISOString(),summary:{selected:rows.length,connected:rows.filter(r=>r.connected).length,mining:rows.filter(r=>r.running).length},bots:rows};
 }
 module.exports={report,clean};

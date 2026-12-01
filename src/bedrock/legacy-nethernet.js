@@ -39,10 +39,11 @@ function install(Client){
  };
  installed.add(proto);
 }
+// 7.15's unverified SDP mutation is disabled. Keep the stock transport so
+// a failed negotiation is not turned into a process-level exception.
 function run(version,world,note,fn){
- if(!world||version!=='1.21.2')return fn();
- try{const {createRequire}=require('node:module');const load=createRequire(require.resolve('bedrock-protocol/package.json'));install(load('nethernet').Client);}catch(error){note('Legacy NetherNet adapter unavailable: '+String(error.code||error.name));}
- return scope.run({note},fn);
+ if(world&&version==='1.21.2')note('Using unmodified NetherNet transport (legacy SDP adapter disabled)');
+ return fn();
 }
 function closeReason(text){return /\bconnecterror:(\d+)\b/i.exec(String(text))?.[1]||null;}
 module.exports={normalizeOffer,install,run,closeReason,scope};

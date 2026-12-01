@@ -7,6 +7,7 @@
 const MINECRAFT_SCID='4fc10100-5f7a-4470-899b-280835760c63';
 const XUID=/^(?!0+$)[0-9]{5,20}$/;
 const COOLDOWN_MS=120000;
+const journal=require('../../src/diagnostics/join-journal');
 const normalized=value=>String(value??'').normalize('NFKC').replace(/[\s\u00a0]+/g,' ').trim().toLowerCase();
 const sameTag=(person,tag)=>[person.uniqueModernGamertag,person.modernGamertag,person.gamertag]
  .some(value=>value&&normalized(value)===normalized(tag));
@@ -38,15 +39,16 @@ class XboxFriends {
 
  snapshot(id){
   const config=this.manager.store.bot(id).xboxFriends||{};
-  return {tag:config.tag||'',approve:config.approve===true,join:config.join===true,status:this.joinStates.get(id)?.message||this.status.get(id)||'',presence:this.presence.get(id)||'Unknown',worlds:this.worlds.get(id)?.rows||[]};
+  return {tag:config.tag||'',approve:config.approve===true,join:config.join===true,status:this.joinStates.get(id)?.message||(journal.snapshot(this.manager.store,id)?.interrupted?'Previous join interrupted. Select world to retry.':null)||this.status.get(id)||'',presence:this.presence.get(id)||'Unknown',worlds:this.worlds.get(id)?.rows||[]};
  }
 
  diagnostics(id){
   const config=this.manager.store.bot(id)?.xboxFriends;
   if(!config)return null;
   return {tag:config.tag||'',approve:config.approve===true,join:config.join===true,
-   friendConfirmed:!!config.approvedXuid,status:this.joinStates.get(id)?.message||this.status.get(id)||'',
+   friendConfirmed:!!config.approvedXuid,status:this.joinStates.get(id)?.message||(journal.snapshot(this.manager.store,id)?.interrupted?'Previous join interrupted. Select world to retry.':null)||this.status.get(id)||'',
    joinState:this.joinStates.get(id)||null,
+   persistedJoin:journal.snapshot(this.manager.store,id),
    selectedVersion:this.manager.store.bot(id).builderVersion||'auto',
    presence:this.presence.get(id)||'Unknown',worlds:this.worlds.get(id)?.rows||[],log:[...(this.logs.get(id)||[])]};
  }
@@ -298,15 +300,17 @@ class XboxFriends {
   }
   if(manager.connectRequests.get(id)?.finished===false)return {result:'Connection already pending'};
   if(state.connectionWanted===true&&!state.connectionBlocked){if(!joinNow)return {result:'Connection already pending'};manager.connectionKeeper?.wanted(id,false,'world-switch');}
+  if(!joinNow&&journal.snapshot(manager.store,id)?.interrupted)return {result:'Previous join interrupted. Select world to retry.'};
   if(!joinNow&&this.joined.get(id)===key)return {result:'World already joined. Select it to reconnect.'};
   if(!joinNow&&previous?.phase==='failed'&&(Date.now()<previous.retryAt||(previous.key===key&&previous.version===(state.builderVersion||'auto')&&previous.transportMismatch)))return {result:previous.message};
   const version=state.builderVersion||'auto';
   const advertised=brief(chosen.customProperties?.version||chosen.customProperties?.gameVersion||'');
   const attempt={phase:'connecting',message:'Joining world (version: '+version+')',key,version,advertised,at:Date.now(),stage:'Xbox session selection'};
   this.joinStates.set(id,attempt);
+  journal.record(manager.store,id,'connecting','join start','version '+version+' / host '+advertised);
   const active=()=>current()&&this.joinStates.get(id)===attempt;
-  const update=(stage,message)=>{if(!active())return;attempt.stage=stage;attempt.message=message||'Joining: '+stage;this.note(id,'join stage',stage);};
-  const fail=reason=>{if(!active())return;attempt.phase='failed';attempt.transportMismatch=/connecterror:3\b|WrongTransportVersion/i.test(String(reason));attempt.message=attempt.transportMismatch?'Join failed: NetherNet transport version mismatch (3)':'Join failed: '+brief(reason);attempt.retryAt=Date.now()+60000;this.cooldown.set(id,attempt.retryAt);this.note(id,'join failed',reason);};
+  const update=(stage,message)=>{if(!active())return;attempt.stage=stage;attempt.message=message||'Joining: '+stage;this.note(id,'join stage',stage);journal.record(manager.store,id,'connecting',stage);};
+  const fail=reason=>{if(!active())return;attempt.phase='failed';attempt.transportMismatch=/connecterror:3\b|WrongTransportVersion/i.test(String(reason));attempt.message=attempt.transportMismatch?'Join failed: NetherNet transport version mismatch (3)':'Join failed: '+brief(reason);attempt.retryAt=Date.now()+60000;this.cooldown.set(id,attempt.retryAt);this.note(id,'join failed',reason);journal.record(manager.store,id,'failed',attempt.stage,reason);};
   this.note(id,'join',key+' version '+version+' host version '+(advertised||'unknown'));
   try{
    const result=await manager.connect(id,{world:{pickSession:available=>{
@@ -322,11 +326,11 @@ class XboxFriends {
    if(!bot){fail(typeof result==='string'?result:'Minecraft client did not start');return {result:attempt.message};}
    if(bot.ended){fail(manager.connectionResults?.get(id)?.error||bot.lastDisconnect||'Connection closed before spawn');return {result:attempt.message};}
    bot.on('connectionStage',stage=>{if(attempt.phase==='connecting')update(stage);});
-   bot.on('diagnostic',text=>{if(active()&&attempt.phase==='connecting')this.note(id,'transport',text);});
-   const spawned=()=>{if(active()){attempt.phase='spawned';attempt.stage='spawn';this.joined.set(id,key);attempt.message='Joined '+(rows.find(r=>r.id===key)?.name||'world');this.note(id,'join success',attempt.message);}};
+   bot.on('diagnostic',text=>{if(active()&&attempt.phase==='connecting'){this.note(id,'transport',text);journal.record(manager.store,id,'connecting','transport',text);}});
+   const spawned=()=>{if(active()){attempt.phase='spawned';attempt.stage='spawn';this.joined.set(id,key);attempt.message='Joined '+(rows.find(r=>r.id===key)?.name||'world');this.note(id,'join success',attempt.message);journal.record(manager.store,id,'spawned','spawn');}};
    if(bot.connected)spawned();else bot.once('spawn',spawned);
    bot.on('error',error=>{if(attempt.phase==='connecting'&&error.code!=='TERRAIN_DECODE')fail(error.message);});
-   bot.once('end',()=>{if(!active())return;if(attempt.phase==='connecting')fail(manager.connectionResults?.get(id)?.error||bot.lastDisconnect||'Connection closed before spawn ('+attempt.stage+')');else if(attempt.phase==='spawned'){attempt.phase='disconnected';attempt.message='World disconnected';this.note(id,'world closed',bot.lastDisconnect||'No close reason');}});
+   bot.once('end',()=>{if(!active()){if(this.joinStates.get(id)===attempt&&journal.snapshot(manager.store,id)?.phase==='connecting')journal.record(manager.store,id,'failed','cancelled','Settings changed or connection cancelled');return;}if(attempt.phase==='connecting')fail(manager.connectionResults?.get(id)?.error||bot.lastDisconnect||'Connection closed before spawn ('+attempt.stage+')');else if(attempt.phase==='spawned'){attempt.phase='disconnected';attempt.message='World disconnected';this.note(id,'world closed',bot.lastDisconnect||'No close reason');journal.record(manager.store,id,'disconnected','world closed',bot.lastDisconnect);}});
    return {result:'Joining friend world'};
   }catch(error){fail(error.message);return {result:attempt.message};}
 

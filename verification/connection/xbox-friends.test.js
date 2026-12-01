@@ -125,3 +125,15 @@ test('rate limited endpoints back off even on repeated refresh',async t=>{
  global.fetch=async(url,opts)=>{if(url.endsWith('/people/social')){count++;return reply(429,{});}return reply(200,{people:[]});};
  const f=new XboxFriends(manager);f.stop();await f.check(1,{refresh:true});await f.check(1,{refresh:true});assert.equal(count,1);
 });
+
+test('interrupted join after restart pauses auto join but still permits explicit retry',async t=>{
+ const fs=require('node:fs'),os=require('node:os'),path=require('node:path'),{spawnSync}=require('node:child_process');
+ const dir=fs.mkdtempSync(path.join(os.tmpdir(),'friends-interrupted-'));t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+ const modulePath=require.resolve('../../src/diagnostics/join-journal');const child=spawnSync(process.execPath,['-e',`require(${JSON.stringify(modulePath)}).record({dir:${JSON.stringify(dir)}},1,'connecting','NetherNet')`]);assert.equal(child.status,0);
+ const XboxFriends=load(t),{manager,picked}=fixture({tag:'asira',approve:false,join:true,approvedXuid:'2535400000001'});manager.store.dir=dir;
+ const f=new XboxFriends(manager);f.stop();const h={ownerXuid:'2535400000001',sessionRef:{name:'world-a'}};
+ const {createHash}=require('node:crypto');const key=createHash('sha256').update('::world-a').digest('hex').slice(0,24);
+ const rows=[{id:key,name:'A'}];const current=()=>true;
+ assert.match((await f.startJoin(1,h,rows,{current,joinNow:false})).result,/Previous join interrupted/);assert.equal(picked.session,undefined);
+ assert.equal((await f.startJoin(1,h,rows,{current,joinNow:true})).result,'Joining friend world');assert.equal(picked.session.sessionRef.name,'world-a');
+});

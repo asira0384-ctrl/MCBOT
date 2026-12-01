@@ -1,0 +1,8 @@
+'use strict';
+const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),os=require('node:os'),path=require('node:path'),{spawnSync}=require('node:child_process');
+const j=require('../../src/diagnostics/join-journal');
+const modulePath=require.resolve('../../src/diagnostics/join-journal');
+function directory(t){const dir=fs.mkdtempSync(path.join(os.tmpdir(),'join-journal-'));t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));return dir;}
+test('records progress and completion without exposing bearer credentials',t=>{const store={dir:directory(t)};j.record(store,1,'connecting','auth','Bearer secret123');assert.equal(j.snapshot(store,1).interrupted,false);j.record(store,1,'failed','transport','connecterror:3');const row=j.snapshot(store,1);assert.equal(row.phase,'failed');assert.equal(row.events.length,2);assert(!JSON.stringify(row).includes('secret123'));});
+test('uncaught rejection persists crash and interrupted join without suppressing exit',t=>{const dir=directory(t),child=spawnSync(process.execPath,['-e',`const j=require(${JSON.stringify(modulePath)});j.install(${JSON.stringify(dir)});j.record({dir:${JSON.stringify(dir)}},1,'connecting','NetherNet');Promise.reject(new Error('simulated crash'));`],{encoding:'utf8',timeout:5000});assert.equal(child.status,1);assert.match(child.stderr,/process-crash/);assert.equal(j.snapshot({dir},1).interrupted,true);assert.equal(j.crash({dir}).message,'simulated crash');});
+test('legacy adapter no longer changes transport',()=>{const legacy=require('../../src/bedrock/legacy-nethernet');let notes=[];assert.equal(legacy.run('1.21.2',{},s=>notes.push(s),()=>42),42);assert.match(notes[0],/disabled/);});

@@ -1,0 +1,10 @@
+7.16 緊急診断更新（7.15適用済み向け）
+既存EXEを使います。GitHubへ上書きしRailwayを再デプロイしてください。
+7.15の実機未検証SDP書き換えを無効化しました。1.21.2のワールド参加互換性は未解決です。
+参加時の段階をRailway Deploy Logsとデータディレクトリのjoin-diagnostics/bot-ID.jsonに保存します。
+捕捉されていないJavaScript例外は last-process-crash.json と標準エラーに記録し、通常の異常終了は妨げません。
+永続ボリュームがある場合、再起動後の自動参加を保留し、手動参加は可能にします。
+Auto JoinをOFFにしてSave、Refresh Worlds、Join Worldを一度実行してください。
+画面が401になった場合、Railway Deploy Logsの [process-start] [friend-world] [process-crash] 付近を送ってください。
+再ログイン後のExport Debugにも保存済みの参加履歴とprocessCrashが含まれます（永続保存が有効な場合）。
+強制終了・OOM・ネイティブクラッシュはJS例外ログでは捕捉できないためRailway側の終了コードを確認してください。
