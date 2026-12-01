@@ -1,0 +1,11 @@
+7.17 — 1.21.2 フレンドワールド接続の互換性試験（7.16適用済み向け）
+7.16ではクラッシュ記録はなく、NetherNetのCONNECTERROR 3でゲームパケット受信前に拒否されています。
+7.17では1.21.2のフレンドワールドに限り、送信SDPのoriginを旧実装の形式へ整えます。
+参考: https://github.com/df-mc/nethernet-spec/blob/main/README.md （1.20.50の解析仕様。1.21.2での動作保証ではありません）
+変更するのはorigin行のみ。認証、参加許可、ICE候補、fingerprint、他の通信は変更しません。
+7.15と異なり、信号オブジェクトは直接変更せずコピーし、フック内の例外・Promise拒否は対象Botの接続失敗として処理します。
+既存設定・アカウント情報・EXEは変更しません。GitHubへファイルを上書きしてRailwayを再デプロイし、1.21.2を選択してください。
+Auto JoinをOFFにしてSave → Refresh Worlds → 1.21.2のワールドを選んでJoin World。
+Export DebugにfriendWorldTransport.legacyTransportを追加。Legacy offer: ... changed/unchanged の表示が確認できます。
+フック利用不可やorigin認識不能の場合も記録されます。実機で同じエラーが出る場合は、このログを含む新しいDebugを送ってください。
+検証: Node.js構文チェックおよび関連モックテスト20件成功。依存ライブラリの取得がDNSエラーで失敗したため、nethernet 1.1.2実体でのフック動作、実機接続は未検証です。

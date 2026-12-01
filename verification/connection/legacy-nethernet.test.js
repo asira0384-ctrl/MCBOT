@@ -1,18 +1,20 @@
 'use strict';
 const test=require('node:test'),assert=require('node:assert/strict');
-const {normalizeOffer,install,scope,closeReason}=require('../../src/bedrock/legacy-nethernet');
-const original='v=0\r\no=rtc 18446744073709551610 0 IN IP4 127.0.0.1\r\ns=-\r\na=identity:dummy\r\na=ice-pwd:test\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\n';
-test('normalizes only the origin while preserving 64-bit id and all other SDP bytes',()=>{
- const result=normalizeOffer(original);assert.equal(result.sdp,original.replace('o=rtc 18446744073709551610 0','o=- 18446744073709551610 2'));assert.equal(result.origin.before,'0');assert.equal(normalizeOffer(result.sdp).origin.changed,false);
+const {normalizeOffer,adaptSignal,install,scope,closeReason,bindTransport,contextFor}=require('../../src/bedrock/legacy-nethernet');
+const original='v=0\r\no=rtc 18446744073709551610 0 IN IP4 0.0.0.0\r\ns=-\r\na=identity:dummy\r\na=ice-pwd:test\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\n';
+class Signal{constructor(type,data){this.type=type;this.data=data;this.connectionId=2n;this.networkId=3n;}toString(){return `${this.type} ${this.connectionId} ${this.data}`;}}
+const expected=original.replace('o=rtc 18446744073709551610 0 IN IP4 0.0.0.0','o=- 18446744073709551610 2 IN IP4 127.0.0.1');
+test('normalizes only origin and preserves 64-bit id and all other bytes',()=>{const r=normalizeOffer(original);assert.equal(r.sdp,expected);assert.equal(r.origin.before,'0');assert.equal(normalizeOffer(expected).origin.changed,false);});
+test('does not modify non-SDP or malformed origin',()=>{for(const data of ['candidate:123','3','v=0\r\ns=-\r\n'])assert.equal(normalizeOffer(data).sdp,data);});
+test('frozen outbound signal is copied, not mutated, with routing and prototype intact',()=>{const input=Object.freeze(new Signal('CONNECTREQUEST',original));const logs=[];const result=adaptSignal(input,{note:s=>logs.push(s)});assert.notEqual(result,input);assert(result instanceof Signal);assert.equal(result.toString(),`CONNECTREQUEST 2 ${expected}`);assert.equal(result.networkId,3n);assert.equal(input.data,original);assert(!logs.join(' ').includes('dummy'));});
+test('only outgoing CONNECTREQUEST is changed',()=>{for(const type of ['CONNECTRESPONSE','CANDIDATEADD','CONNECTERROR']){const signal=new Signal(type,original);assert.equal(adaptSignal(signal,{}),signal);}assert.equal(adaptSignal('CONNECTREQUEST 123 '+original,{}),'CONNECTREQUEST 123 '+expected);});
+test('scoped hook is idempotent and leaves other clients unmodified',async()=>{
+ class Client{constructor(){this.signalHandler=function(signal){assert.equal(this,client);return signal;};}connect(signal){return this.signalHandler(signal);}}
+ install(Client);install(Client);let client=new Client();assert.equal(client.connect(new Signal('CONNECTREQUEST',original)).data,original);
+ client=new Client();const logs=[];const result=await scope.run({note:s=>logs.push(s)},async()=>{await Promise.resolve();return client.connect(new Signal('CONNECTREQUEST',original));});assert.equal(result.data,expected);assert.equal(logs.length,2);
+ client=new Client();assert.equal(client.connect(new Signal('CONNECTREQUEST',original)).data,original);
 });
-test('does not modify non-SDP or unrecognized origin',()=>{
- for(const data of ['candidate:123','3','v=0\r\ns=-\r\n'])assert.equal(normalizeOffer(data).sdp,data);
-});
-test('adapter applies only in legacy scope and preserves signal type and handler binding',async()=>{
- class Signal{constructor(data){this.data=data;this.connectionId=2n;}}
- class Client{constructor(){this.signalHandler=function(signal){assert.equal(this,clientForCall);return signal;};}connect(signal){return this.signalHandler(signal);}}
- install(Client);install(Client);let clientForCall=new Client();assert.equal(clientForCall.connect(new Signal(original)).data,original);
- clientForCall=new Client();const logs=[];const result=await scope.run({note:s=>logs.push(s)},async()=>{await Promise.resolve();return clientForCall.connect(new Signal(original));});
- assert(result instanceof Signal);assert.equal(result.connectionId,2n);assert.equal(result.data,normalizeOffer(original).sdp);assert.equal(logs.length,2);assert(!logs.join(' ').includes('dummy'));
-});
+test('bindTransport restores connection-specific context when callback is external',()=>{class Client{constructor(){this.signalHandler=s=>s;}connect(s){return this.signalHandler(s);}}install(Client);const a=new Client(),b=new Client();const ctx=contextFor('1.21.2',{},()=>{},()=>{});bindTransport(a,ctx);bindTransport(a,ctx);assert.equal(a.connect(new Signal('CONNECTREQUEST',original)).data,expected);assert.equal(b.connect(new Signal('CONNECTREQUEST',original)).data,original);assert.equal(contextFor('1.26.60',{},()=>{},()=>{}),null);assert.equal(contextFor('1.21.2',null,()=>{},()=>{}),null);});
+test('synchronous and asynchronous signalling errors are confined to the attempted join',async()=>{for(const asyncFailure of [false,true]){class Client{constructor(){this.signalHandler=()=>{if(asyncFailure)return Promise.reject(new Error('SECRET'));throw Error('SECRET');};}connect(s){return this.signalHandler(s);}}install(Client);const failures=[],notes=[];const context={note:s=>notes.push(s),fail:s=>failures.push(s)};await scope.run(context,()=>new Client().connect(new Signal('CONNECTREQUEST',original)));assert.equal(failures.length,1);assert.match(failures[0],/signal send failed/);assert(!JSON.stringify(notes).includes('SECRET'));}});
+test('async answer rejection is handled without global rejection handler',async()=>{class Client{constructor(){this.signalHandler=s=>s;}connect(){return this.handleAnswer();}async handleAnswer(){throw TypeError('secret');}}install(Client);const errors=[];await scope.run({fail:s=>errors.push(s)},()=>new Client().connect());assert.deepEqual(errors,['Legacy NetherNet handleAnswer failed (TypeError)']);});
 test('retains explicit transport error code',()=>{assert.equal(closeReason('Server closed connection: connecterror:3'),'3');assert.equal(closeReason('Minecraft client status: 0'),null);});
