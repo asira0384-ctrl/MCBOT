@@ -73,7 +73,15 @@ class BedrockBot extends EventEmitter {
   this.client.on('mob_effect',p=>{if(String(p.runtime_entity_id)!==String(this._runtimeEntityId))return;if(p.event_id==='remove'||p.event_id===3){this.effects.delete(p.effect_id);if(p.effect_id===22){this.absorption=0;this.emit('health');}}else{this.effects.set(p.effect_id,{amplifier:p.amplifier,expires:Date.now()+Number(p.duration)*50});if(this.handUse?.firstUseAt&&(this.handUse.kind==='potion'&&p.effect_id===5||this.handUse.kind==='food'&&[10,22].includes(p.effect_id)))this.handUse.effectObservedAt=Date.now();}});
   this.client.on('container_open',p=>{if(p.window_type==='inventory'||p.window_type===-1||p.window_id==='inventory'||p.window_id===0){this.inventoryWindowId=p.window_id;this.emit('inventoryOpenAcknowledged');return;}this.inventoryOpen=false;this.window={id:p.window_id,type:p.window_type,position:p.coordinates,items:[],ready:false};this.emit('windowOpen');});
   this.client.on('container_close',p=>{if(p.window_id==='inventory'||p.window_id===0){this.inventoryCloseEchoes=(this.inventoryCloseEchoes||[]).filter(t=>Date.now()-t<2000);if(p.server===false&&this.inventoryCloseEchoes.length){this.inventoryCloseEchoes.shift();return;}this.inventoryOpen=false;this.emit('inventoryClosed');}else if(this.window&&p.window_id===this.window.id)this.window=null;});
-  this.client.on('update_attributes',p=>{if(String(p.runtime_entity_id)!==String(this._runtimeEntityId))return;for(const a of p.attributes||[])if(['minecraft:absorption','minecraft:absorption_health'].includes(a.name)){this.absorption=Math.max(0,Number(a.current)||0);this.emit('health');}else if(a.name==='minecraft:health') {this.healthRevision=(this.healthRevision||0)+1;this.health=a.current;if(this.health<=0)this.markDead('health');else this.completeRespawn();this.emit('health');}});
+  const updateHealth=value=>{
+   if(typeof value!=='number'||!Number.isFinite(value))return;
+   this.healthRevision=(this.healthRevision||0)+1;
+   this.health=value;
+   if(value<=0)this.markDead('health');else this.completeRespawn();
+   this.emit('health');
+  };
+  this.client.on('set_health',p=>updateHealth(p.health));
+  this.client.on('update_attributes',p=>{if(String(p.runtime_entity_id)!==String(this._runtimeEntityId))return;for(const a of p.attributes||[])if(['minecraft:absorption','minecraft:absorption_health'].includes(a.name)){this.absorption=Math.max(0,Number(a.current)||0);this.emit('health');}else if(a.name==='minecraft:health') updateHealth(a.current);});
   this.client.on('respawn',p=>{if(p.runtime_entity_id!==undefined&&String(p.runtime_entity_id)!==String(this._runtimeEntityId))return;const waiting=p.state===0||p.state==='searching',ready=p.state===1||p.state==='ready';if(!waiting&&!ready)return;if(!this.dead)this.markDead('respawn_packet');if(waiting){this.respawnRequested=false;return;}if(p.position&&this.entity){this.entity.position=require('./positions').serverPosition(this,p.position,'respawn');this.entity.velocity=new Vec3(0,0,0);this.position=this.entity.position;}this.respawnPacket=p;this.respawnRequested=false;this.emit('respawnReady');});
   this.client.on('error',e=>this.emit('error',e));this.client.on('kick',p=>{require('../diagnostics/packet-safety').captureDisconnect(this);this.lastDisconnect=String(p.message||p.reason||'サーバーが理由を表示せず切断');try{this.emit('error',Error(this.lastDisconnect));}finally{queueMicrotask(()=>this.disconnect());}});
   this.client.on('close',reason=>{if(config.world&&!this.connected&&!this.lastDisconnect)this.lastDisconnect='NetherNet closed before spawn / '+this.connectionPhase+(typeof reason==='string'?' / '+reason:'');this.finish();});
@@ -153,3 +161,4 @@ class BedrockBot extends EventEmitter {
  respawn(){const p=this.respawnPacket;if(!p)throw Error('リスポーンの準備がまだです');this.client.queue('respawn',{position:p.position,state:2,runtime_entity_id:BigInt(this._runtimeEntityId)});this.respawnAckSent=true;this.respawnRequested=false;this.respawnPacket=null;this.completeRespawn();}
 }
 module.exports={BedrockBot};
+

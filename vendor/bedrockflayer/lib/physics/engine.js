@@ -204,7 +204,9 @@ function _simulateTick(bot) {
 
     // --- Apply horizontal acceleration ---
     const eatingSpeed = bot.handUse && bot.motion?.runtime?.config?.noSlow !== false ? (bot.motion?.runtime?.config?.eatSpeed ?? .12) : 0
-    if ((bot.desiredMoveSpeed > 0 || eatingSpeed > 0) && inputLen > 0) {
+    const respondingToImpulse = bot.lastServerMotion && Date.now() - bot.lastServerMotion.at < 250 &&
+        Math.hypot(bot.lastServerMotion.applied.x, bot.lastServerMotion.applied.z) > .001
+    if (!respondingToImpulse && (bot.desiredMoveSpeed > 0 || eatingSpeed > 0) && inputLen > 0) {
         const length = Math.hypot(moveX, moveZ) || 1
         const desired = eatingSpeed || bot.desiredMoveSpeed
         const requested = Math.min(desired, inWater ? .15 : desired)
@@ -443,3 +445,4 @@ function _stopPhysicsLoop(bot) {
 }
 
 module.exports = physicsPlugin
+

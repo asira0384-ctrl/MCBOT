@@ -52,14 +52,42 @@ function install(Client){
   try{if(!wrapped.has(this)){
    if(typeof this.signalHandler!=='function'){fail(context,'signal hook',new Error());return;}
    const handler=this.signalHandler;
-   this.signalHandler=function(signal,...rest){
-    if(context.failed)return;
-    return guarded(context,'signal send',()=>handler.call(this,adaptSignal(signal,context),...rest));
+   // Trickle ICE may produce candidates before the peer has received its SDP.
+   const outgoing=[], incoming=[];
+   let offerSent=false, answerSet=false;
+   this.inactivityTimeoutMs=Math.max(this.inactivityTimeoutMs||0,25000);
+   const send=(signal,args)=>handler.call(this,adaptSignal(signal,context),...args);
+   this.signalHandler=function(signal,...args){
+    if(context.failed||this._closed)return;
+    const type=String(typeof signal==='string'?signal.split(' ',1)[0]:signal?.type).toUpperCase();
+    if(type==='CANDIDATEADD'&&!offerSent){
+     if(outgoing.length<128)outgoing.push([signal,args]);
+     return;
+    }
+    if(type!=='CONNECTREQUEST')return guarded(context,'signal send',()=>send(signal,args));
+    return guarded(context,'offer send',async()=>{
+     await send(signal,args);
+     if(context.failed||this._closed)return;
+     offerSent=true;
+     for(const [candidate,params] of outgoing.splice(0))await send(candidate,params);
+    });
    };
-   // Guard per-connection negotiation handlers only; no global error swallowing.
-   for(const method of ['handleAnswer','handleCandidate']){
-    const original=this[method];if(typeof original!=='function')continue;
-    this[method]=function(...params){if(!context.failed)return guarded(context,method,()=>original.apply(this,params));};
+   const answer=this.handleAnswer, candidate=this.handleCandidate;
+   if(typeof answer==='function'&&typeof candidate==='function'){
+    this.handleCandidate=function(...args){
+     if(this._closed||context.failed)return;
+     if(!answerSet){if(incoming.length<128)incoming.push(args);return;}
+     return guarded(context,'remote candidate',()=>candidate.apply(this,args));
+    };
+    this.handleAnswer=function(...args){
+     return guarded(context,'remote answer',async()=>{
+      await answer.apply(this,args);
+      if(this._closed||context.failed)return;
+      answerSet=true;
+      note(context,'応答受信・接続経路を確認中');
+      for(const params of incoming.splice(0))await candidate.apply(this,params);
+     });
+    };
    }
    wrapped.add(this);note(context,'Legacy NetherNet scoped adapter active');
   }}catch(error){fail(context,'hook setup',error);return;}
@@ -84,3 +112,4 @@ function bindTransport(connection,context){
 }
 function closeReason(text){return /\bconnecterror:(\d+)\b/i.exec(String(text))?.[1]||null;}
 module.exports={normalizeOffer,adaptSignal,install,run,contextFor,bindTransport,closeReason,scope};
+

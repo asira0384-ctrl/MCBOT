@@ -12,6 +12,17 @@ function serverPosition(bot,raw,kind='move_player',defaultFrame='eye'){
  const p=frame==='eye'?eye:feet;bot.lastPositionNormalization={kind,raw:{...raw},position:{x:p.x,y:p.y,z:p.z},frame,reason};return p;
 }
 function guardPenetration(bot){const p=bot.entity?.position;if(!p)return false;const check=inspect(bot,p);if(!check.overlaps.length){bot.collisionState={held:false};return false;}
+ // Spawn/correction can arrive before its terrain. Re-evaluate that same pose
+ // once the received floor proves which coordinate frame the server sent.
+ const last=bot.lastPositionNormalization;
+ if(last&&['start_game','move_player','respawn','correct_player_move_prediction'].includes(last.kind)&&
+    Math.hypot(p.x-last.position.x,p.y-last.position.y,p.z-last.position.z)<0.001){
+  const verified=serverPosition(bot,last.raw,last.kind,last.frame);
+  if(verified.y!==p.y){
+   p.y=verified.y;bot.entity.velocity.y=0;bot.entity.onGround=true;
+   bot._lastSentPos=p.clone();bot.collisionState={held:false,frameCorrected:true};return false;
+  }
+ }
  // Repair only tiny lateral rounding into a known wall. Never select an exit
  // through a full block or move across unknown space.
  const exits=[];for(const box of check.overlaps)for(const [x,z]of [[box.minX-.3,p.z],[box.maxX+.3,p.z],[p.x,box.minZ-.3],[p.x,box.maxZ+.3]]){const q=new Vec3(x,p.y,z),distance=q.distanceTo(p);if(distance>0&&distance<=.125){const clear=inspect(bot,q);if(clear.known&&!clear.overlaps.length&&clear.support)exits.push({q,distance});}}
@@ -21,3 +32,4 @@ function guardPenetration(bot){const p=bot.entity?.position;if(!p)return false;c
  const wasHeld=bot.collisionState?.held;bot.collisionState={held:true,depth,position:{x:p.x,y:p.y,z:p.z},reason:'受信済みブロックと体が重なっています。位置補正待ち'};bot.entity.velocity=new Vec3(0,0,0);bot.clearControlStates?.();if(!wasHeld)bot.emit('collisionBlocked',bot.collisionState);return true;
 }
 module.exports={serverPosition,guardPenetration,inspect,finite};
+

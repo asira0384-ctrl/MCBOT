@@ -4,7 +4,7 @@
 // Every Xbox request is recorded (endpoint label + HTTP result, never tokens) so the
 // Debug export shows exactly which step failed.
 
-const MINECRAFT_SCID='4fc10100-5f7a-4470-899b-280835760c63';
+const MINECRAFT_SCID='4fc10100-5f7a-4470-899b-280835760c07';
 const XUID=/^(?!0+$)[0-9]{5,20}$/;
 const COOLDOWN_MS=120000;
 const journal=require('../../src/diagnostics/join-journal');
@@ -12,7 +12,7 @@ const normalized=value=>String(value??'').normalize('NFKC').replace(/[\s\u00a0]+
 const sameTag=(person,tag)=>[person.uniqueModernGamertag,person.modernGamertag,person.gamertag]
  .some(value=>value&&normalized(value)===normalized(tag));
 const isMutual=person=>person.isFriend===true||(person.isFollowingCaller===true&&person.isFollowedByCaller===true);
-const senderOf=handle=>String(handle.ownerXuid??handle.customProperties?.ownerId??handle.senderXuid??handle.inviterXuid??'');
+const senderOf=handle=>String((handle.type==='invite'?(handle.inviterXuid??handle.senderXuid):null)??handle.ownerXuid??handle.customProperties?.ownerId??handle.senderXuid??handle.inviterXuid??'');
 const sessionKey=h=>[h.sessionRef?.scid||'',h.sessionRef?.templateName||'',h.sessionRef?.name||''].join(':');
 const {createHash}=require('node:crypto');
 const worldId=h=>createHash('sha256').update(sessionKey(h)).digest('hex').slice(0,24);
@@ -172,24 +172,22 @@ class XboxFriends {
   // 1) Find the specified person among incoming requests / followers / the social list
   //    and approve them (follow back). Works while the Bot is offline.
   if(config.approve&&config.tag&&!config.approvedXuid){
-   let match=null;
+   let match=null, pending=false;
    for(const [label,url] of [
     ['received requests','https://peoplehub.xboxlive.com/users/me/people/friendrequests(received)'],
     ['followers','https://peoplehub.xboxlive.com/users/me/people/followers'],
     ['social list',SOCIAL]]){
     const found=(await people(label,url,'7')).find(person=>sameTag(person,config.tag));
     if(!current())return {result:'Settings changed'};
-    if(found){match=found;this.note(id,'matched',label);break;}
+    if(found){pending=label==='received requests';match=found;this.note(id,'matched',label);break;}
    }
    if(!match)match=await lookupTag();
-   if(match&&!isMutual(match)&&match.isFollowedByCaller!==true){
+   if(match&&(pending||!isMutual(match)&&match.isFollowingCaller===true)){
     const xuid=String(match.xuid),bulk='https://social.xboxlive.com/bulk/users/me/people/friends/v2?method=add';
     let added=false;
     for(const [label,url,method,version,body] of [
-     ['approve (PUT v1)','https://social.xboxlive.com/users/me/people/xuid('+xuid+')','PUT','1'],
-     ['approve (bulk v3)',bulk,'POST','3',{xuids:[xuid]}],
-     ['approve (bulk v2)',bulk,'POST','2',{xuids:[xuid]}],
-     ['approve (xuids v2)','https://social.xboxlive.com/bulk/users/me/people/xuids?method=add','POST','2',{xuids:[xuid]}]]){
+     ['accept friend','https://social.xboxlive.com/users/me/people/friends/v2/xuid('+xuid+')','PUT','3'],
+     ['approve (bulk v3)',bulk,'POST','3',{xuids:[xuid]}]]){
      if(!current())return {result:'Settings changed'};
      try{
       const r=await call(url,{method,version,body});
@@ -209,8 +207,8 @@ class XboxFriends {
 
   // 2) Confirm the friendship and remember the XUID.
   if(config.tag&&(!config.approvedXuid||refresh)){
-   const list=await people('confirm friend',SOCIAL,'7');
-   let match=list.find(person=>sameTag(person,config.tag)&&isMutual(person));
+   const list=await people('confirm friend','https://peoplehub.xboxlive.com/users/me/people/friends','7');
+   let match=list.find(person=>sameTag(person,config.tag));
    if(!match){const direct=await lookupTag();if(direct&&isMutual(direct))match=direct;}
    if(!current())return {result:'Settings changed'};
    if(match&&String(match.xuid)!==(config.approvedXuid||'')){
@@ -259,14 +257,14 @@ class XboxFriends {
   if(!current())return {result:'Settings changed'};
   // Keep invitations as a fallback only for the configured, confirmed friend.
   let invites=[];
-  if(config.approvedXuid&&config.join&&!activity.some(openWorld)){try{
+  if(config.approvedXuid&&config.join){try{
    const r=await call(query,{method:'POST',version:'107',body:{type:'invite',scid,invitedXuid:String(token.userXUID)}});
    invites=(r.ok&&Array.isArray(r.json.results)?r.json.results:[]).filter(h=>senderOf(h)===config.approvedXuid);
    this.note(id,'invites','HTTP '+r.status+' / '+invites.length);
   }catch(error){this.note(id,'invites',error.message);}}
   if(!current())return {result:'Settings changed'};
   const handles=new Map();
-  for(const h of [...activity.filter(openWorld),...invites.filter(h=>h.sessionRef?.name)]){
+  for(const h of [...invites.filter(h=>h.sessionRef?.name),...activity.filter(openWorld)]){
    if(h.sessionRef.scid&&String(h.sessionRef.scid).toLowerCase()!==String(scid).toLowerCase())continue;
    if(senderOf(h)===String(token.userXUID))continue;
    if(!handles.has(worldId(h)))handles.set(worldId(h),h);
@@ -279,7 +277,7 @@ class XboxFriends {
   let chosen;
   if(selectedWorld){chosen=handles.get(selectedWorld);if(!chosen)throw Error('World is no longer available. Refresh the list.');}
   else if(joinNow){if(handles.size!==1)return {result:summary+' - select a world'};chosen=handles.values().next().value;}
-  else if(config.join){const matches=[...handles.values()].filter(h=>senderOf(h)===config.approvedXuid);if(matches.length===1)chosen=matches[0];}
+  else if(config.join){const matches=[...handles.values()].filter(h=>senderOf(h)===config.approvedXuid);const invitations=matches.filter(h=>h.type==='invite');if(invitations.length===1)chosen=invitations[0];else if(matches.length===1)chosen=matches[0];}
   if(!chosen)return {result:summary};
   return this.startJoin(id,chosen,rows,{current,joinNow});
  }
@@ -287,13 +285,15 @@ class XboxFriends {
  async startJoin(id,chosen,rows,{current,joinNow}){
   const manager=this.manager,state=manager.store.bot(id),key=worldId(chosen),previous=this.joinStates.get(id);
   if(!current())return {result:'Settings changed'};
+  const invited=chosen.type==='invite'&&state.xboxFriends?.join===true&&senderOf(chosen)===state.xboxFriends.approvedXuid;
+  if(!joinNow&&this.joined.get(id)===key)return {result:'World already joined. Select it to reconnect.'};
   const worker=manager.workers.get(id);
   if(worker&&!worker.bot.ended&&worker.mode!=='disconnected'){
    if(worker.bot.config?.world){
     return {result:worker.bot.connected?'Already in a friend world. Disconnect to switch worlds.':previous?.message||'Joining friend world...'};
    }
-   if(!joinNow||!worker.bot.connected)return {result:'Bot already active. Disconnect to join a world.'};
-   // An explicit world click can switch a connected dedicated-server bot.
+   if((!joinNow&&!invited)||!worker.bot.connected)return {result:'Bot already active. Disconnect to join a world.'};
+   // Switch on an explicit selection or an invitation from the confirmed friend.
    manager.connectionKeeper?.wanted(id,false,'world-switch');
    manager.cancelConnection?.(id);
    worker.destroy();manager.workers.delete(id);
@@ -301,7 +301,7 @@ class XboxFriends {
   if(manager.connectRequests.get(id)?.finished===false)return {result:'Connection already pending'};
   if(state.connectionWanted===true&&!state.connectionBlocked){if(!joinNow)return {result:'Connection already pending'};manager.connectionKeeper?.wanted(id,false,'world-switch');}
   if(!joinNow&&journal.snapshot(manager.store,id)?.interrupted)return {result:'Previous join interrupted. Select world to retry.'};
-  if(!joinNow&&this.joined.get(id)===key)return {result:'World already joined. Select it to reconnect.'};
+
   if(!joinNow&&previous?.phase==='failed'&&(Date.now()<previous.retryAt||(previous.key===key&&previous.version===(state.builderVersion||'auto')&&previous.transportMismatch)))return {result:previous.message};
   const version=state.builderVersion||'auto';
   const advertised=brief(chosen.customProperties?.version||chosen.customProperties?.gameVersion||'');
@@ -313,7 +313,9 @@ class XboxFriends {
   const fail=reason=>{if(!active())return;attempt.phase='failed';attempt.transportMismatch=/connecterror:3\b|WrongTransportVersion/i.test(String(reason));attempt.message=attempt.transportMismatch?'Join failed: NetherNet transport version mismatch (3)':'Join failed: '+brief(reason);attempt.retryAt=Date.now()+60000;this.cooldown.set(id,attempt.retryAt);this.note(id,'join failed',reason);journal.record(manager.store,id,'failed',attempt.stage,reason);};
   this.note(id,'join',key+' version '+version+' host version '+(advertised||'unknown'));
   try{
-   const result=await manager.connect(id,{world:{pickSession:available=>{
+   const supported=require('bedrock-protocol/src/options').Versions;
+   const hostVersion=version==='auto'&&Object.hasOwn(supported,advertised)?advertised:undefined;
+   const result=await manager.connect(id,{version:hostVersion,world:{pickSession:available=>{
     if(!active())throw Error('Xbox Friends settings changed');
     const session=(Array.isArray(available)?available:[]).find(h=>sessionKey(h)===sessionKey(chosen))||chosen;
     const owner=senderOf(session)||senderOf(chosen);
@@ -338,3 +340,4 @@ class XboxFriends {
 }
 
 module.exports={XboxFriends};
+
