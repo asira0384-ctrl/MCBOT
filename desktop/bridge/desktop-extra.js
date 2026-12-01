@@ -42,7 +42,8 @@ case 'xbox-friends':{
  const chosen=ids();
  if(chosen.length!==1)throw fail('Botを1体選択してください');
  if(d.op==='save')return m.xboxFriends.configure(chosen[0],d);
- if(d.op==='join')return m.xboxFriends.queue(chosen[0],{joinNow:true});
+ if(d.op==='refresh')return m.xboxFriends.queue(chosen[0],{refresh:true});
+ if(d.op==='join')return m.xboxFriends.queue(chosen[0],{joinNow:true,selectedWorld:typeof d.worldId==='string'?d.worldId:null});
  throw fail('Unknown Xbox Friends operation');
 }
 case 'debug-export':return {ok:true,report:require('../../src/diagnostics/debug-report').report(m,ids())};

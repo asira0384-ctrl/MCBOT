@@ -11,7 +11,11 @@ const normalized=value=>String(value??'').normalize('NFKC').replace(/[\s\u00a0]+
 const sameTag=(person,tag)=>[person.uniqueModernGamertag,person.modernGamertag,person.gamertag]
  .some(value=>value&&normalized(value)===normalized(tag));
 const isMutual=person=>person.isFriend===true||(person.isFollowingCaller===true&&person.isFollowedByCaller===true);
-const senderOf=handle=>String(handle.senderXuid??handle.inviterXuid??handle.customProperties?.ownerId??'');
+const senderOf=handle=>String(handle.ownerXuid??handle.customProperties?.ownerId??handle.senderXuid??handle.inviterXuid??'');
+const sessionKey=h=>[h.sessionRef?.scid||'',h.sessionRef?.templateName||'',h.sessionRef?.name||''].join(':');
+const {createHash}=require('node:crypto');
+const worldId=h=>createHash('sha256').update(sessionKey(h)).digest('hex').slice(0,24);
+const openWorld=h=>h.sessionRef?.name&&h.relatedInfo?.closed!==true&&h.customProperties?.closed!==true&&h.relatedInfo?.joinRestriction!=='local'&&h.relatedInfo?.visibility!=='private';
 const brief=value=>String(value??'').replace(/[\u0000-\u001f\u007f]+/g,' ').slice(0,120);
 
 class XboxFriends {
@@ -21,6 +25,8 @@ class XboxFriends {
   this.status=new Map();
   this.joined=new Map();
   this.logs=new Map();
+  this.worlds=new Map();
+  this.presence=new Map();
   this.cooldown=new Map();
   this.timer=setInterval(()=>this.poll(),30000);
   this.timer.unref();
@@ -30,7 +36,7 @@ class XboxFriends {
 
  snapshot(id){
   const config=this.manager.store.bot(id).xboxFriends||{};
-  return {tag:config.tag||'',approve:config.approve===true,join:config.join===true,status:this.status.get(id)||''};
+  return {tag:config.tag||'',approve:config.approve===true,join:config.join===true,status:this.status.get(id)||'',presence:this.presence.get(id)||'Unknown',worlds:this.worlds.get(id)?.rows||[]};
  }
 
  diagnostics(id){
@@ -39,7 +45,7 @@ class XboxFriends {
   return {tag:config.tag||'',approve:config.approve===true,join:config.join===true,
    friendConfirmed:!!config.approvedXuid,status:this.status.get(id)||'',
    selectedVersion:this.manager.store.bot(id).builderVersion||'auto',
-   log:[...(this.logs.get(id)||[])]};
+   presence:this.presence.get(id)||'Unknown',worlds:this.worlds.get(id)?.rows||[],log:[...(this.logs.get(id)||[])]};
  }
 
  note(id,label,result){
@@ -50,15 +56,18 @@ class XboxFriends {
 
  configure(id,data){
   const tag=String(data.tag||'').trim();
-  if(tag.length>32||/[\u0000-\u001f\u007f]/.test(tag)||(!tag&&(data.approve||data.join)))throw Error('Xboxのゲーマータグを入力してください');
+  if(tag.length>32||/[\u0000-\u001f\u007f]/.test(tag)||(!tag&&data.approve))throw Error('Xboxのゲーマータグを入力してください');
   const state=this.manager.store.bot(id),previous=state.xboxFriends;
   state.xboxFriends={tag,approve:data.approve===true,join:data.join===true,
    approvedXuid:normalized(tag)===normalized(previous?.tag)?previous?.approvedXuid:undefined};
   this.status.delete(id);
+  this.worlds.delete(id);
+  this.presence.delete(id);
+  this.joined.delete(id);
   this.cooldown.delete(id);
   this.logs.delete(id);
   this.manager.store.save();
-  this.queue(id);
+  this.queue(id,{refresh:!state.xboxFriends.join&&!state.xboxFriends.approve});
   return {result:'Xbox Friends settings saved'};
  }
 
@@ -71,10 +80,14 @@ class XboxFriends {
  }
 
  queue(id,options){
-  if(this.pending.has(id))return this.pending.get(id);
+  if(this.pending.has(id)){
+   if(options?.joinNow||options?.refresh)return this.pending.get(id).then(()=>this.queue(id,options));
+   return this.pending.get(id);
+  }
   const task=this.check(id,options).catch(error=>{
    const message=String(error.message||error).slice(0,300);
    this.status.set(id,message);
+   this.worlds.delete(id);
    this.note(id,'error',message);
    return {result:message};
   }).finally(()=>this.pending.delete(id));
@@ -82,11 +95,12 @@ class XboxFriends {
   return task;
  }
 
- async check(id,{joinNow=false}={}){
+ async check(id,{joinNow=false,refresh=false,selectedWorld=null}={}){
   const manager=this.manager;
   const state=manager.store.bot(id),config=state.xboxFriends;
-  if(!config?.tag||(!config.approve&&!config.join&&!joinNow))return {result:'Xbox Friends is off'};
-  if(!joinNow&&Date.now()<(this.cooldown.get(id)||0))return {result:this.status.get(id)||'Retrying shortly'};
+  if(!config)return {result:'Save Xbox Friends settings first'};
+  if(!config.approve&&!config.join&&!joinNow&&!refresh)return {result:'Xbox Friends is off'};
+  if(!joinNow&&!refresh&&Date.now()<(this.cooldown.get(id)||0))return {result:this.status.get(id)||'Retrying shortly'};
   const name=manager.names.get(id),auth=manager.accounts.snapshot(id,name);
   if(!auth.saved||!auth.profile||['checking','waiting','expired','failed'].includes(auth.state))throw Error('Botの Microsoft Login を先に完了してください');
   const current=()=>!manager.shuttingDown&&!manager.destroyed&&manager.names.get(id)===name&&manager.store.bot(id).xboxFriends===config;
@@ -111,15 +125,37 @@ class XboxFriends {
   const people=async(label,url,version)=>{
    try{
     const r=await call(url,{version});
-    this.note(id,label,r.ok?'HTTP '+r.status+' / '+(r.json.people||[]).length+' people':'HTTP '+r.status+' '+r.text);
-    return r.ok?(r.json.people||[]).filter(p=>XUID.test(String(p.xuid))):[];
+    const rows=Array.isArray(r.json.people)?r.json.people:Array.isArray(r.json)?r.json:r.json.xuid?[r.json]:[];
+    this.note(id,label,r.ok?'HTTP '+r.status+' / '+rows.length+' people / keys '+Object.keys(r.json).join(','):'HTTP '+r.status);
+    return r.ok?rows.filter(p=>XUID.test(String(p.xuid))):[];
    }catch(error){this.note(id,label,error.message);return [];}
   };
   const SOCIAL='https://peoplehub.xboxlive.com/users/me/people/social';
-
+  const legacy='https://social.xboxlive.com/users/me/people';
+  const lookupTag=async()=>{
+   if(!config.tag)return null;
+   const tag=encodeURIComponent(config.tag).replace(/'/g,'%27').replace(/\(/g,'%28').replace(/\)/g,'%29');
+   const direct=await people('friend by gamertag',legacy+'/gt('+tag+')','1');
+   if(direct.length)return {...direct[0],gamertag:config.tag,isFollowedByCaller:true};
+   try{
+    const r=await call('https://profile.xboxlive.com/users/gt('+tag+')/profile/settings?settings=Gamertag,ModernGamertag',{version:'2'});
+    this.note(id,'gamertag profile','HTTP '+r.status);
+    const profile=r.json.profileUsers?.[0];
+    if(!r.ok||!XUID.test(String(profile?.id)))return null;
+    const xuid=String(profile.id);
+    const relation=await people('friend by xuid',legacy+'/xuid('+xuid+')','1');
+    return relation.length?{...relation[0],gamertag:config.tag,isFollowedByCaller:true}:null;
+   }catch(error){this.note(id,'gamertag lookup',error.message);return null;}
+  };
+  // Publish only for the authenticated bot while the social feature is active.
+  if(XUID.test(String(token.userXUID))){
+   const url='https://userpresence.xboxlive.com/users/xuid('+token.userXUID+')';
+   try{const r=await call(url+'/devices/current/titles/current',{method:'POST',version:'3',body:{state:'active'}});this.note(id,'presence update','HTTP '+r.status);}catch(error){this.note(id,'presence update',error.message);}
+   try{const r=await call(url,{version:'3'});this.presence.set(id,r.ok?brief(r.json.state||'Unknown'):'HTTP '+r.status);this.note(id,'presence read',this.presence.get(id));}catch(error){this.note(id,'presence read',error.message);}
+  }
   // 1) Find the specified person among incoming requests / followers / the social list
   //    and approve them (follow back). Works while the Bot is offline.
-  if(config.approve&&!config.approvedXuid){
+  if(config.approve&&config.tag&&!config.approvedXuid){
    let match=null;
    for(const [label,url] of [
     ['received requests','https://peoplehub.xboxlive.com/users/me/people/friendrequests(received)'],
@@ -129,7 +165,8 @@ class XboxFriends {
     if(!current())return {result:'Settings changed'};
     if(found){match=found;this.note(id,'matched',label);break;}
    }
-   if(match&&!isMutual(match)){
+   if(!match)match=await lookupTag();
+   if(match&&!isMutual(match)&&match.isFollowedByCaller!==true){
     const xuid=String(match.xuid),bulk='https://social.xboxlive.com/bulk/users/me/people/friends/v2?method=add';
     let added=false;
     for(const [label,url,method,version,body] of [
@@ -148,74 +185,104 @@ class XboxFriends {
      const message='Friend request found but approval failed. Debug export shows each Xbox response';
      this.status.set(id,message);
      this.cooldown.set(id,Date.now()+COOLDOWN_MS);
-     return {result:message};
-    }
-    this.status.set(id,'Friend request approved. Confirming');
+     if(!joinNow&&!refresh)return {result:message};
+    }else this.status.set(id,'Friend request approved. Confirming');
    }
   }
   if(!current())return {result:'Settings changed'};
 
   // 2) Confirm the friendship and remember the XUID.
-  if(!config.approvedXuid||config.join||joinNow){
+  if(config.tag&&(!config.approvedXuid||config.join||joinNow||refresh)){
    const list=await people('confirm friend',SOCIAL,'7');
-   const match=list.find(person=>sameTag(person,config.tag)&&isMutual(person));
+   let match=list.find(person=>sameTag(person,config.tag)&&isMutual(person));
+   if(!match){const direct=await lookupTag();if(direct&&isMutual(direct))match=direct;}
    if(!current())return {result:'Settings changed'};
-   if(String(match?.xuid||'')!==(config.approvedXuid||'')){
+   if(match&&String(match.xuid)!==(config.approvedXuid||'')){
     config.approvedXuid=match?String(match.xuid):undefined;
     manager.store.save();
    }
   }
-  const message=config.approvedXuid?'Xbox friend confirmed':'Waiting for the specified friend request ('+config.tag+')';
+  const message=config.approvedXuid?'Xbox friend confirmed':config.tag?'Friend not confirmed: '+config.tag:'World browser';
   this.status.set(id,message);
-  if(!config.approvedXuid||(!config.join&&!joinNow))return {result:message};
+  if(!config.join&&!joinNow&&!refresh)return {result:message};
 
-  // 3) Join the friend's world (open world or invite) while the Bot is disconnected.
-  const worker=manager.workers.get(id);
-  if(worker&&!worker.bot.ended&&worker.mode!=='disconnected')return {result:'Bot already active. Disconnect to join a world.'};
-  if(manager.connectRequests.get(id)?.finished===false||(state.connectionWanted===true&&!state.connectionBlocked))return {result:'Connection already pending'};
+  // 3) Discovery is independent of the optional gamertag / approval.
   const {XboxClient}=require('prismarine-xbox-services');
   const {title}=require('bedrock-protocol/src/client/xboxSession');
   const xbox=new XboxClient(flow,title);
-  let activity=[];
+  let activity=[];let discoveryOK=false;
   try{
-   activity=await xbox.getActivityHandles(token.userXUID,{signal:AbortSignal.timeout(12000)});
+   const result=await xbox.getActivityHandles(token.userXUID,{signal:AbortSignal.timeout(12000)});
+   activity=Array.isArray(result)?result:result?.results||[];discoveryOK=true;
    this.note(id,'friend worlds',activity.length+' found');
   }catch(error){this.note(id,'friend worlds',error.message);}
+  const scid=title?.scid||title?.serviceConfigId||title?.primaryServiceConfigId||MINECRAFT_SCID;
+  const query='https://sessiondirectory.xboxlive.com/handles/query?include=relatedInfo,customProperties';
+  const namesByXuid=new Map();
+  const direct=await people('friend list',SOCIAL,'7');
+  if(!direct.length){const legacyList=await people('legacy friend list',legacy,'1');direct.push(...legacyList.map(p=>({...p,isFollowedByCaller:true})));}
+  for(const p of direct)namesByXuid.set(String(p.xuid),p.uniqueModernGamertag||p.gamertag||p.modernGamertag);
+  // The authenticated service decides which friend-of-friend activities are visible.
+  // Never request private sessions or override the server's access checks.
+  const discover=async(label,owners)=>{
+   try{const r=await call(query,{method:'POST',version:'107',body:{type:'activity',scid,owners}});
+    const rows=r.ok&&Array.isArray(r.json.results)?r.json.results:[];
+    this.note(id,label,'HTTP '+r.status+' / '+rows.length+' worlds');
+    if(r.ok){discoveryOK=true;activity.push(...rows);}
+   }catch(error){this.note(id,label,error.message);}
+  };
+  if(!activity.length)await discover('social activity',{people:{moniker:'People',monikerXuid:String(token.userXUID)}});
+  const friendIds=[...new Set([config.approvedXuid,...direct.filter(isMutual).map(p=>String(p.xuid))].filter(x=>XUID.test(String(x))))].slice(0,8);
+  const indirect=new Set();
+  // Explicitly query only the friend lists the service permits the caller to see.
+  const visibleLists=await Promise.all(friendIds.map(xuid=>people('visible friend-of-friend list','https://peoplehub.xboxlive.com/users/xuid('+xuid+')/people/friends','7')));
   if(!current())return {result:'Settings changed'};
+  for(const visible of visibleLists)for(const p of visible){const x=String(p.xuid);if(x!==String(token.userXUID)&&!friendIds.includes(x)){indirect.add(x);namesByXuid.set(x,p.uniqueModernGamertag||p.gamertag||p.modernGamertag);}}
+  const owners=[...new Set([...friendIds,...indirect])].slice(0,100);
+  if(owners.length)await discover('visible owners',{xuids:owners});
+  if(!current())return {result:'Settings changed'};
+  // Keep invitations as a fallback only for the configured, confirmed friend.
   let invites=[];
-  try{
-   const scid=title?.scid||title?.serviceConfigId||title?.primaryServiceConfigId||MINECRAFT_SCID;
-   const r=await call('https://sessiondirectory.xboxlive.com/handles/query?include=relatedInfo,customProperties',
-    {method:'POST',version:'107',body:{type:'invite',scid,invitedXuid:String(token.userXUID)}});
-   invites=r.ok?(r.json.results||[]):[];
-   this.note(id,'invites',r.ok?invites.length+' found':'HTTP '+r.status+' '+r.text);
-  }catch(error){this.note(id,'invites',error.message);}
+  if(config.approvedXuid&&config.join){try{
+   const r=await call(query,{method:'POST',version:'107',body:{type:'invite',scid,invitedXuid:String(token.userXUID)}});
+   invites=(r.ok&&Array.isArray(r.json.results)?r.json.results:[]).filter(h=>senderOf(h)===config.approvedXuid);
+   this.note(id,'invites','HTTP '+r.status+' / '+invites.length);
+  }catch(error){this.note(id,'invites',error.message);}}
   if(!current())return {result:'Settings changed'};
-  const approved=config.approvedXuid;
-  const fromFriend=handles=>handles.filter(h=>h.sessionRef?.name&&senderOf(h)===approved);
-  let pool=fromFriend(invites);
-  if(!pool.length)pool=fromFriend(activity);
-  const names=[...new Set(pool.map(h=>h.sessionRef.name))];
-  if(names.length!==1)throw Error(names.length?'Matching Xbox worlds are ambiguous':'Waiting for a world or invite from '+config.tag);
-  const chosen=pool.find(h=>h.sessionRef.name===names[0]),sessionName=names[0];
-  if(!joinNow&&this.joined.get(id)===sessionName)return {result:'World already joined. Use Join World to reconnect.'};
+  const handles=new Map();
+  for(const h of [...activity.filter(openWorld),...invites.filter(h=>h.sessionRef?.name)]){
+   if(h.sessionRef.scid&&String(h.sessionRef.scid).toLowerCase()!==String(scid).toLowerCase())continue;
+   if(senderOf(h)===String(token.userXUID))continue;
+   if(!handles.has(worldId(h)))handles.set(worldId(h),h);
+  }
+  const rows=[...handles].slice(0,100).map(([key,h])=>({id:key,host:brief(namesByXuid.get(senderOf(h))||h.customProperties?.ownerName||h.customProperties?.ownerGamertag||(senderOf(h)===config.approvedXuid?config.tag:'Xbox '+senderOf(h))),name:brief(h.customProperties?.worldName||h.customProperties?.worldname||h.customProperties?.levelName||'Minecraft World'),relation:indirect.has(senderOf(h))?'Friend of friend':h.type==='invite'?'Invite':'Friend world'}));
+  this.worlds.set(id,{rows,handles});
+  const summary=rows.length+' worlds available'+(discoveryOK?'':' (activity request failed)');
+  this.status.set(id,summary);
+  if(refresh&&!joinNow)return {result:summary};
+  const worker=manager.workers.get(id);
+  if(worker&&!worker.bot.ended&&worker.mode!=='disconnected')return {result:'Bot already active. Disconnect to join a world.'};
+  if(manager.connectRequests.get(id)?.finished===false||(state.connectionWanted===true&&!state.connectionBlocked))return {result:'Connection already pending'};
+  let chosen;
+  if(selectedWorld){chosen=handles.get(selectedWorld);if(!chosen)throw Error('World is no longer available. Refresh the list.');}
+  else if(joinNow){if(handles.size!==1)return {result:summary+' - select a world'};chosen=handles.values().next().value;}
+  else if(config.join){const matches=[...handles.values()].filter(h=>senderOf(h)===config.approvedXuid);if(matches.length===1)chosen=matches[0];}
+  if(!chosen)return {result:summary};
+  const key=worldId(chosen);
+  if(!joinNow&&this.joined.get(id)===key)return {result:'World already joined. Select it to reconnect.'};
   const version=state.builderVersion||'auto';
-  this.status.set(id,'Joining friend world (version: '+version+')');
-  this.note(id,'join',sessionName.slice(0,8)+'… version '+version);
+  this.status.set(id,'Joining world (version: '+version+')');
+  this.note(id,'join',key+' version '+version);
   await manager.connect(id,{world:{pickSession:available=>{
    if(!current())throw Error('Xbox Friends settings changed');
-   const session=available.find(s=>s.sessionRef?.name===sessionName&&String(s.customProperties?.ownerId)===approved)
-    ||(chosen?{...chosen,customProperties:{...chosen.customProperties,ownerId:approved}}:null);
-   if(!session)throw Error('Friend world no longer available');
-   const bot=manager.workers.get(id)?.bot;
-   bot?.once('spawn',()=>{
-    this.joined.set(id,sessionName);
-    this.status.set(id,'Joined '+config.tag);
-   });
-   return session;
+   // Preserve the service-issued handle, including its real owner and sessionRef.
+   const session=(Array.isArray(available)?available:[]).find(h=>sessionKey(h)===sessionKey(chosen))||chosen;
+   const owner=senderOf(session);
+   return session.customProperties?.ownerId||!XUID.test(owner)?session:{...session,customProperties:{...session.customProperties,ownerId:owner}};
   }}});
   const bot=manager.workers.get(id)?.bot;
-  bot?.once('error',error=>{this.status.set(id,error.message);this.note(id,'join error',error.message);});
+  bot?.once('spawn',()=>{if(current()){this.joined.set(id,key);this.status.set(id,'Joined '+(rows.find(r=>r.id===key)?.name||'world'));}});
+  bot?.once('error',error=>{this.status.set(id,brief(error.message));this.note(id,'join error',error.message);});
   return {result:'Joining friend world'};
  }
 }
