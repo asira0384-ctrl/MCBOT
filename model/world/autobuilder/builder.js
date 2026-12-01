@@ -135,12 +135,13 @@ async function command(manager,id,d){
  if(d.op==='Version'){
    if(!['1.21.2','Latest'].includes(d.version))throw Error('Choose 1.21.2 or Latest');
    const options=require('bedrock-protocol/src/options'),requested=d.version;
-   const legacy=['1.21.2','1.21.0'].find(v=>Object.hasOwn(options.Versions,v));
-   const version=requested==='Latest'?options.CURRENT_VERSION:legacy;
-   if(!version)throw Error('この通信ライブラリでは1.21.2互換プロトコルを選択できません');
+   // Never substitute a different protocol silently: 1.21.2 means exactly 1.21.2.
+   const version=requested==='Latest'?options.CURRENT_VERSION:'1.21.2';
+   if(!Object.hasOwn(options.Versions,version))throw Error('この通信ライブラリは '+version+' に対応していません（別の版へは自動で切り替えません）');
    manager.store.bot(id).builderVersion=requested==='Latest'?'latest':version;
    manager.store.save();
-   return {report:version+' を保存。次のConnectから適用します'};
+   const live=manager.workers.get(id)?.bot,running=live?.client?.options?.version;
+   return {report:requested+' ('+version+') を保存。'+(running&&running!==version?'現在の接続は '+running+' のままです。Disconnect後のConnect / Join Worldから適用します':'次のConnect / Join Worldから適用します')};
  }
  const bot=manager.workers.get(id)?.bot;if(!bot?.connected)throw Error('接続中のBotを選択してください');
  let j=jobs.get(id);if(!j){j={manager,id,status:'待機',materials:'',owned:new Map()};jobs.set(id,j);}

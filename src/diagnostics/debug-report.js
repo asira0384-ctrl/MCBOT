@@ -23,6 +23,8 @@ function report(manager,ids){
    nukeLog:w?.nukeLog||[],mining:{area:s.area,floor:s.floor,ceiling:s.ceiling,range:s.miningRange,scaffold:s.scaffoldEnabled!==false,maxDrop:s.maxDrop,filter:s.miningFilter,status:w?.miningStatus?.(),totals:s.stats,sessionTotals:s.session},
    connection:manager.connectionKeeper?.snapshot(id),lastExit:s.lastConnectionExit?{kind:s.lastConnectionExit.kind,reason:s.lastConnectionExit.reason,at:s.lastConnectionExit.at,packets:packets(s.lastConnectionExit.packets),packetIssue:s.lastConnectionExit.packetIssue,requests:s.lastConnectionExit.requests,evidence:s.lastConnectionExit.evidence}:null,
    packets:packets(exit?.packets),requests:exit?.requests,evidence:exit?.evidence,packetIssue:exit?.issue,rejectedBlockActions:b?.rejectedBlockActions||0,runtimeErrors:w?.runtime?.featureErrors});
+  row.xboxFriends=clean(manager.xboxFriends?.diagnostics?.(id)||null);
+  row.selectedVersion=s.builderVersion||'auto';
   if(s.builderDebug){
    const {blueprint,events,lastStatus}=s.builderDebug;
    row.autoBuilder=clean({blueprint:blueprint&&{...blueprint,materials:undefined},events,lastStatus});
