@@ -47,11 +47,12 @@ function physicsPlugin(bot) {
 
     // Respect authoritative knockback and currents for our own actor.
     bot.client.on('set_entity_motion', packet => {
-        if (String(packet.runtime_entity_id) === String(bot._runtimeEntityId) && packet.velocity && bot.entity) {
+        if (bot._runtimeEntityId != null && String(packet.runtime_entity_id) === String(bot._runtimeEntityId) && packet.velocity && bot.entity && !bot.dead && ['x','y','z'].every(k => Number.isFinite(packet.velocity[k]))) {
             const config=bot.motion?.runtime?.config||{}
             const horizontal=config.velocity?Math.max(0,Math.min(100,config.velocityHorizontal??0))/100:1
             const vertical=config.velocity?Math.max(0,Math.min(100,config.velocityVertical??0))/100:1
             bot.entity.velocity = new Vec3(packet.velocity.x*horizontal, packet.velocity.y*vertical, packet.velocity.z*horizontal)
+            bot.lastServerMotion = { at: Date.now(), received: { ...packet.velocity }, applied: { ...bot.entity.velocity }, count: (bot.lastServerMotion?.count || 0) + 1 }
         }
     })
 
@@ -93,10 +94,15 @@ function physicsPlugin(bot) {
                 bot.entity.position.y = pos.y
                 bot.entity.position.z = pos.z
                 bot.position = bot.entity.position.clone()
-                bot.entity.onGround = packet.on_ground || false
-                bot.entity.velocity.x = 0
-                bot.entity.velocity.y = 0
-                bot.entity.velocity.z = 0
+                if (packet.on_ground !== undefined) bot.entity.onGround = !!packet.on_ground
+                // A normal position echo is not a teleport. Resetting velocity
+                // on every echo cancels gravity, walking and server knockback.
+                if (mode === 'reset' || mode === 'teleport') {
+                    bot.entity.velocity.x = 0
+                    bot.entity.velocity.y = 0
+                    bot.entity.velocity.z = 0
+                }
+                bot.lastOwnMove = { at: Date.now(), mode, onGround: bot.entity.onGround, position: { ...pos } }
                 if (packet.pitch !== undefined) bot.entity.pitch = packet.pitch * Math.PI / 180
                 if (packet.yaw !== undefined) bot.entity.yaw = packet.yaw * Math.PI / 180
                 bot._lastSentPos = bot.entity.position.clone()
@@ -113,7 +119,7 @@ function physicsPlugin(bot) {
 // ---- Core tick function ----
 
 function _simulateTick(bot) {
-    if (!bot.entity) return
+    if (!bot.entity || !bot.connected || bot.dead || bot.ended) return
     const manual = bot.pilotApply;
     if (manual) manual();
     const escapingWater = !manual && bot.safety?.update();
@@ -134,7 +140,9 @@ function _simulateTick(bot) {
     if (floor?.solid && floor.name !== 'unknown' && bot.entity.onGround) bot.terrainEstablished = true
     if ((!bot.naturalIdleFall || bot.terrainEstablished || bot.terrainDecodeFailed) && (!floor || floor.name === 'unknown')) {
         markPhysics(bot, 'terrain_wait', bot.terrainDecodeFailed ? '地形デコード失敗・再受信待ち' : '足元の地形が未受信・判別不能')
-        bot.entity.velocity = new Vec3(0, 0, 0)
+        // Hold the pose until the floor is known; retain a fresh server impulse
+        // briefly so a chunk boundary does not discard knockback before decoding.
+        if (!bot.lastServerMotion || Date.now() - bot.lastServerMotion.at > 250) bot.entity.velocity = new Vec3(0, 0, 0)
         _sendPositionPacket(bot, 0, 0); bot.tick++; bot.emit('physicsTick'); return
     }
 

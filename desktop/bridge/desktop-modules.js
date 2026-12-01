@@ -120,7 +120,7 @@ async function apply(web,session,d){
  if(n==='AutoEat')lines.push(await cmd(id,'heal '+(on===null?((s.runtime?.heal??true)?'on':'off'):on?'on':'off')+' '+v.Health/2));
  if(n==='AutoLog'){lines.push(await cmd(id,'autolog '+(on===null?((s.runtime?.autolog??true)?'on':'off'):on?'on':'off')+' '+v.Health/2));lines.push(await cmd(id,'autolog mode '+v.Condition));lines.push(await cmd(id,'autolog absorption '+(v.Absorption?'on':'off')));}
  if(n==='Follow'){lines.push(await cmd(id,'follow distance '+v.Distance));lines.push(await cmd(id,'follow mode '+v.Mode));if(on!==null||s.follow?.enabled)lines.push(await cmd(id,on===false?'follow off':'follow '+v.Target));}
- if(n==='AutoWalk'&&on!==null)lines.push(await cmd(id,on?'goto walk '+v.Dimension+' '+['X','Y','Z'].map(coord).join(' '):'stop'));
+ if(n==='AutoWalk'&&on!==null)lines.push(await cmd(id,on?'goto walk '+v.Dimension+' '+['X','Y','Z'].map(coord).join(' '):'walkstop'));
  if(n==='MobAura'){s.mobAura={enabled:on===null?!!s.mobAura?.enabled:on,range:v.Range,chaseRange:v['Chase Range'],delay:v['Attack Delay'],weapon:v.Weapon,targets:v.Targets};if(on===true){s.runtimePaused=false;if(w?.runtime)w.runtime.paused=false;}lines.push('MobAura updated');}
  if(n==='Nuke')lines.push(require('../../model/world/nuke').apply(m,id,v,on));
  if(n==='AutoEmote')lines.push(await cmd(id,'autoemote '+(on===false?'off':on===null&&!s.cosmetic?.seconds?'off':v.Interval)));

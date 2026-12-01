@@ -10,6 +10,7 @@ function validMotion(p){
 function remember(bot,name,p){
  if(!tracked.has(name)||bot.serverClosing||bot.ended)return;
  const row={name,at:Date.now(),tick:p.tick===undefined?null:String(p.tick),action:name==='inventory_transaction'?p.transaction?.transaction_data?.action_type:name==='player_action'?p.action:null,blockActions:name==='player_auth_input'?(p.block_action||[]).map(a=>a.action):undefined};
+ if(name==='player_auth_input'||name==='move_player'){row.motion={position:vector(p.position),delta:vector(p.delta),input:pick(p.move_vector,['x','y']),onGround:bot.entity?.onGround};}
  if(name==='subchunk_request')row.subchunk={dimension:p.dimension,origin:vector(p.origin),offsets:(p.requests||[]).slice(0,64).map(r=>({x:r.x??r.dx,y:r.y??r.dy,z:r.z??r.dz}))};
  if(name==='player_auth_input'&&p.block_action?.some(a=>a.action!=='continue_break'&&a.action!=='crack_break'))row.blockTargets=p.block_action.slice(0,8).map(a=>({action:a.action,position:vector(a.position),face:a.face}));
  if(p.item_stack_request)row.stackRequest=stackRequest(p.item_stack_request);

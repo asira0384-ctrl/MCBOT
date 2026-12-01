@@ -394,6 +394,8 @@ class Runtime {
   motionTick() {
     const b = this.bot;
     this.telemetry.sample();
+    // Manual pilot owns the input while its lease is active.
+    if (b.pilotApply || b.pilotHandAction || this.pendingMove) return;
     this.travel.recoverAnti?.(!this.paused);
     if (this.manager?.circles) {
       const ring = require('../../model/movement/circle/circle');
@@ -539,6 +541,17 @@ class Runtime {
     this.travel.cancel(false);
     this.abort?.abort();
     this.bot.closeContainer();
+  }
+  cancelWalk() {
+    const pending = this.pendingMove?.[0] === 'walk';
+    const active = this.travel.route?.mode === 'walk';
+    if (!pending && !active) return false;
+    if (pending) this.pendingMove = null;
+    if (active) {
+      this.abort?.abort();
+      this.travel.cancel(false);
+    }
+    return true;
   }
   requestMove(...args) {
     this.resumeCleanup = false;
