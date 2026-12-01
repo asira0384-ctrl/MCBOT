@@ -13,12 +13,13 @@ function load(t){
  delete require.cache[require.resolve('../../model/social/xbox-friends')];
  return require('../../model/social/xbox-friends').XboxFriends;
 }
+const {EventEmitter}=require('node:events');
 function fixture(config){
  const state={xboxFriends:config,builderVersion:'1.21.2'},picked={};
  const manager={destroyed:false,names:new Map([[1,'Bot']]),workers:new Map(),connectRequests:new Map(),
   store:{bot:()=>state,save(){}},
   accounts:{snapshot:()=>({saved:true,profile:{},state:'ok'}),flow:()=>({getXboxToken:async()=>({userHash:'h',XSTSToken:'t',userXUID:'2535400000099'})})},
-  async connect(id,destination){picked.session=destination.world.pickSession([]);}};
+  async connect(id,destination){picked.session=destination.world.pickSession([]);const bot=new EventEmitter();bot.config={world:destination.world};bot.ended=false;bot.connected=false;this.workers.set(id,{bot,mode:'stopped'});}};
  return {state,manager,picked};
 }
 const reply=(status,body)=>({ok:status<300,status,text:async()=>JSON.stringify(body)});
@@ -70,6 +71,7 @@ test('empty social list does not block world browsing or explicit world selectio
  assert.equal((await f.check(1,{joinNow:true,selectedWorld:chosen})).result,'Joining friend world');
  assert.equal(picked.session.sessionRef.name,'world-b');assert.equal(picked.session.ownerXuid,'2535400000002');
  worlds=worlds.filter(w=>w.sessionRef.name!=='world-b');
+ manager.workers.clear();await f.check(1,{refresh:true});
  await assert.rejects(f.check(1,{joinNow:true,selectedWorld:chosen}),/no longer available/);
 });
 
@@ -97,4 +99,29 @@ test('friend-of-friend discovery uses visible lists and keeps the actual session
  const f=new XboxFriends(manager);f.stop();await f.check(1,{refresh:true});
  const [row]=f.snapshot(1).worlds;assert.equal(row.host,'Friend2');assert.equal(row.relation,'Friend of friend');
  await f.check(1,{joinNow:true,selectedWorld:row.id});assert.equal(picked.session.ownerXuid,'2535400000002');
+});
+
+
+test('manual join uses cache, reports real failure and retry, and marks success only on spawn',async t=>{
+ const XboxFriends=load(t),{manager}=fixture({tag:'asira',approve:false,join:false});
+ const realFetch=global.fetch;t.after(()=>{global.fetch=realFetch;});let calls=0;
+ global.fetch=async(url,opts)=>{calls++;return url.includes('sessiondirectory')&&JSON.parse(opts.body).type==='activity'?reply(200,{results:[{ownerXuid:'2535400000001',sessionRef:{name:'world-a'},customProperties:{worldName:'A'}}]}):reply(200,{people:[]});};
+ const f=new XboxFriends(manager);f.stop();await f.check(1,{refresh:true});
+ const count=calls,key=f.snapshot(1).worlds[0].id;
+ assert.equal((await f.check(1,{joinNow:true,selectedWorld:key})).result,'Joining friend world');
+ assert.equal(calls,count);
+ assert.equal(f.diagnostics(1).joinState.phase,'connecting');
+ assert.match((await f.check(1,{joinNow:true,selectedWorld:key})).result,/Joining/);
+ const bot=manager.workers.get(1).bot;bot.emit('connectionStage','NetherNet signalling');bot.ended=true;bot.emit('end');
+ assert.match(f.snapshot(1).status,/Join failed/);assert.equal(f.diagnostics(1).joinState.phase,'failed');
+ assert.match(f.diagnostics(1).joinState.message,/NetherNet signalling/);
+ await f.check(1,{joinNow:true,selectedWorld:key});const next=manager.workers.get(1).bot;
+ next.connected=true;next.emit('spawn');assert.equal(f.diagnostics(1).joinState.phase,'spawned');assert.equal(f.snapshot(1).status,'Joined A');
+});
+
+test('rate limited endpoints back off even on repeated refresh',async t=>{
+ const XboxFriends=load(t),{manager}=fixture({tag:'',approve:false,join:false});
+ const realFetch=global.fetch;t.after(()=>{global.fetch=realFetch;});let count=0;
+ global.fetch=async(url,opts)=>{if(url.endsWith('/people/social')){count++;return reply(429,{});}return reply(200,{people:[]});};
+ const f=new XboxFriends(manager);f.stop();await f.check(1,{refresh:true});await f.check(1,{refresh:true});assert.equal(count,1);
 });

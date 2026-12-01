@@ -25,6 +25,8 @@ function report(manager,ids){
    packets:packets(exit?.packets),requests:exit?.requests,evidence:exit?.evidence,packetIssue:exit?.issue,rejectedBlockActions:b?.rejectedBlockActions||0,runtimeErrors:w?.runtime?.featureErrors});
   row.xboxFriends=clean(manager.xboxFriends?.diagnostics?.(id)||null);
   row.selectedVersion=s.builderVersion||'auto';
+  row.connectionResult=clean(manager.connectionResults?.get(id)||null);
+  if(b?.config?.world)row.friendWorldTransport=clean({phase:b.connectionPhase,transport:b.client?.options?.transport,signalling:b.client?.options?.nethernet?.signalling,packetCounts:b.packetCounts,lastDisconnect:b.lastDisconnect});
   if(s.builderDebug){
    const {blueprint,events,lastStatus}=s.builderDebug;
    row.autoBuilder=clean({blueprint:blueprint&&{...blueprint,materials:undefined},events,lastStatus});
@@ -32,6 +34,6 @@ function report(manager,ids){
   }
   return row;
  });
- return {format:'asira-debug-v1',build:'7.12',dependencies:{bedrockProtocol:require('bedrock-protocol/package.json').version,minecraftData:require('minecraft-data/package.json').version,prismarineChunk:require('prismarine-chunk/package.json').version},generatedAt:new Date().toISOString(),summary:{selected:rows.length,connected:rows.filter(r=>r.connected).length,mining:rows.filter(r=>r.running).length},bots:rows};
+ return {format:'asira-debug-v1',build:'7.14',dependencies:{bedrockProtocol:require('bedrock-protocol/package.json').version,minecraftData:require('minecraft-data/package.json').version,prismarineChunk:require('prismarine-chunk/package.json').version},generatedAt:new Date().toISOString(),summary:{selected:rows.length,connected:rows.filter(r=>r.connected).length,mining:rows.filter(r=>r.running).length},bots:rows};
 }
 module.exports={report,clean};

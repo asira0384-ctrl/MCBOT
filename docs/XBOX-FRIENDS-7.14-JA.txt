@@ -1,0 +1,15 @@
+MCBOT Xbox Friends 7.14（Railway側のみ更新）
+
+このZIPは7.13からの更新差分です。EXEは7.13で作成済みのものをそのまま使用してください。
+GitHubの同じパスへ上書きしてコミットし、Railwayの再デプロイ後、Xbox FriendsでAuto JoinをOFFにしてSave、Refresh Worlds、ワールド名をクリックします。
+データ・認証キャッシュ・EXEの設定を削除する必要はありません。
+
+変更内容:
+- フレンドワールドへの接続にNetherNet servicesを明示し、LAN pingを省略。ライブラリ標準の認証経路をワールド接続だけ使用。
+- 参加中の重複接続を抑制。明示的なワールド選択時のみ通常サーバーから切り替える。
+- Xbox APIへの再問い合わせを削減。429のRetry-Afterに従って待機。
+- 接続失敗/成功の状態を保持。実際のspawnを成功条件とし、接続段階、ホストの広告バージョン、切断理由をDebugに追加。
+- 選択したバージョンを変更せず使用。通常サーバーの既存認証と通信処理は維持。
+
+検証: Xbox Friendsのモックテスト7件成功、変更したJSの構文検査成功。
+実Xbox接続、Railway上の実行はこの環境では未検証です。失敗時はDebug JSONにjoinState、connectionResult、friendWorldTransportを確認してください。
