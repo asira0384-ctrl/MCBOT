@@ -15,9 +15,10 @@ function rayClear(bot,from,to,{ignore=[],blocks=[]}={}){
  }return true;
 }
 function facePoint(block,face=1){const p=block.position;return new Vec3(p.x+(face===4?0:face===5?1:.5),p.y+(face===0?0:face===1?1:.5),p.z+(face===2?0:face===3?1:.5));}
-function placementSupport(bot,target,virtual=[]){
+function placementSupport(bot,target,virtual=[],builder=false){
  const dirs=[[0,-1,0,1],[0,1,0,0],[-1,0,0,5],[1,0,0,4],[0,0,-1,3],[0,0,1,2]];
  for(const [x,y,z,face]of dirs){const p=target.offset(x,y,z),planned=virtual.find(q=>key(q)===key(p)),block=planned?{position:p,solid:true,name:'obsidian'}:bot.blockAt(p);
+  if(builder&&block?.solid&&bot.entity.position.offset(0,1.62,0).distanceTo(facePoint(block,face))<=6)return {block,face};
   if(block?.solid&&bot.reach(block)&&rayClear(bot,bot.entity.position.offset(0,1.62,0),facePoint(block,face),{ignore:[p],blocks:virtual.filter(q=>key(q)!==key(p))}))return {block,face};
  }return null;
 }

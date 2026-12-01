@@ -26,6 +26,14 @@ class BedrockBot extends EventEmitter {
   this.client.on('join',()=>{if(this.ended)return;this.connectionPhase='ワールド読み込み中';this.emit('connectionStage',this.connectionPhase);});
   const queue=this.client.queue.bind(this.client);
   this.client.queue=(name,data)=>{if(this.serverClosing||this.ended)return;if(name==='item_stack_request'&&this.registry)data=require('./protocol').adaptRequest(this,data);if(name==='subchunk_request'&&this.registry){data=require('./subchunk-request').normalize(this,data);if(!data.requests.length)return;}if(name==='player_auth_input')return require('./movement-wire').send(this,data,queue);require('../diagnostics/packet-safety').remember(this,name,data);return queue(name,data);};
+  this.builderPots=new Map();
+  this.client.on('change_dimension',()=>this.builderPots.clear());
+  this.client.on('block_entity_data',packet=>{
+   const n=packet.nbt?.value||packet.namedtag?.value,p=packet.position;
+   if(!p||!n||!/flowerpot/i.test(n.id?.value||''))return;
+   const plant=n.PlantBlock?.value?.name?.value||n.PlantBlock?.value?.Name?.value||'';
+   this.builderPots.set([p.x,p.y,p.z].join(','),String(plant).replace(/^minecraft:/,''));
+  });
   this.worldMirror=new World(this);this.blockAt=p=>this.worldMirror.get(p);
   physics(this);controls(this);pathfinder(this);
   require('./session').installSession(this);
@@ -110,7 +118,7 @@ class BedrockBot extends EventEmitter {
  miningTool(block){return require('../../model/world/mining/mining-speed').choose(this,block);}
  breakTime(block,tool){return require('../../model/world/mining/mining-speed').estimate(this,block,tool).ms;}
  async dig(block,signal,preferredTool,options={}){return require('../../model/world/mining/digging').dig(this,block,signal,preferredTool,options);}
- async place(target,item,signal,options={}){if(!item)throw Error('設置するアイテムがありません');if(!air(this.blockAt(target))&&!(options.replaceLava&&/^(flowing_)?lava$/.test(this.blockAt(target)?.name)))throw Error('設置場所が空いていません');const placement=require('../shared/geometry').placementSupport(this,target),support=placement?.block,face=placement?.face;
+ async place(target,item,signal,options={}){if(!item)throw Error('設置するアイテムがありません');if(!air(this.blockAt(target))&&!(options.replaceLava&&/^(flowing_)?lava$/.test(this.blockAt(target)?.name)))throw Error('設置場所が空いていません');const placement=require('../shared/geometry').placementSupport(this,target,[],options.builder===true),support=placement?.block,face=placement?.face;
   if(!support)throw Error('足場を置くための隣接ブロックがありません');if(/^(sand|red_sand|gravel|.*concrete_powder)$/.test(item.name)&&!solid(this.blockAt(target.offset(0,-1,0))))throw Error('砂系の足場は下に支えが必要です');
   const hand=require('../../model/inventory/items/hand'),lease=hand.claim(this);
   const wasSneaking=!!this.controlState.sneak,state=this.lastPlacement={phase:'selecting',name:item.name,position:{...target},dimension:this.dimensionId,startedAt:Date.now()};
