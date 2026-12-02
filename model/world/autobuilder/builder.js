@@ -44,35 +44,57 @@ async function copy(bot,a,b){
    const v=block(bot,min.offset(x,y,z));if(v.isAir)continue;
    const flower=v.name==='flower_pot'?bot.builderPots?.get(key(min.offset(x,y,z))):null;
    if(flower)counts.set(flower,(counts.get(flower)||0)+1);
-   cells.push({x,y,z,name:v.name,props:v.properties||{},flower});
+   const chestKey=key(min.offset(x,y,z));
+   const linked=chest(v.name)?bot.builderChestPairs?.get(chestKey):undefined;
+   const chestLinkKnown=chest(v.name)&&bot.builderChestPairs?.has(chestKey);
+   const chestPair=Array.isArray(linked)?[linked[0]-min.x,linked[1]-min.y,linked[2]-min.z]:undefined;
+   cells.push({x,y,z,name:v.name,props:v.properties||{},flower,chestPair,chestLinkKnown});
    if(!describe(cells.at(-1)).secondary)counts.set(v.name,(counts.get(v.name)||0)+1);
   }
  }
+ const index=new Map(cells.map(c=>[[c.x,c.y,c.z].join(','),c]));
+ for(const c of cells)if(c.chestPair&&!chest(index.get(c.chestPair.join(','))?.name||'')){delete c.chestPair;c.chestLinkKnown=false;}
  return {cells,counts};
 }
-const {describe,matches,repairable,intersects}=require('./orientation');
+const {describe,matches,repairable,intersects,chest}=require('./orientation');
 const {placementSupport}=require('../../../src/shared/geometry');
 function planned(bot,job,origin){
  const solid=new Set(),tasks=[],temps=[];
- for(const c of job.blueprint.cells){
-  const p=origin.offset(c.x,c.y,c.z),v=block(bot,p);
-  if(!matches(v,c)){
-   const orientation=describe(c);
-   if(!v.isAir&&!repairable(v,c)&&!(v.name===c.name&&orientation.secondary))throw Error('貼付先に別のブロックまたは向き違いがあります '+key(p));
-   if(!orientation.secondary&&!offsets.some(d=>{const n=p.offset(...d);return solid.has(key(n))||bot.blockAt(n)?.solid;})){
-    const column=[];let n=p.offset(0,-1,0);
-    while(!solid.has(key(n))&&!block(bot,n).solid){
-     if(!block(bot,n).isAir)throw Error('仮足場を設置できません '+key(n));
-     column.push(n);n=n.offset(0,-1,0);
-    }
-    for(const pos of column.reverse()){tasks.push({p:pos,name:job.scaffold,temp:true,props:{}});temps.push(pos);solid.add(key(pos));}
-   }
+ const destinations=new Set(job.blueprint.cells.map(c=>key(origin.offset(c.x,c.y,c.z))));
+ const stable=p=>{if(solid.has(key(p)))return true;const b=bot.blockAt(p);return !!(b?.solid&&b.name!=='unknown');};
+ const columnFrom=start=>{
+  const column=[];let n=start;
+  while(!stable(n)){
+   if(destinations.has(key(n))||!bot.blockAt(n)?.isAir||n.y<=(bot.dimensionId===0?-64:0))return null;
+   column.push(n);n=n.offset(0,-1,0);
   }
-  tasks.push({...c,p});solid.add(key(p));
+  return column.reverse();
+ };
+ for(const c of job.blueprint.cells){
+  const p=origin.offset(c.x,c.y,c.z),v=bot.blockAt(p),orientation=describe(c);
+  if(!matches(v,c)&&!orientation.secondary&&!orientation.required&&v?.isAir&&!offsets.some(d=>stable(p.offset(...d)))){
+   // If the vertical column would occupy a future lantern or other blueprint
+   // cell, use a nearby side column instead. Never overwrite a blueprint cell.
+   const candidates=[[0,-1,0],[-1,0,0],[1,0,0],[0,0,-1],[0,0,1]].map(d=>columnFrom(p.offset(...d))).filter(Boolean).sort((a,b)=>a.length-b.length);
+   for(const pos of candidates[0]||[]){if(solid.has(key(pos)))continue;tasks.push({p:pos,name:job.scaffold,temp:true,props:{}});temps.push(pos);solid.add(key(pos));}
+  }
+  tasks.push({...c,p});
+  // Attached objects are not a reliable structural support for subsequent cells.
+  if(!orientation.required&&!orientation.secondary)solid.add(key(p));
+ }
+ // Permanent attachments follow the blocks that support them; deferred passes resolve cycles.
+ const priority=t=>t.temp?0:describe(t).secondary?3:describe(t).required?2:1;
+ tasks.sort((a,b)=>priority(a)-priority(b));
+ // Keep two explicitly paired chests together so another nearby chest does not
+ // accidentally become their first partner. Placement still goes through the server.
+ for(let i=0;i<tasks.length;i++){
+  const t=tasks[i];if(!t.chestPair)continue;
+  const partnerKey=key(origin.offset(...t.chestPair)),j=tasks.findIndex((p,n)=>n>i&&key(p.p)===partnerKey);
+  if(j>i+1)tasks.splice(i+1,0,tasks.splice(j,1)[0]);
  }
  return {tasks,temps};
 }
-async function approach(bot,p,signal,{orientation,companion,opposite=false,dig=false}={}){
+async function approach(bot,p,signal,{orientation,companion,opposite=false,dig=false,attempt=0}={}){
  const pose=bot.entity.position;
  const direction=orientation?.direction;
  const stands=q=>bot.blockAt(q)?.isAir&&bot.blockAt(q.offset(0,1,0))?.isAir&&bot.blockAt(q.offset(0,-1,0))?.solid;
@@ -88,15 +110,15 @@ async function approach(bot,p,signal,{orientation,companion,opposite=false,dig=f
   if(dig)return eye.distanceTo(p.offset(.5,.5,.5))<4.5;
   return !!placementSupport({entity:{position:q},blockAt:pos=>bot.blockAt(pos),reach:()=>false},p,[],true,orientation?.faces);
  };
- if(usable(pose))return;
+ if(!attempt&&usable(pose))return;
  const spots=[];
  for(let x=-4;x<=4;x++)for(let z=-4;z<=4;z++)for(let y=-3;y<=2;y++){
   const q=p.offset(x,y,z);
-  if(stands(q)&&usable(q.offset(.5,0,.5)))spots.push(q);
+  if(stands(q)&&usable(q.offset(.5,0,.5))&&(!attempt||q.offset(.5,0,.5).distanceTo(pose)>.8))spots.push(q);
  }
  spots.sort((a,b)=>a.distanceTo(pose)-b.distanceTo(pose));
  let failure='立てる場所がありません';
- for(const spot of spots.slice(0,8)){
+ for(const spot of spots.slice(0,12)){
   signal.throwIfAborted();
   try{
    await bot.go(spot,signal);
@@ -104,18 +126,20 @@ async function approach(bot,p,signal,{orientation,companion,opposite=false,dig=f
    failure='Botの当たり判定が設置先に重なっています';
   }catch(error){if(signal.aborted||!bot.connected||bot.dead)throw error;failure=error.message;}
  }
+ if(attempt&&usable(bot.entity.position))return;
  throw Error(failure+' '+key(p));
 }
 async function build(bot,j,origin,signal){
  const {tasks,temps}=planned(bot,j,origin),owned=j.owned;
- const total=j.blueprint.cells.length;let done=0,last=0;
+ const total=j.blueprint.cells.length;const completed=new Set();let last=0;
  record(j,'build-plan',{scaffoldBlocks:temps.length,total});
  report(j,'建築 0% / 仮足場 '+j.scaffold+' '+temps.length+'個 / '+j.tool);
  const dimension=bot.dimensionId,generation=bot.worldGeneration;
  function check(){signal.throwIfAborted();if(!bot.connected||bot.dead||dimension!==bot.dimensionId||generation!==bot.worldGeneration)throw Error('ワールドまたは接続が変わりました');}
  const deferred=[];
  const byPosition=new Map(tasks.filter(t=>!t.temp).map(t=>[key(t.p),t]));
- const expected=t=>matches(bot.blockAt(t.p),t);
+ const expected=t=>!!t&&matches(bot.blockAt(t.p),t);
+ const finished=t=>expected(t)&&(!t.flower||bot.builderPots?.get(key(t.p))===t.flower);
  const movedMaterial=name=>bot.list?.().find(item=>item.slot<9&&item.name===name)||bot.find(name);
  const serverRotation=async()=>{
   const yaw=bot.entity.yaw,before=bot.sentInputs+bot.sentLegacyMoves;
@@ -127,7 +151,7 @@ async function build(bot,j,origin,signal){
  const run=async(t,i,attempt)=>{
   check();
   j.step={position:xyz(t.p),block:t.name,temporary:!!t.temp,attempt:attempt+1};
-  const orientation=describe(t);
+  const orientation=describe(t,attempt);
   const companion=orientation.companion?t.p.offset(...orientation.companion):null;
   const pair=companion&&byPosition.get(key(companion));
   if(orientation.secondary){
@@ -138,12 +162,13 @@ async function build(bot,j,origin,signal){
   if(!complete()){
    const existing=block(bot,t.p);
    if(!existing.isAir){
-    if(!repairable(existing,t))throw Error('貼付先を確認 '+key(t.p));
-    await approach(bot,t.p,signal,{dig:true});check();
+    if(!repairable(existing,t)&&!(pair&&expected(t)&&!expected(pair)&&existing.name===t.name))throw Error('貼付先を確認 '+key(t.p));
+    await approach(bot,t.p,signal,{dig:true,attempt});check();
     const current=block(bot,t.p);
     if(current.name!==existing.name||current.stateId!==existing.stateId)throw Error('修正するブロックが変わりました '+key(t.p));
     const tool=bot.miningTool?.(current);
     if(!tool)throw Error('修正用の適正ツールを補給してください '+t.name);
+    record(j,'repair',{block:t.name,position:xyz(t.p),expected:t.props,actual:current.properties});
     await bot.dig(current,signal,tool,{beforeBreak:serverRotation});
     if(!block(bot,t.p).isAir)throw Error('置き直し前に破壊を確認できません '+key(t.p));
    }
@@ -155,10 +180,11 @@ async function build(bot,j,origin,signal){
     while(!item){await wait(400,undefined,{signal});check();item=movedMaterial(material)||(material!==t.name?movedMaterial(t.name):null);}
    }
    if(companion&&!block(bot,companion).isAir)throw Error('ドアまたはベッドの続きに空きがありません '+key(companion));
-   await approach(bot,t.p,signal,{orientation,companion,opposite:attempt===2});check();
+   await approach(bot,t.p,signal,{orientation,companion,attempt});check();
+   if(orientation.required){const support=placementSupport(bot,t.p,[],true,orientation.faces);if(!support||owned.has(key(support.block.position)))throw Error('必要な恒久設置面を待機 '+key(t.p));}
    item=movedMaterial(material)||(material!==t.name?movedMaterial(t.name):null);
-   await bot.place(t.p,item,signal,{builder:true,yaw:attempt===2?undefined:orientation.direction?.yaw,
-    supportFaces:orientation.faces,clickHeight:orientation.clickHeight,expectedBlock:t.name,
+   await bot.place(t.p,item,signal,{builder:true,yaw:orientation.yaw,pitch:orientation.pitch,
+    supportFaces:orientation.faces,clickHeight:orientation.clickHeight,hit:orientation.hit,expectedBlock:t.name,placementAttempt:attempt,
     beforeSend:()=>{
      if(intersects(bot.entity.position,t.p)||companion&&intersects(bot.entity.position,companion))
       throw Error('Botが設置先をふさいでいるため移動します '+key(t.p));
@@ -167,7 +193,7 @@ async function build(bot,j,origin,signal){
    if(pair)await bot.waitUntil(()=>bot.blockAt(companion)?.name===pair.name,1200,signal);
    if(!complete()){
     const mismatch=expected(t)&&pair?pair:t;
-    throw Error('設置状態不一致 '+key(mismatch.p)+' / actual '+JSON.stringify(block(bot,mismatch.p).properties));
+    throw Error('設置状態不一致 '+key(mismatch.p)+' / expected '+JSON.stringify(mismatch.props)+' / actual '+JSON.stringify(block(bot,mismatch.p).properties));
    }
   }
   if(t.flower&&bot.builderPots.get(key(t.p))!==t.flower){
@@ -183,17 +209,19 @@ async function build(bot,j,origin,signal){
  const place=async(t,i)=>{
   for(let n=0;n<3;n++){
    try{
-    await run(t,i,n);
-    if(!t.temp){done++;const pct=Math.min(99,Math.floor(100*done/total));j.status='建築 '+pct+'% ('+done+'/'+total+')';if(pct>=last+10){report(j,j.status);last=pct;}}
+    await run(t,i,n+(t.retryRound||0)*3);
+    if(!t.temp){completed.add(key(t.p));const done=completed.size,pct=Math.min(99,Math.floor(100*done/total));j.status='建築 '+pct+'% ('+done+'/'+total+')';if(pct>=last+10){report(j,j.status);last=pct;}}
     return true;
    }catch(error){
     const message=String(error?.message||error);
-    if(signal.aborted||!bot.connected||bot.dead||/ワールドまたは接続|停止|切断|貼付先/.test(message))throw error;
-    record(j,'retry',{block:t.name,position:xyz(t.p),attempt:n+1,reason:message.slice(0,200)});
+    check();
+    if(bot.window){bot.closeContainer?.();record(j,'close-unexpected-container',{position:xyz(t.p)});}
+    record(j,'retry',{block:t.name,position:xyz(t.p),attempt:n+1+(t.retryRound||0)*3,expected:t.props,actual:bot.blockAt(t.p)?.properties,reason:message.slice(0,300)});
     if(n<2)await wait(400*(n+1),undefined,{signal});
    }
   }
-  record(j,'deferred',{block:t.name,position:xyz(t.p)});
+  t.retryRound=(t.retryRound||0)+1;
+ record(j,'deferred',{block:t.name,position:xyz(t.p),expected:t.props,actual:bot.blockAt(t.p)?.properties});
   return false;
  };
  for(let i=0;i<tasks.length;i++){
@@ -205,14 +233,46 @@ async function build(bot,j,origin,signal){
   report(j,'建築 後回し '+again.length+'個を再試行します');
   for(const [t,i] of again)if(!await place(t,i))deferred.push([t,i]);
  }
- if(deferred.length)throw Error(deferred.length+'個を設置できませんでした（例: '+deferred[0][0].name+' '+key(deferred[0][0].p)+'）');
+ const unresolved=deferred.filter(([t])=>!finished(t));
+ if(unresolved.length)throw Error(unresolved.length+'個を設置できませんでした（例: '+unresolved[0][0].name+' '+key(unresolved[0][0].p)+'）');
  for(const [k,t] of [...owned].reverse()){
   check();j.step={position:xyz(t.p),block:t.name,operation:'remove-scaffold'};const v=block(bot,t.p);
   if(v.name===t.name){await approach(bot,t.p,signal,{dig:true});await bot.dig(v,signal,bot.miningTool?.(v));}
   if(!block(bot,t.p).isAir)throw Error('仮足場の回収待ち '+k);owned.delete(k);
  }
- for(const t of tasks)if(!t.temp&&!matches(block(bot,t.p),t))throw Error('完成確認失敗 '+key(t.p));
- report(j,'建築 100% 完成しました');
+ const remaining=tasks.filter(t=>!t.temp&&!finished(t));
+ // A failed upper door/bed part must be rebuilt by its primary task, not placed separately.
+ for(const t of tasks){const o=describe(t);if(!t.temp&&o.companion&&!o.secondary){const pair=byPosition.get(key(t.p.offset(...o.companion)));if(pair&&!expected(pair)&&!remaining.includes(t))remaining.unshift(t);}}
+ for(const t of remaining)await place(t,tasks.indexOf(t));
+ const bad=tasks.filter(t=>!t.temp&&!finished(t));
+ if(bad.length)throw Error('完成確認失敗 '+bad.length+'個 '+key(bad[0].p));
+ const pairs=tasks.filter(t=>t.chestPair&&key(t.p)<key(origin.offset(...t.chestPair)));
+ const paired=t=>!!t?.chestPair&&bot.builderChestPairs?.get(key(t.p))?.join(',')===key(origin.offset(...t.chestPair));
+ for(const t of pairs){
+  const other=byPosition.get(key(origin.offset(...t.chestPair)));if(!other)continue;
+  if(paired(t)||paired(other))continue;
+  // Wait for block-entity metadata; an absent packet is not proof of a wrong pair.
+  if(bot.waitUntil)try{await bot.waitUntil(()=>paired(t)||paired(other),1000,signal);}catch(error){check();}
+  if(paired(t)||paired(other))continue;
+  const known=bot.builderChestPairs?.has(key(t.p))&&bot.builderChestPairs?.has(key(other.p));
+  if(known&&expected(t)&&expected(other)){
+   // Repair a confirmed wrong link only when the other chest is part of this build.
+   // Never break a different block or a chest outside the blueprint.
+   for(let n=0;n<2&&!paired(t)&&!paired(other);n++){
+    check();const v=block(bot,other.p),tool=bot.miningTool?.(v);if(v.name!==other.name||!tool)break;
+    try{await approach(bot,other.p,signal,{dig:true,attempt:n+1});check();if(!expected(other))break;
+     record(j,'repair-chest-pair',{position:xyz(other.p),expected:xyz(t.p)});
+     await bot.dig(v,signal,tool,{beforeBreak:serverRotation});
+     if(!await place(other,tasks.indexOf(other)))continue;
+     if(bot.waitUntil)await bot.waitUntil(()=>paired(t)||paired(other),1200,signal);
+    }catch(error){check();record(j,'chest-pair-retry',{position:xyz(other.p),reason:error.message});}
+   }
+  }
+  if(!paired(t)&&!paired(other)){record(j,'chest-pair-unconfirmed',{position:xyz(t.p),expected:xyz(other.p),actual:bot.builderChestPairs?.get(key(t.p))??null});throw Error('ダブルチェストの接続確認ができません '+key(t.p));}
+ }
+ const unknownChests=tasks.filter(t=>!t.temp&&chest(t.name)&&!t.chestLinkKnown).length;
+ if(unknownChests)record(j,'chest-source-link-unknown',{count:unknownChests});
+ report(j,unknownChests?'建築 100% ブロック配置完了 / チェスト接続元データ未確認 '+unknownChests+'個':'建築 100% 完成しました');
 }
 async function command(manager,id,d){
  if(d.op==='Version'){
@@ -247,7 +307,7 @@ async function command(manager,id,d){
     scaffold:{id:Number(d.scaffold||3),name:j.scaffold,tool:j.tool},
     materials:[...blueprint.counts].map(([name,count])=>({name,count,id:meta.blocksByName[name]?.id??bot.registry.blocksByName[name]?.id}))
    };
-   record(j,'copy-complete');
+   record(j,'copy-complete',{knownChestPairs:blueprint.cells.filter(c=>c.chestPair).length/2,unknownChestLinks:blueprint.cells.filter(c=>chest(c.name)&&!c.chestLinkKnown).length});
   }catch(error){j.status='コピー失敗 '+error.message;record(j,'copy-failed',{reason:error.message});throw error;}finally{j.busy=false;}
  }else if(d.op==='Start'){
   if(j.busy||!j.blueprint)throw Error('コピー完了後に開始してください');

@@ -33,14 +33,29 @@ class BedrockBot extends EventEmitter {
   this.client.on('join',()=>{if(this.ended)return;this.connectionPhase='ワールド読み込み中';this.emit('connectionStage',this.connectionPhase);});
   const queue=this.client.queue.bind(this.client);
   this.client.queue=(name,data)=>{if(this.serverClosing||this.ended)return;if(name==='item_stack_request'&&this.registry)data=require('./protocol').adaptRequest(this,data);if(name==='subchunk_request'&&this.registry){data=require('./subchunk-request').normalize(this,data);if(!data.requests.length)return;}if(name==='player_auth_input')return require('./movement-wire').send(this,data,queue);require('../diagnostics/packet-safety').remember(this,name,data);return queue(name,data);};
-  this.builderPots=new Map();
-  this.client.on('change_dimension',()=>this.builderPots.clear());
+  this.builderPots=new Map();this.builderChestPairs=new Map();
+  const clearBuilderEntities=()=>{this.builderPots.clear();this.builderChestPairs.clear();};
+  this.client.on('change_dimension',clearBuilderEntities);this.client.on('start_game',clearBuilderEntities);
   this.client.on('block_entity_data',packet=>{
    const n=packet.nbt?.value||packet.namedtag?.value,p=packet.position;
-   if(!p||!n||!/flowerpot/i.test(n.id?.value||''))return;
-   const plant=n.PlantBlock?.value?.name?.value||n.PlantBlock?.value?.Name?.value||'';
-   this.builderPots.set([p.x,p.y,p.z].join(','),String(plant).replace(/^minecraft:/,''));
+   if(!p||!n)return;
+   const id=String(n.id?.value||''),k=[p.x,p.y,p.z].join(',');
+   if(/flowerpot/i.test(id)){
+    const plant=n.PlantBlock?.value?.name?.value||n.PlantBlock?.value?.Name?.value||'';
+    this.builderPots.set(k,String(plant).replace(/^minecraft:/,''));
+   }else if(/^(chest|trappedchest)$/i.test(id)){
+    const old=this.builderChestPairs.get(k);if(old)this.builderChestPairs.delete(old.join(','));
+    const x=n.pairx?.value,z=n.pairz?.value;
+    if(Number.isInteger(x)&&Number.isInteger(z)&&Math.abs(x-p.x)+Math.abs(z-p.z)===1){
+     const other=[x,p.y,z].join(','),previous=this.builderChestPairs.get(other);if(previous&&previous.join(',')!==k)this.builderChestPairs.delete(previous.join(','));
+     this.builderChestPairs.set(k,[x,p.y,z]);this.builderChestPairs.set(other,[p.x,p.y,p.z]);
+    }else this.builderChestPairs.set(k,null);
+   }
   });
+  this.on('worldUpdate',p=>{const k=[p.x,p.y,p.z].join(','),b=this.blockAt(p);if(b&&b.name!=='unknown'){
+   if(b.name!=='flower_pot')this.builderPots.delete(k);
+   if(!/^(trapped_)?chest$/.test(b.name)){const other=this.builderChestPairs.get(k);this.builderChestPairs.delete(k);if(other)this.builderChestPairs.delete(other.join(','));}
+  }});
   this.worldMirror=new World(this);this.blockAt=p=>this.worldMirror.get(p);
   physics(this);controls(this);pathfinder(this);
   require('./session').installSession(this);
@@ -137,17 +152,28 @@ class BedrockBot extends EventEmitter {
   if(!support)throw Error('足場を置くための隣接ブロックがありません');if(/^(sand|red_sand|gravel|.*concrete_powder)$/.test(item.name)&&!solid(this.blockAt(target.offset(0,-1,0))))throw Error('砂系の足場は下に支えが必要です');
   const hand=require('../../model/inventory/items/hand'),lease=hand.claim(this);
   const wasSneaking=!!this.controlState.sneak,state=this.lastPlacement={phase:'selecting',name:item.name,position:{...target},dimension:this.dimensionId,startedAt:Date.now()};
-  try{await this.equip(item.slot,signal);this.closeContainer();hand.flush(this);this.setControlState('sneak',true);if(!Number.isFinite(options.yaw))this.lookAt(require('../shared/geometry').facePoint(support,face),false);const orientation={2:[0,1],3:[0,-1],4:[1,0],5:[-1,0]}[options.facing],sign=this.pistonFacingMode==='look'?-1:1,facePiston=()=>this.lookAt(this.entity.position.offset(orientation[0]*sign,1.62,orientation[1]*sign),false);const orient=Number.isFinite(options.yaw)?()=>this.look(options.yaw,0,false):orientation?facePiston:null;
-  if(orient){
-   const before=this.sentInputs+this.sentLegacyMoves;
-   orient();
-   const yaw=this.entity.yaw;
-   if(this._physicsInterval)await this.waitUntil(()=>this.sentInputs+this.sentLegacyMoves>before&&Math.abs(Math.atan2(Math.sin(this.lastInputYaw-yaw),Math.cos(this.lastInputYaw-yaw)))<.02,600,signal);
-   else{this._sendLook?.();await sleep(80);}
-   orient();
-  }if(signal?.aborted)throw Error('停止');if(this.handUse)throw require('../../model/inventory/items/item-use').busy();if(this.name(this.items[this.quickBarSlot])!==item.name)throw Error('設置アイテムが手から変わりました');options.beforeSend?.();const packet=useItem(this,'click_block',support.position,face,support.stateId);
+  try{await this.equip(item.slot,signal);this.closeContainer();hand.flush(this);
+   // Builder must send the crouch state BEFORE interacting with an openable support.
+   // Non-builder callers retain their existing always-sneak behavior.
+   const interactive=/chest|barrel|shulker|crafting_table|furnace|smoker|blast_furnace|hopper|dispenser|dropper|brewing_stand|enchanting_table|anvil|loom|stonecutter|cartography_table|smithing_table|grindstone|door|trapdoor|fence_gate|button|lever|bed|jukebox|note_block|lectern|beacon|bell|campfire|flower_pot|bookshelf|crafter|decorated_pot|composter|cake|respawn_anchor|lodestone/.test(support.name);
+   const sneak=options.builder===true?interactive||options.sneak===true||options.placementAttempt%3===2:true;
+   this.setControlState('sneak',sneak);
+   this.lookAt(require('../shared/geometry').facePoint(support,face),false);
+   const orientation={2:[0,1],3:[0,-1],4:[1,0],5:[-1,0]}[options.facing],sign=this.pistonFacingMode==='look'?-1:1;
+   const orient=Number.isFinite(options.yaw)||Number.isFinite(options.pitch)?()=>this.look(Number.isFinite(options.yaw)?options.yaw:this.entity.yaw,Number.isFinite(options.pitch)?options.pitch:0,false):orientation?()=>this.lookAt(this.entity.position.offset(orientation[0]*sign,1.62,orientation[1]*sign),false):null;
+   if(orient||options.builder===true){
+    const before=this.sentInputs+this.sentLegacyMoves;
+    orient?.();const yaw=this.entity.yaw,pitch=this.entity.pitch;
+    if(this._physicsInterval)await this.waitUntil(()=>this.sentInputs+this.sentLegacyMoves>before&&Math.abs(Math.atan2(Math.sin(this.lastInputYaw-yaw),Math.cos(this.lastInputYaw-yaw)))<.02&&(!options.builder||Math.abs(this.lastInputPitch-pitch)<.02&&this.lastSneak===sneak),900,signal);
+    else{this._sendLook?.();await sleep(80);}
+    // Legacy-movement peers do not receive the auth-input sneak flags.
+    if(options.builder&&require('./movement-wire').mode(this)==='legacy'&&sneak!==wasSneaking){const position={x:0,y:0,z:0};this.client.queue('player_action',{runtime_entity_id:BigInt(this._runtimeEntityId),action:sneak?'start_sneak':'stop_sneak',position,result_position:position,face:0});}
+    orient?.();hand.flush(this);
+   }
+  if(signal?.aborted)throw Error('停止');if(this.handUse)throw require('../../model/inventory/items/item-use').busy();if(this.name(this.items[this.quickBarSlot])!==item.name)throw Error('設置アイテムが手から変わりました');if(options.builder){const current=this.blockAt(support.position);if(!current||current.stateId!==support.stateId||!air(this.blockAt(target)))throw Error('設置直前にブロックが変化しました');}options.beforeSend?.();const packet=useItem(this,'click_block',support.position,face,support.stateId);
   if(face>=2&&Number.isFinite(options.clickHeight))packet.transaction.transaction_data.click_pos.y=options.clickHeight;
-  this.client.queue('inventory_transaction',packet);state.phase='confirming';state.sentAt=Date.now();hand.flush(this);hand.release(this,lease);await this.waitUntil(()=>{const b=this.blockAt(target);return !!b&&!air(b)&&b.name===(options.expectedBlock||item.name);},options.timeout||6000,signal);state.phase='confirmed';state.confirmedAt=Date.now();state.confirmDelayMs=state.confirmedAt-state.sentAt;}catch(e){state.phase=signal?.aborted?'cancelled':'unconfirmed';state.reason=e.message;throw e;}finally{hand.release(this,lease);if(!this.handUse&&!this.actionHandBusy)this.setControlState('sneak',wasSneaking);}
+  if(options.builder&&options.hit){const hit=packet.transaction.transaction_data.click_pos;if(face!==4&&face!==5&&Number.isFinite(options.hit.x))hit.x=options.hit.x;if(face!==2&&face!==3&&Number.isFinite(options.hit.z))hit.z=options.hit.z;}
+  this.client.queue('inventory_transaction',packet);state.phase='confirming';state.sentAt=Date.now();hand.flush(this);hand.release(this,lease);await this.waitUntil(()=>{if(options.builder&&this.window){this.closeContainer();throw Error('設置面のGUIが開いたため再試行します');}const b=this.blockAt(target);return !!b&&!air(b)&&b.name===(options.expectedBlock||item.name);},options.timeout||6000,signal);state.phase='confirmed';state.confirmedAt=Date.now();state.confirmDelayMs=state.confirmedAt-state.sentAt;}catch(e){state.phase=signal?.aborted?'cancelled':'unconfirmed';state.reason=e.message;throw e;}finally{hand.release(this,lease);if(!this.handUse&&!this.actionHandBusy){const changed=this.controlState.sneak!==wasSneaking;this.setControlState('sneak',wasSneaking);if(changed&&options.builder&&require('./movement-wire').mode(this)==='legacy'&&this.connected){const position={x:0,y:0,z:0};this.client.queue('player_action',{runtime_entity_id:BigInt(this._runtimeEntityId),action:wasSneaking?'start_sneak':'stop_sneak',position,result_position:position,face:0});hand.flush(this);}}}
  }
  async openContainer(pos,signal){this.closeContainer();const b=this.blockAt(pos);if(!b||!this.reach(b))throw Error('チェストが届く範囲にありません');this.clearControlStates();this.lookAt(pos.offset(.5,.5,.5),false);this.client.queue('inventory_transaction',useItem(this,'click_block',pos,1,b.stateId));await this.waitUntil(()=>this.window?.ready,7000,signal);return this.window;}
  closeContainer(){if((this.urgentOffhandPending||this.offhandRefreshPending)&&(this.pendingStackRequest||this.inventoryOpen&&!this.window))return;if(this.window){this.client.queue('container_close',{window_id:this.window.id,window_type:this.window.type,server:false});this.window=null;}if(this.inventoryOpen){this.inventoryCloseEchoes??=[];this.inventoryCloseEchoes.push(Date.now());this.inventoryCloseEchoes=this.inventoryCloseEchoes.slice(-16);this.client.queue('container_close',{window_id:this.inventoryWindowId??'inventory',window_type:'inventory',server:false});this.inventoryOpen=false;}}

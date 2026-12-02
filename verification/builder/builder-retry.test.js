@@ -62,3 +62,62 @@ test('a disconnect during a retry stops the build instead of retrying',async t=>
  await assert.rejects(build(w.bot,w.job,origin,w.job.controller.signal));
  assert.equal(w.attempts.get('1,71,0'),1);
 });
+
+test('a wrong barrel facing is dug and placed again using a changed yaw instead of stopping',async t=>{
+ const build=load(t),w=world(new Map());
+ const states=new Map(),rotations=[];let repairs=0;
+ w.job.blueprint.cells[0]={x:0,y:1,z:0,name:'barrel',props:{facing_direction:3,open_bit:0}};
+ const old=w.bot.blockAt;w.bot.blockAt=p=>states.get(key(p))||old(p);
+ w.bot.miningTool=()=>({slot:0,name:'diamond_axe'});
+ w.bot.dig=async b=>{repairs++;states.delete(key(b.position));};
+ const normal=w.bot.place;w.bot.place=async(p,item,signal,opts)=>{
+  if(p.x!==0)return normal(p,item);
+  rotations.push(opts.yaw);
+  states.set(key(p),{name:'barrel',isAir:false,solid:true,position:p,stateId:rotations.length,properties:{facing_direction:rotations.length===1?5:3,open_bit:0}});
+ };
+ await build(w.bot,w.job,origin,w.job.controller.signal);
+ assert.equal(repairs,1);assert.equal(rotations.length,2);assert.notEqual(rotations[0],rotations[1]);
+ assert(w.events.some(e=>e.event==='repair'&&e.expected.facing_direction===3&&e.actual.facing_direction===5));
+ assert.match(w.job.status,/100%/);
+});
+
+test('a hanging lantern is placed only after its permanent ceiling exists',async t=>{
+ const build=load(t),w=world(new Map()),states=new Map(),order=[];
+ w.bot.miningTool=()=>({slot:1,name:'diamond_pickaxe'});w.bot.dig=async b=>states.delete(key(b.position));
+ w.job.blueprint.cells=[{x:0,y:1,z:0,name:'lantern',props:{hanging:true}},{x:0,y:2,z:0,name:'dark_oak_planks',props:{}},{x:1,y:1,z:0,name:'dark_oak_planks',props:{}},{x:1,y:2,z:0,name:'dark_oak_planks',props:{}}];
+ const old=w.bot.blockAt;w.bot.blockAt=p=>states.get(key(p))||old(p);
+ w.bot.place=async(p,i,sig,opts)=>{
+  order.push(key(p));if(opts.expectedBlock==='lantern'){
+   assert.deepEqual(opts.supportFaces,[0]);assert.equal(w.bot.blockAt(p.offset(0,1,0)).name,'dark_oak_planks');
+  }
+  states.set(key(p),{name:opts.expectedBlock,isAir:false,solid:opts.expectedBlock!=='lantern',position:p,properties:opts.expectedBlock==='lantern'?{hanging:true}:{}});
+ };
+ await build(w.bot,w.job,origin,w.job.controller.signal);
+ assert(order.indexOf('0,72,0')<order.indexOf('0,71,0'));
+});
+
+test('two copied chest halves use matching yaw and verify the server pair',async t=>{
+ const build=load(t),w=world(new Map()),states=new Map(),yaw=[];
+ w.job.blueprint.cells=[{x:0,y:1,z:0,name:'chest',props:{facing_direction:2},chestPair:[1,1,0],chestLinkKnown:true},{x:1,y:1,z:0,name:'chest',props:{facing_direction:2},chestPair:[0,1,0],chestLinkKnown:true}];
+ const old=w.bot.blockAt;w.bot.blockAt=p=>states.get(key(p))||old(p);w.bot.builderChestPairs=new Map();
+ w.bot.place=async(p,i,sig,opts)=>{
+  yaw.push(opts.yaw);assert.equal(opts.supportFaces[0],1);
+  states.set(key(p),{name:'chest',isAir:false,solid:true,position:p,properties:{facing_direction:2}});
+  if(states.size===2){w.bot.builderChestPairs.set('0,71,0',[1,71,0]);w.bot.builderChestPairs.set('1,71,0',[0,71,0]);}
+ };
+ await build(w.bot,w.job,origin,w.job.controller.signal);
+ assert.equal(yaw.length,2);assert.equal(yaw[0],yaw[1]);assert.match(w.job.status,/100%/);
+});
+
+test('an isolated ceiling gets a side scaffold rather than overwriting its future lantern',async t=>{
+ const build=load(t),w=world(new Map()),states=new Map(),order=[];
+ w.job.blueprint.cells=[{x:0,y:1,z:0,name:'lantern',props:{hanging:1}},{x:0,y:2,z:0,name:'dark_oak_planks',props:{}}];
+ const old=w.bot.blockAt;w.bot.blockAt=p=>states.get(key(p))||old(p);
+ w.bot.place=async(p,i,sig,opts)=>{
+  order.push([key(p),opts.expectedBlock]);
+  states.set(key(p),{name:opts.expectedBlock,isAir:false,solid:opts.expectedBlock!=='lantern',position:p,properties:opts.expectedBlock==='lantern'?{hanging:1}:{}});
+ };
+ w.bot.miningTool=()=>({slot:1,name:'diamond_pickaxe'});w.bot.dig=async b=>states.delete(key(b.position));
+ await build(w.bot,w.job,origin,w.job.controller.signal);
+ assert.equal(states.size,2);assert(order.some(([k,n])=>n==='stone'));assert(!order.some(([k,n])=>k==='0,71,0'&&n==='stone'));assert.equal(w.job.owned.size,0);
+});
