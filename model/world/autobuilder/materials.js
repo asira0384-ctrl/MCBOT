@@ -7,14 +7,14 @@ function remaining(bot,tasks){
  return counts;
 }
 function excess(bot,needs){
- const totals=new Map();const list=bot.list?.()||[];
+ const totals=new Map();const list=(bot.list?.()||[]).filter(i=>i.slot>=0&&i.slot<36&&i.count>0);
  for(const i of list){const n=materialName(i.name);totals.set(n,(totals.get(n)||0)+i.count);}
  const out=[];
  // Prefer full surplus stacks, then partial surplus. Never drop tools, food,
  // containers with contents, or unrelated non-block items automatically.
  for(const i of [...list].sort((a,b)=>a.count-b.count)){
   const n=materialName(i.name);
-  if(!bot.registry?.blocksByName?.[i.name]||/shulker_box|chest|barrel|ore|diamond_block|netherite_block|gold_block|emerald_block|beacon|spawner|ancient_debris/.test(i.name)||i.raw?.extra?.nbt)continue;
+  if(!bot.registry?.blocksByName?.[i.name]||/shulker_box|ore|diamond_block|netherite_block|gold_block|emerald_block|beacon|spawner|ancient_debris/.test(i.name)||i.raw?.extra?.nbt)continue;
   const count=Math.min(i.count,Math.max(0,(totals.get(n)||0)-(needs.get(n)||0)));
   if(count){out.push({...i,dropCount:count});totals.set(n,totals.get(n)-count);}
  }
@@ -35,7 +35,10 @@ async function clearSurplus(bot,needs,signal,{spaceOnly=false,record=()=>{}}={})
    // Recompute after the inventory snapshot, not from stale slots.
    const current=excess(bot,needs).find(i=>i.slot===candidate.slot&&i.name===candidate.name);
    if(!current||(spaceOnly&&current.dropCount!==current.count))continue;
-   await bot.drop(current.slot,current.dropCount,signal);dropped+=current.dropCount;
+   await bot.drop(current.slot,current.dropCount,signal);
+   const after=bot.list().find(i=>i.slot===current.slot);
+   if(after&&after.name===current.name&&after.count>current.count-current.dropCount)throw Error("Drop後に所持数が減っていません");
+   dropped+=current.dropCount;
    record({name:current.name,slot:current.slot,count:current.dropCount});
   }finally{try{if(!opened)bot.closeContainer();}finally{bot.manualInventoryBusy=false;}}
  }

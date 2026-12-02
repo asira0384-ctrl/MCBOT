@@ -266,6 +266,22 @@ class WebControl{
   }catch(e){if(res.headersSent){res.end();return;}this.json(res,e.status||(e.code==='HAND_BUSY'?409:400),{ok:false,error:String(e.message||'操作できません').slice(0,1000),...(e.code==='RESTARTING'||e.code==='CSRF_STALE'?{code:e.code}:{})});}
  }
  async inventoryAction(data){
+  if(data.action==='refresh'){
+   const ids=this.targets(data.target);
+   if(ids.length!==1)throw fail(400,'Botを1体選択してください');
+   const bot=this.manager.workers.get(ids[0])?.bot;
+   if(!bot?.connected)throw fail(409,'Botが接続されていません');
+   const confirmed=await new Promise((resolve,reject)=>{
+    const finish=value=>{clearTimeout(timer);bot.off('inventoryContents',received);bot.off('end',ended);resolve(value);};
+    const received=wid=>{if(wid===0||wid==='inventory')finish(true);};
+    const ended=()=>finish(false);
+    const timer=setTimeout(ended,1500);
+    bot.on('inventoryContents',received);bot.once('end',ended);
+    try{require('../../model/inventory/items/inventory').requestSync(bot);}
+    catch(error){clearTimeout(timer);bot.off('inventoryContents',received);bot.off('end',ended);reject(error);}
+   });
+   return {ok:true,bot:this.snapshot().bots.find(b=>b.id===ids[0]),confirmed};
+  }
   const ids=this.targets(data.target),from=Number(data.from),to=Number(data.to);if(ids.length!==1||!Number.isInteger(from)||from<0||from>35||!['swap','drop'].includes(data.action))throw fail(400,'Botとスロットを指定してください');
   if(data.action==='swap'&&(!Number.isInteger(to)||to<0||to>35||to===from))throw fail(400,'移動先のスロットを指定してください');
   const w=this.manager.worker(ids[0]),b=w.bot;if(b.handUse||b.manualInventoryBusy||b.window||w.runtime?.restock?.running)throw fail(409,'飲食・箱の操作が終わってから実行してください');
@@ -293,3 +309,4 @@ class WebControl{
  close(){if(this.closed)return;try{this.persistSessions();}catch{}this.closed=true;clearTimeout(this.pumpSoon);this.manager.stateSubscribers?.delete(this.onStateChange);clearInterval(this.timer);this.codes.clear();this.sessions.clear();this.requests.clear();for(const {res}of this.events)res.end();this.events.clear();}
 }
 module.exports={WebControl,itemToken,baseURL,cleanCode,redact};
+

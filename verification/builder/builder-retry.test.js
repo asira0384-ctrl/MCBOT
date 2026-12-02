@@ -63,22 +63,21 @@ test('a disconnect during a retry stops the build instead of retrying',async t=>
  assert.equal(w.attempts.get('1,71,0'),1);
 });
 
-test('a wrong barrel facing is dug and placed again using a changed yaw instead of stopping',async t=>{
- const build=load(t),w=world(new Map());
- const states=new Map(),rotations=[];let repairs=0;
+test('a barrel facing mismatch is repaired without changing the intended yaw on retry',async t=>{
+ const build=load(t),w=world(new Map()),states=new Map();
  w.job.blueprint.cells[0]={x:0,y:1,z:0,name:'barrel',props:{facing_direction:3,open_bit:0}};
  const old=w.bot.blockAt;w.bot.blockAt=p=>states.get(key(p))||old(p);
  w.bot.miningTool=()=>({slot:0,name:'diamond_axe'});
+ let repairs=0,placed=0;
  w.bot.dig=async b=>{repairs++;states.delete(key(b.position));};
- const normal=w.bot.place;w.bot.place=async(p,item,signal,opts)=>{
+ const normal=w.bot.place;
+ w.bot.place=async(p,item,signal,opts)=>{
   if(p.x!==0)return normal(p,item);
-  rotations.push(opts.yaw);
-  states.set(key(p),{name:'barrel',isAir:false,solid:true,position:p,stateId:rotations.length,properties:{facing_direction:rotations.length===1?5:3,open_bit:0}});
+  placed++;assert.equal(opts.yaw,Math.PI);assert.equal(opts.pitch,undefined);
+  states.set(key(p),{name:'barrel',isAir:false,solid:true,position:p,stateId:placed,properties:{facing_direction:placed===1?5:3}});
  };
  await build(w.bot,w.job,origin,w.job.controller.signal);
- assert.equal(repairs,1);assert.equal(rotations.length,2);assert.notEqual(rotations[0],rotations[1]);
- assert(w.events.some(e=>e.event==='repair'&&e.expected.facing_direction===3&&e.actual.facing_direction===5));
- assert.match(w.job.status,/100%/);
+ assert.equal(placed,2);assert.equal(repairs,1);assert.match(w.job.status,/100%/);
 });
 
 test('a hanging lantern is placed only after its permanent ceiling exists',async t=>{
@@ -120,4 +119,34 @@ test('an isolated ceiling gets a side scaffold rather than overwriting its futur
  w.bot.miningTool=()=>({slot:1,name:'diamond_pickaxe'});w.bot.dig=async b=>states.delete(key(b.position));
  await build(w.bot,w.job,origin,w.job.controller.signal);
  assert.equal(states.size,2);assert(order.some(([k,n])=>n==='stone'));assert(!order.some(([k,n])=>k==='0,71,0'&&n==='stone'));assert.equal(w.job.owned.size,0);
+});
+
+ test('build invokes surplus trimming with initialized remaining materials',async t=>{
+ const build=load(t),w=world(new Map());
+ const items=[{slot:0,name:'dirt',count:64}];
+ w.bot.registry={blocksByName:{dirt:{}}};
+ w.bot.list=()=>items.slice();
+ w.bot.openInventory=async()=>{w.bot.inventoryOpen=true;};
+ w.bot.closeContainer=()=>{w.bot.inventoryOpen=false;};
+ w.bot.drop=async(slot,count)=>{assert.equal(slot,0);assert.equal(count,64);items.length=0;};
+ await build(w.bot,w.job,origin,w.job.controller.signal);
+ assert.equal(items.length,0);assert(w.events.some(e=>e.event==='surplus-drop'));assert(!w.events.some(e=>e.event==='surplus-drop-failed'));
+ });
+
+test('misplaced neighboring block is removed and the target is retried',async t=>{
+ const build=load(t),w=world(new Map()),wrong=new Vec3(0,71,1),dug=[];
+ w.job.blueprint.cells.length=1;
+ let count=8,first=true;
+ w.bot.actors=new Map();
+ w.bot.list=()=>[{name:'dark_oak_planks',count,slot:1}];
+ w.bot.miningTool=()=>({name:'diamond_axe',slot:4});
+ w.bot.dig=async(b,sig,tool,opts)=>{assert.equal(tool.name,'diamond_axe');await opts.beforeBreak();dug.push(key(b.position));w.placed.delete(key(b.position));};
+ w.bot.place=async(p,item,sig,opts)=>{
+  opts.beforeSend();count--;
+  if(first){first=false;w.placed.set(key(wrong),item.name);throw Error('target not confirmed');}
+  w.placed.set(key(p),item.name);
+ };
+ await build(w.bot,w.job,origin,w.job.controller.signal);
+ assert.deepEqual(dug,[key(wrong)]);assert.equal(w.placed.size,1);
+ assert(w.events.some(e=>e.event==='repair-position'));
 });

@@ -1,12 +1,26 @@
 'use strict';
 const test=require('node:test'),assert=require('node:assert/strict');
-const {describe,matches,repairable}=require('../../model/world/autobuilder/orientation');
+const {describe,matches,repairable,barrelStance,placementLook}=require('../../model/world/autobuilder/orientation');
 const task=(name,props)=>({name,props});
-test('barrel front is opposite the look direction and supports vertical rotation',()=>{
- for(const [face,yaw] of [[2,0],[3,Math.PI],[4,-Math.PI/2],[5,Math.PI/2]])assert.equal(describe(task('barrel',{facing_direction:face})).yaw,yaw);
- assert.equal(describe(task('barrel',{facing_direction:0})).pitch,-Math.PI/2);
- assert.equal(describe(task('barrel',{facing_direction:1})).pitch,Math.PI/2);
- assert.notEqual(describe(task('barrel',{facing_direction:5}),1).yaw,describe(task('barrel',{facing_direction:5}),0).yaw);
+test('barrels use horizontal facing or the eye position for vertical facing',()=>{
+ const target={x:10,y:72,z:10};
+ for(const [face,yaw] of [[2,0],[3,Math.PI],[4,-Math.PI/2],[5,Math.PI/2]]){
+  const d=describe(task('barrel',{facing_direction:face}),2);
+  assert.equal(d.yaw,yaw);
+  assert(barrelStance({x:11,y:72,z:10},target,d.barrelFacing));
+  assert(!barrelStance({x:11,y:73,z:10},target,d.barrelFacing));
+ }
+ assert(barrelStance({x:11,y:73,z:10},target,'up'));
+ assert(barrelStance({x:11,y:70,z:10},target,'down'));
+ assert(!barrelStance({x:12,y:73,z:10},target,'up'));
+ assert(repairable({name:'barrel',properties:{facing_direction:5}},task('barrel',{facing_direction:2})));
+});
+test('placement changes only the angles needed by the copied state',()=>{
+ assert.equal(placementLook(.3,.1,0,undefined),undefined);
+ assert.equal(placementLook(.3,.1,undefined,undefined),undefined);
+ assert.deepEqual(placementLook(Math.PI/2,.1,0,undefined),{yaw:0,pitch:.1});
+ assert.deepEqual(placementLook(.3,.1,0,0,16),{yaw:0,pitch:0});
+ assert.equal(describe(task('ladder',{facing_direction:2})).yaw,undefined);
 });
 test('lanterns, torches and wall objects retain the required support face on retries',()=>{
  for(const [name,props,face] of [['lantern',{hanging:0},1],['soul_lantern',{hanging:1},0],['torch',{torch_facing_direction:'top'},1],['torch',{torch_facing_direction:'east'},5],['redstone_torch',{torch_facing_direction:'west'},4],['ladder',{facing_direction:2},2],['wall_sign',{facing_direction:3},3]]){
@@ -22,8 +36,8 @@ test('slabs, stairs, logs, door/bed state and namespace aliases',()=>{
  assert(matches({name:'brick_stairs',properties:{vertical_half:'top'}},task('brick_stairs',{'minecraft:vertical_half':'top'})));
 });
 test('wrong same-name state can be repaired, other blocks or exact matches cannot',()=>{
- const t=task('barrel',{facing_direction:2});
- assert(repairable({name:'barrel',properties:{facing_direction:5}},t));
- assert(!repairable({name:'barrel',properties:{facing_direction:2}},t));
+ const t=task('furnace',{facing_direction:2});
+ assert(repairable({name:'furnace',properties:{facing_direction:5}},t));
+ assert(!repairable({name:'furnace',properties:{facing_direction:2}},t));
  assert(!repairable({name:'chest',properties:{facing_direction:5}},t));
 });
