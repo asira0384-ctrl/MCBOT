@@ -75,18 +75,18 @@ function support(bot,p){
  if(b?.solid&&bot.entity.position.offset(0,1.62,0).distanceTo(b.position.offset(.5,.5,.5))<=6)return b;}
  return null;
 }
-async function approach(bot,p,signal){
+async function approach(bot,p,signal,retry=0){
  const pose=bot.entity.position;
  const stands=(p0)=>bot.blockAt(p0)?.isAir&&bot.blockAt(p0.offset(0,1,0))?.isAir&&bot.blockAt(p0.offset(0,-1,0))?.solid;
- const overlaps=q=>Math.abs(q.x-p.x-.5)<.81&&Math.abs(q.z-p.z-.5)<.81&&q.y<p.y+1&&q.y+1.8>p.y;
- if(pose.offset(0,1.62,0).distanceTo(p.offset(.5,.5,.5))<=5.5&&!overlaps(pose))return;
+ const overlaps=q=>Math.abs(q.x-p.x-.5)<.9&&Math.abs(q.z-p.z-.5)<.9&&q.y<p.y+1&&q.y+1.8>p.y;
+ if(!retry&&pose.offset(0,1.62,0).distanceTo(p.offset(.5,.5,.5))<=5.5&&!overlaps(pose))return;
  const spots=[];
  for(let x=-3;x<=3;x++)for(let z=-3;z<=3;z++)for(let y=-2;y<=2;y++){
-  const q=p.offset(x,y,z);if(stands(q)&&!overlaps(q.offset(.5,0,.5)))spots.push(q);
+  const q=p.offset(x,y,z);if(stands(q)&&!overlaps(q.offset(.5,0,.5))&&(!retry||Math.hypot(q.x-p.x,q.z-p.z)>=1.4))spots.push(q);
  }
  spots.sort((a,b)=>a.distanceTo(pose)-b.distanceTo(pose));
  if(!spots.length)throw Error('立てる場所がありません '+key(p));
- await bot.go(spots[0],signal);
+ await bot.go(retry>1&&spots[1]?spots[1]:spots[0],signal);
 }
 async function build(bot,j,origin,signal){
  const {tasks,temps}=planned(bot,j,origin),owned=j.owned;
@@ -95,9 +95,11 @@ async function build(bot,j,origin,signal){
  report(j,'建築 0% / 仮足場 '+j.scaffold+' '+temps.length+'個 / '+j.tool);
  const dimension=bot.dimensionId,generation=bot.worldGeneration;
  function check(){signal.throwIfAborted();if(!bot.connected||bot.dead||dimension!==bot.dimensionId||generation!==bot.worldGeneration)throw Error('ワールドまたは接続が変わりました');}
- for(let i=0;i<tasks.length;i++){
-  check();const t=tasks[i];
-  j.step={position:xyz(t.p),block:t.name,temporary:!!t.temp};
+ const deferred=[];
+ // One placement attempt for one task. `attempt` > 0 moves to a different standing spot first.
+ const run=async(t,i,attempt)=>{
+  check();
+  j.step={position:xyz(t.p),block:t.name,temporary:!!t.temp,attempt:attempt+1};
   if(!matches(block(bot,t.p),t)){
    if(!block(bot,t.p).isAir)throw Error('貼付先を確認 '+key(t.p));
    let item=bot.find(t.name);
@@ -106,7 +108,7 @@ async function build(bot,j,origin,signal){
     report(j,t.name+' を '+count+' 個ください');
     while(!item){await wait(400,undefined,{signal});check();item=bot.find(t.name);}
    }
-   await approach(bot,t.p,signal);check();
+   await approach(bot,t.p,signal,attempt);check();
    if(!support(bot,t.p))throw Error('支持面がありません '+key(t.p));
    const stair=t.props.weirdo_direction;
    await bot.place(t.p,item,signal,{builder:true,facing:[5,4,3,2][stair]});
@@ -116,13 +118,36 @@ async function build(bot,j,origin,signal){
   if(t.flower&&bot.builderPots.get(key(t.p))!==t.flower){
    let item=bot.find(t.flower);
    if(!item){report(j,t.flower+' を1個ください');while(!item){await wait(400,undefined,{signal});check();item=bot.find(t.flower);}}
-   await approach(bot,t.p,signal);await bot.equip(item.slot,signal);
+   await approach(bot,t.p,signal,attempt);await bot.equip(item.slot,signal);
    bot.lookAt(t.p.offset(.5,.4,.5),false);
    bot.client.queue('inventory_transaction',require('../../../src/bedrock/protocol').useItem(bot,'click_block',t.p,1,block(bot,t.p).stateId));
    await bot.waitUntil(()=>bot.builderPots.get(key(t.p))===t.flower,5000,signal);
   }
-  if(!t.temp){done++;const pct=Math.min(99,Math.floor(100*done/total));j.status='建築 '+pct+'% ('+done+'/'+total+')';if(pct>=last+10){report(j,j.status);last=pct;}}
+ };
+ // A failed placement never ends the whole build: retry from another spot, then defer the block.
+ const place=async(t,i)=>{
+  for(let n=0;n<3;n++){
+   try{
+    await run(t,i,n);
+    if(!t.temp){done++;const pct=Math.min(99,Math.floor(100*done/total));j.status='建築 '+pct+'% ('+done+'/'+total+')';if(pct>=last+10){report(j,j.status);last=pct;}}
+    return true;
+   }catch(error){
+    const message=String(error?.message||error);
+    if(signal.aborted||!bot.connected||bot.dead||/ワールドまたは接続|停止|切断|貼付先/.test(message))throw error;
+    record(j,'retry',{block:t.name,position:xyz(t.p),attempt:n+1,reason:message.slice(0,200)});
+    if(n<2)await wait(400*(n+1),undefined,{signal});
+   }
+  }
+  record(j,'deferred',{block:t.name,position:xyz(t.p)});
+  return false;
+ };
+ for(let i=0;i<tasks.length;i++)if(!await place(tasks[i],i))deferred.push([tasks[i],i]);
+ for(let pass=0;pass<2&&deferred.length;pass++){
+  const again=deferred.splice(0);
+  report(j,'建築 後回し '+again.length+'個を再試行します');
+  for(const [t,i] of again)if(!await place(t,i))deferred.push([t,i]);
  }
+ if(deferred.length)throw Error(deferred.length+'個を設置できませんでした（例: '+deferred[0][0].name+' '+key(deferred[0][0].p)+'）');
  for(const [k,t] of [...owned].reverse()){
   check();j.step={position:xyz(t.p),block:t.name,operation:'remove-scaffold'};const v=block(bot,t.p);
   if(v.name===t.name){await approach(bot,t.p,signal);await bot.dig(v,signal,bot.miningTool?.(v));}
@@ -176,4 +201,4 @@ async function command(manager,id,d){
  }
  return {report:j.status+'\n'+j.materials};
 }
-module.exports={command,status:id=>jobs.get(id)?.status||''};
+module.exports={command,status:id=>jobs.get(id)?.status||'',internals:{build,approach}};
