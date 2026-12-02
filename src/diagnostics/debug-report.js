@@ -25,6 +25,7 @@ function report(manager,ids){
    packets:packets(exit?.packets),requests:exit?.requests,evidence:exit?.evidence,packetIssue:exit?.issue,rejectedBlockActions:b?.rejectedBlockActions||0,runtimeErrors:w?.runtime?.featureErrors});
   row.xboxFriends=clean(manager.xboxFriends?.diagnostics?.(id)||null);
   row.selectedVersion=s.builderVersion||'auto';
+  if(b)row.inventory=clean({mode:b.inventoryMode,serverAuthoritative:b.serverAuthoritativeInventory,fallbackToStack:!!b.inventoryFallbackStack,open:b.inventoryOpenState,last:b.lastStackResponse,resyncs:b.inventoryResyncs,trace:b.inventoryTrace});
   row.connectionResult=clean(manager.connectionResults?.get(id)||null);
   if(b?.config?.world)row.friendWorldTransport=clean({phase:b.connectionPhase,transport:b.client?.options?.transport,signalling:b.client?.options?.nethernet?.signalling,packetCounts:b.packetCounts,legacyTransport:b.legacyTransportLog,errorCode:b.nethernetErrorCode,lastDisconnect:b.lastDisconnect});
   if(s.builderDebug){

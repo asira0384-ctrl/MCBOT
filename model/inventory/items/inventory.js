@@ -20,6 +20,13 @@ function changesWithTypes(bot,changes){return changes.map(c=>({...c,type:c.type|
 function current(bot,c){return bot.array(c.type)?.[c.slot]||null;}
 function matches(bot,changes){return changes.every(c=>same(current(bot,c),c.item));}
 function windowId(bot,type){return type==='inventory'?0:type==='armor'?120:type==='offhand'?119:typeof bot.window?.id==='number'?bot.window.id:({first:1,last:100}[bot.window?.id]);}
+// Readable slot state for error messages and the Debug export.
+const itemName=(bot,i)=>i&&i.network_id?(bot.name?.(i)||'id'+i.network_id)+'x'+i.count:'empty';
+function describe(bot,list){return list.map(c=>c.type+'['+c.slot+'] expected='+itemName(bot,c.item)+' actual='+itemName(bot,current(bot,c))).join(' / ');}
+// Same item type and count. Ignores metadata/NBT wording differences between client and server.
+const looseSame=(a,b)=>!a?.network_id&&!b?.network_id||!!a&&!!b&&a.network_id===b.network_id&&a.count===b.count;
+const looseMatches=(bot,changes)=>changes.every(c=>looseSame(current(bot,c),c.item));
+function trace(bot,event,detail){const rows=bot.inventoryTrace??=[];rows.push({at:new Date().toISOString().slice(11,23),event,...detail});if(rows.length>40)rows.splice(0,rows.length-40);}
 function requestSync(bot){
  if(!bot.connected||bot.ended)return false;bot.inventoryResyncs=(bot.inventoryResyncs||0)+1;
  bot.client.queue('inventory_transaction',{transaction:{legacy:{legacy_request_id:0},transaction_type:'inventory_mismatch',actions:[]}});return true;
@@ -47,7 +54,7 @@ function applyResponse(bot,list,response){
     for(const slot of container.slots||[]){if(slot.count===0)array[slot.slot]=null;else if(array[slot.slot]){array[slot.slot].count=slot.count;if(slot.item_stack_id!==undefined)array[slot.slot].stack_id=slot.item_stack_id;if(slot.durability_correction>0)array[slot.slot].metadata=slot.durability_correction;}}
    }
   }
-async function transact(bot,action,changes,signal){signal??=bot.operationSignal;
+async function transact(bot,action,changes,signal,force){signal??=bot.operationSignal;
  // Capture container identities before openInventory can replace their arrays.
  // A full inventory_content often arrives while the screen is opening.
  const list=changesWithTypes(bot,changes),before=list.map(c=>clone(current(bot,c)));
@@ -55,7 +62,7 @@ async function transact(bot,action,changes,signal){signal??=bot.operationSignal;
  if(signal?.aborted||!bot.connected)throw Error('停止・切断しました');
  if(!list.every((c,i)=>same(current(bot,c),before[i])))throw Error('インベントリを開く間に所持品が変わりました。最新の枠で再実行してください');
  action={...action};for(const field of ['source','destination'])if(action[field]){const ref=action[field],type=canonical(typeof ref.slot_type==='string'?ref.slot_type:ref.slot_type?.container_id);action[field]={...ref,stack_id:bot.array(type)?.[ref.slot]?.stack_id||0};}
- const id=bot.requestId--,epoch=bot.abortVersion,legacy=bot.inventoryMode==='legacy'||bot.inventoryMode!=='stack'&&bot.serverAuthoritativeInventory===false;
+ const id=bot.requestId--,epoch=bot.abortVersion,legacy=force?force==='legacy':bot.inventoryMode==='legacy'||bot.inventoryMode!=='stack'&&bot.serverAuthoritativeInventory===false&&!bot.inventoryFallbackStack;
  bot.pendingStackRequest={id,action:action.type_id,mode:legacy?'legacy':'stack',at:Date.now(),source:action.source,destination:action.destination};
  const type=legacy?'legacy':'stack';
  const started=Date.now();
@@ -72,16 +79,18 @@ async function transact(bot,action,changes,signal){signal??=bot.operationSignal;
   stats.attempts++;
   bot.client.queue('inventory_transaction',{transaction:{legacy:{legacy_request_id:0},transaction_type:'normal',actions}});
   bot.client._tick?.();
+  trace(bot,'send-legacy',{attempt:stats.attempts,actions:actions.map(a=>({window:a.window_id,slot:a.slot,old:itemName(bot,a.old_item),new:itemName(bot,a.new_item)}))});
  };
  try{
   const response=await new Promise((resolve,reject)=>{let timer,refreshTimer,finished=false;
    const clean=()=>{finished=true;clearTimeout(timer);clearTimeout(refreshTimer);bot.client.removeListener('item_stack_response',onResponse);bot.removeListener('inventorySnapshot',onSnapshot);bot.removeListener('inventoryContents',onContents);bot.removeListener('end',ended);signal?.removeEventListener('abort',aborted);};
    const fail=e=>{clean();reject(e);},done=r=>{clean();resolve(r);},ended=()=>fail(Error('切断')),aborted=()=>fail(Error('停止しました'));
-   const onSnapshot=()=>{if(epoch!==bot.abortVersion||signal?.aborted){aborted();return;}if(matches(bot,list))done({status:'ok',request_id:id,containers:[],verifiedSnapshot:true});};
+   const onSnapshot=()=>{if(epoch!==bot.abortVersion||signal?.aborted){aborted();return;}if(matches(bot,list)||looseMatches(bot,list))done({status:'ok',request_id:id,containers:[],verifiedSnapshot:true});};
    const unchanged=()=>list.every((c,i)=>same(current(bot,c),before[i]));
    const onContents=wid=>{
     if(!playerInventory(wid)||finished)return;
     stats.fullSnapshots++;
+    trace(bot,'contents',{state:describe(bot,list)});
     // A full server snapshot verifies both slots together. Never replay
     // a swap if the first request might have succeeded or only partly echoed.
     if(!mainSwap||stats.attempts!==1||stats.refreshes<2||stats.fullSnapshots<2||
@@ -91,13 +100,13 @@ async function transact(bot,action,changes,signal){signal??=bot.operationSignal;
      if(!finished){stats.refreshes++;requestSync(bot);bot.client._tick?.();}
     }catch(error){fail(error);}
    };
-   const onResponse=p=>{if(legacy)return;const r=p.responses?.find(r=>r.request_id===id);if(!r)return;
+   const onResponse=p=>{if(legacy)return;const r=p.responses?.find(r=>r.request_id===id);if(!r)return;trace(bot,'stack-response',{status:r.status});
     if(r.status!=='ok'&&r.status!==0){fail(Error('サーバーがアイテム操作を拒否しました'));return;}
     const proof=new Map();for(const container of r.containers||[]){const t=canonical(typeof container.slot_type==='string'?container.slot_type:container.slot_type?.container_id);for(const slot of container.slots||[])proof.set(`${t}:${slot.slot}`,slot);}
     if(!matches(bot,list)&&!list.every(c=>proof.get(`${c.type}:${c.slot}`)?.count===(c.item?.count||0))){fail(Error('変更したスロットのサーバー確認がありません'));return;}
     applyResponse(bot,list,r);done(r);
    };
-   timer=setTimeout(()=>fail(Error('アイテム移動のサーバー確認がありません')),bot.inventoryTimeoutMs||(bot.urgentOffhandPending?1800:7000));
+   timer=setTimeout(()=>{const error=Error('アイテム移動のサーバー確認がありません ['+type+' '+describe(bot,list)+']');error.inventoryUnconfirmed=true;trace(bot,'timeout',{mode:type,state:describe(bot,list)});fail(error);},bot.inventoryTimeoutMs||(bot.urgentOffhandPending?1800:7000));
    bot.client.on('item_stack_response',onResponse);bot.on('inventorySnapshot',onSnapshot);bot.on('end',ended);signal?.addEventListener('abort',aborted,{once:true});
    if(legacy)bot.on('inventoryContents',onContents);
    try{
@@ -117,6 +126,7 @@ async function transact(bot,action,changes,signal){signal??=bot.operationSignal;
      if(!finished)refreshTimer=setTimeout(refresh,0);
     }else{
      stats.attempts++;
+     trace(bot,'send-stack',{action:action.type_id,source:action.source?.slot,destination:action.destination?.slot});
      bot.client.queue('item_stack_request',request(id,[action]));
      bot.client._tick?.();
     }
@@ -124,8 +134,33 @@ async function transact(bot,action,changes,signal){signal??=bot.operationSignal;
   });
   bot.lastInventoryAt=Date.now();bot.lastStackResponse={id,status:'ok',mode:type,...stats,at:Date.now(),durationMs:Date.now()-(bot.pendingStackRequest?.at||Date.now()),confirmedBy:response.verifiedSnapshot?'inventory_snapshot':'item_stack_response'};
   if(signal?.aborted||epoch!==bot.abortVersion)throw Error('停止しました');return response;
- }catch(e){bot.lastStackResponse={id,status:'failed',mode:type,...stats,at:Date.now(),reason:e.message};if(bot.connected&&!bot.ended)try{requestSync(bot);bot.client._tick?.();}catch{}throw e;}
+ }catch(e){bot.lastStackResponse={id,status:'failed',mode:type,...stats,at:Date.now(),reason:e.message};
+   if(e.inventoryUnconfirmed&&legacy&&!force&&bot.inventoryMode==='auto'&&bot.inventoryAutoFallback!==false&&bot.connected&&!bot.ended&&!signal?.aborted&&epoch===bot.abortVersion){
+    const recovered=await stackFallback(bot,action,list,before,signal).catch(()=>null);
+    if(recovered)return recovered;
+   }
+   if(bot.connected&&!bot.ended)try{requestSync(bot);bot.client._tick?.();}catch{}throw e;}
  finally{if(bot.pendingStackRequest?.id===id)bot.pendingStackRequest=null;bot.inventoryRevision=(bot.inventoryRevision||0)+1;bot.emit('inventorySnapshot');}
+}
+// The legacy transaction got no confirmation. Ask for a fresh full snapshot first: replaying
+// a move that already happened would undo it. Only if both slots are provably untouched,
+// try the item-stack request path once (some servers misreport server_authoritative_inventory).
+async function stackFallback(bot,action,list,before,signal){
+ await new Promise(resolve=>{
+  const wait=setTimeout(finish,Math.min(1200,(bot.inventoryTimeoutMs||7000)*2));
+  function finish(){clearTimeout(wait);bot.removeListener('inventoryContents',onContents);resolve();}
+  const onContents=wid=>{if(playerInventory(wid))finish();};
+  bot.on('inventoryContents',onContents);
+  try{requestSync(bot);bot.client._tick?.();}catch{finish();}
+ });
+ if(!bot.connected||bot.ended||signal?.aborted)return null;
+ if(looseMatches(bot,list)){trace(bot,'late-confirmed',{state:describe(bot,list)});return {status:'ok',request_id:0,containers:[],verifiedSnapshot:true};}
+ if(!list.every((c,i)=>looseSame(current(bot,c),before[i]))){trace(bot,'fallback-skipped',{reason:'slots changed unexpectedly',state:describe(bot,list)});return null;}
+ trace(bot,'fallback-stack',{state:describe(bot,list)});
+ const response=await transact(bot,action,list.map(c=>({type:c.type,slot:c.slot,item:c.item})),signal,'stack');
+ bot.inventoryFallbackStack=true;
+ trace(bot,'fallback-worked',{});
+ return response;
 }
 function touches(bot,slot){const request=bot.pendingStackRequest;if(!request)return false;return [request.source,request.destination].some(ref=>ref&&['hotbar','inventory','hotbar_and_inventory'].includes(typeof ref.slot_type==='string'?ref.slot_type:ref.slot_type?.container_id)&&ref.slot===slot);}
 module.exports={touches,openInventory,transact,same,canonical,requestSync,serial};
