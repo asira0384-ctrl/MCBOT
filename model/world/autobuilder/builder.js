@@ -58,6 +58,7 @@ async function copy(bot,a,b){
 }
 const {describe,matches,repairable,intersects,chest}=require('./orientation');
 const {placementSupport}=require('../../../src/shared/geometry');
+const {remaining,clearSurplus}=require('./materials');
 function planned(bot,job,origin){
  const solid=new Set(),tasks=[],temps=[];
  const destinations=new Set(job.blueprint.cells.map(c=>key(origin.offset(c.x,c.y,c.z))));
@@ -70,21 +71,22 @@ function planned(bot,job,origin){
   }
   return column.reverse();
  };
- for(const c of job.blueprint.cells){
-  const p=origin.offset(c.x,c.y,c.z),v=bot.blockAt(p),orientation=describe(c);
-  if(!matches(v,c)&&!orientation.secondary&&!orientation.required&&v?.isAir&&!offsets.some(d=>stable(p.offset(...d)))){
-   // If the vertical column would occupy a future lantern or other blueprint
-   // cell, use a nearby side column instead. Never overwrite a blueprint cell.
-   const candidates=[[0,-1,0],[-1,0,0],[1,0,0],[0,0,-1],[0,0,1]].map(d=>columnFrom(p.offset(...d))).filter(Boolean).sort((a,b)=>a.length-b.length);
-   for(const pos of candidates[0]||[]){if(solid.has(key(pos)))continue;tasks.push({p:pos,name:job.scaffold,temp:true,props:{}});temps.push(pos);solid.add(key(pos));}
-  }
-  tasks.push({...c,p});
-  // Attached objects are not a reliable structural support for subsequent cells.
-  if(!orientation.required&&!orientation.secondary)solid.add(key(p));
+ const pending=job.blueprint.cells.map(c=>({...c,p:origin.offset(c.x,c.y,c.z)}));
+ const attached=[],secondary=[];
+ const add=t=>{tasks.push(t);if(!describe(t).required&&!describe(t).secondary)solid.add(key(t.p));};
+ for(let i=pending.length-1;i>=0;i--){const t=pending[i],o=describe(t);if(o.secondary){secondary.unshift(t);pending.splice(i,1);}else if(o.required){attached.unshift(t);pending.splice(i,1);}}
+ // Exhaust existing and planned permanent support before generating a column.
+ while(pending.length){
+  let progress=false;
+  for(let i=0;i<pending.length;){const t=pending[i];if(matches(bot.blockAt(t.p),t)||offsets.some(d=>stable(t.p.offset(...d)))){add(t);pending.splice(i,1);progress=true;}else i++;}
+  if(progress)continue;
+  let best=null;
+  for(const t of pending){if(!bot.blockAt(t.p)?.isAir)continue;
+   for(const d of [[0,-1,0],[-1,0,0],[1,0,0],[0,0,-1],[0,0,1]]){const column=columnFrom(t.p.offset(...d));if(column&&column.length&&(!best||column.length<best.length))best=column;}}
+  if(!best){for(const t of pending)add(t);break;}
+  for(const pos of best){if(solid.has(key(pos)))continue;add({p:pos,name:job.scaffold,temp:true,props:{}});temps.push(pos);}
  }
- // Permanent attachments follow the blocks that support them; deferred passes resolve cycles.
- const priority=t=>t.temp?0:describe(t).secondary?3:describe(t).required?2:1;
- tasks.sort((a,b)=>priority(a)-priority(b));
+ tasks.push(...attached,...secondary);
  // Keep two explicitly paired chests together so another nearby chest does not
  // accidentally become their first partner. Placement still goes through the server.
  for(let i=0;i<tasks.length;i++){
@@ -137,6 +139,15 @@ async function build(bot,j,origin,signal){
  const dimension=bot.dimensionId,generation=bot.worldGeneration;
  function check(){signal.throwIfAborted();if(!bot.connected||bot.dead||dimension!==bot.dimensionId||generation!==bot.worldGeneration)throw Error('ワールドまたは接続が変わりました');}
  const deferred=[];
+ let lastTrim=0;
+ const trim=async(spaceOnly=false)=>{
+  if(!bot.list||!bot.drop)return;
+  if(!spaceOnly&&Date.now()-lastTrim<5000)return;
+  lastTrim=Date.now();check();
+  try{await clearSurplus(bot,remaining(bot,tasks),signal,{spaceOnly,record:details=>record(j,'surplus-drop',details)});}
+  catch(e){check();record(j,'surplus-drop-failed',{reason:e.message});}
+ };
+ await trim();
  const byPosition=new Map(tasks.filter(t=>!t.temp).map(t=>[key(t.p),t]));
  const expected=t=>!!t&&matches(bot.blockAt(t.p),t);
  const finished=t=>expected(t)&&(!t.flower||bot.builderPots?.get(key(t.p))===t.flower);
@@ -176,8 +187,9 @@ async function build(bot,j,origin,signal){
    let item=movedMaterial(material)||(material!==t.name?movedMaterial(t.name):null);
    if(!item){
     const count=tasks.slice(i).filter(v=>v.name===t.name&&!describe(v).secondary&&!expected(v)).length;
+    await trim(true);
     report(j,material+' を '+count+' 個ください');
-    while(!item){await wait(400,undefined,{signal});check();item=movedMaterial(material)||(material!==t.name?movedMaterial(t.name):null);}
+    while(!item){await wait(400,undefined,{signal});check();if(Date.now()-lastTrim>=5000)await trim(true);item=movedMaterial(material)||(material!==t.name?movedMaterial(t.name):null);}
    }
    if(companion&&!block(bot,companion).isAir)throw Error('ドアまたはベッドの続きに空きがありません '+key(companion));
    await approach(bot,t.p,signal,{orientation,companion,attempt});check();
@@ -198,7 +210,7 @@ async function build(bot,j,origin,signal){
   }
   if(t.flower&&bot.builderPots.get(key(t.p))!==t.flower){
    let item=bot.find(t.flower);
-   if(!item){report(j,t.flower+' を1個ください');while(!item){await wait(400,undefined,{signal});check();item=bot.find(t.flower);}}
+   if(!item){await trim(true);report(j,t.flower+' を1個ください');while(!item){await wait(400,undefined,{signal});check();if(Date.now()-lastTrim>=5000)await trim(true);item=bot.find(t.flower);}}
    await approach(bot,t.p,signal,{dig:true});await bot.equip(item.slot,signal);
    bot.lookAt(t.p.offset(.5,.4,.5),false);
    bot.client.queue('inventory_transaction',require('../../../src/bedrock/protocol').useItem(bot,'click_block',t.p,1,block(bot,t.p).stateId));
@@ -227,6 +239,7 @@ async function build(bot,j,origin,signal){
  for(let i=0;i<tasks.length;i++){
   if(describe(tasks[i]).secondary){deferred.push([tasks[i],i]);continue;}
   if(!await place(tasks[i],i))deferred.push([tasks[i],i]);
+  await trim();
  }
  for(let pass=0;pass<2&&deferred.length;pass++){
   const again=deferred.splice(0);
@@ -319,4 +332,4 @@ async function command(manager,id,d){
  }
  return {report:j.status+'\n'+j.materials};
 }
-module.exports={command,status:id=>jobs.get(id)?.status||'',internals:{build,approach}};
+module.exports={command,status:id=>jobs.get(id)?.status||'',internals:{build,approach,planned}};
