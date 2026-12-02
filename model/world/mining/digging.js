@@ -40,6 +40,9 @@ async function dig(bot,block,signal,preferredTool,options={}){
   bot.clearControlStates();bot.desiredMoveWorld=null;bot.desiredMoveSpeed=undefined;const aim=require('./mining-reach').aim(bot,block,options.range??bot.motion?.runtime?.config.blockReach??5);
   if(!aim||!bot.reach(block,options.range))throw Error('採掘位置が変わりました。接近し直します');
   side=state.face=aim.face;bot.lookAt(aim.point,false);
+  if(options.beforeBreak)await options.beforeBreak();
+  if(signal?.aborted||bot.dead||!bot.connected||bot.worldGeneration!==generation||bot.dimensionId!==dimension)throw Error('停止・切断・世界が変わりました');
+  if(options.beforeBreak&&bot.blockAt(block.position)?.stateId!==block.stateId)throw Error('採掘対象が変わりました');
   bot.pendingBreakActions=[];bot.pendingMiningRequest=null;bot.breakAction=null;
   const held=bot.items[bot.quickBarSlot];if(bot.name(held)!==tool.name)throw Error('手に持ったピッケルを確認できません');state.completion=completion(bot,held);
   const breakMs=Math.max(50,bot.breakTime(block,{...tool,raw:held})),begin=Date.now();state.breakMs=breakMs;state.profile=profile;state.phase='breaking';state.startedAt=begin;
