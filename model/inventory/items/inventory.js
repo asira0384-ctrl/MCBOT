@@ -66,6 +66,14 @@ async function transact(bot,action,changes,signal,force){signal??=bot.operationS
  bot.pendingStackRequest={id,action:action.type_id,mode:legacy?'legacy':'stack',at:Date.now(),source:action.source,destination:action.destination};
  const type=legacy?'legacy':'stack';
  const started=Date.now();
+ // Legacy servers (Nukkit) answer a successful move with nothing and only send the real
+ // inventory back when they correct a failed one. For plain inventory-slot moves, silence for
+ // the grace window therefore means "accepted". A full inventory that still shows the old
+ // slots counts as a rejection and falls through to the normal timeout/fallback path.
+ const timeoutMs=bot.inventoryTimeoutMs||(bot.urgentOffhandPending?1800:7000);
+ const optimistic=legacy&&bot.inventoryOptimistic!==false&&!bot.urgentOffhandPending&&list.every(c=>c.type==='inventory');
+ const graceMs=Math.min(Math.max(400,(bot.rttMs||100)*3+200),Math.floor(timeoutMs*0.8));
+ const settleMs=Math.min(Math.max(120,bot.rttMs||100),Math.floor(graceMs/3));
  const stats={attempts:0,refreshes:0,fullSnapshots:0};
  const mainSwap=legacy&&action.type_id==='swap'&&list.length===2&&list.every(c=>c.type==='inventory');
  const sendLegacy=()=>{
@@ -82,8 +90,8 @@ async function transact(bot,action,changes,signal,force){signal??=bot.operationS
   trace(bot,'send-legacy',{attempt:stats.attempts,actions:actions.map(a=>({window:a.window_id,slot:a.slot,old:itemName(bot,a.old_item),new:itemName(bot,a.new_item)}))});
  };
  try{
-  const response=await new Promise((resolve,reject)=>{let timer,refreshTimer,finished=false;
-   const clean=()=>{finished=true;clearTimeout(timer);clearTimeout(refreshTimer);bot.client.removeListener('item_stack_response',onResponse);bot.removeListener('inventorySnapshot',onSnapshot);bot.removeListener('inventoryContents',onContents);bot.removeListener('end',ended);signal?.removeEventListener('abort',aborted);};
+  const response=await new Promise((resolve,reject)=>{let timer,refreshTimer,silentTimer,finished=false,contradicted=false;
+   const clean=()=>{finished=true;clearTimeout(timer);clearTimeout(refreshTimer);clearTimeout(silentTimer);bot.client.removeListener('item_stack_response',onResponse);bot.removeListener('inventorySnapshot',onSnapshot);bot.removeListener('inventoryContents',onContents);bot.removeListener('end',ended);signal?.removeEventListener('abort',aborted);};
    const fail=e=>{clean();reject(e);},done=r=>{clean();resolve(r);},ended=()=>fail(Error('切断')),aborted=()=>fail(Error('停止しました'));
    const onSnapshot=()=>{if(epoch!==bot.abortVersion||signal?.aborted){aborted();return;}if(matches(bot,list)||looseMatches(bot,list))done({status:'ok',request_id:id,containers:[],verifiedSnapshot:true});};
    const unchanged=()=>list.every((c,i)=>same(current(bot,c),before[i]));
@@ -91,6 +99,9 @@ async function transact(bot,action,changes,signal,force){signal??=bot.operationS
     if(!playerInventory(wid)||finished)return;
     stats.fullSnapshots++;
     trace(bot,'contents',{state:describe(bot,list)});
+    // A full inventory that still shows the old slots, received after the server could have
+    // processed the move, is an explicit rejection (not silence).
+    if(Date.now()-started>settleMs&&unchanged()&&!looseMatches(bot,list))contradicted=true;
     // A full server snapshot verifies both slots together. Never replay
     // a swap if the first request might have succeeded or only partly echoed.
     if(!mainSwap||stats.attempts!==1||stats.refreshes<2||stats.fullSnapshots<2||
@@ -106,7 +117,7 @@ async function transact(bot,action,changes,signal,force){signal??=bot.operationS
     if(!matches(bot,list)&&!list.every(c=>proof.get(`${c.type}:${c.slot}`)?.count===(c.item?.count||0))){fail(Error('変更したスロットのサーバー確認がありません'));return;}
     applyResponse(bot,list,r);done(r);
    };
-   timer=setTimeout(()=>{const error=Error('アイテム移動のサーバー確認がありません ['+type+' '+describe(bot,list)+']');error.inventoryUnconfirmed=true;trace(bot,'timeout',{mode:type,state:describe(bot,list)});fail(error);},bot.inventoryTimeoutMs||(bot.urgentOffhandPending?1800:7000));
+   timer=setTimeout(()=>{const error=Error('アイテム移動のサーバー確認がありません ['+type+' '+describe(bot,list)+']');error.inventoryUnconfirmed=true;trace(bot,'timeout',{mode:type,state:describe(bot,list)});fail(error);},timeoutMs);
    bot.client.on('item_stack_response',onResponse);bot.on('inventorySnapshot',onSnapshot);bot.on('end',ended);signal?.addEventListener('abort',aborted,{once:true});
    if(legacy)bot.on('inventoryContents',onContents);
    try{
@@ -124,6 +135,13 @@ async function transact(bot,action,changes,signal,force){signal??=bot.operationS
       }catch(e){fail(e);}
      };
      if(!finished)refreshTimer=setTimeout(refresh,0);
+      if(optimistic)silentTimer=setTimeout(()=>{
+       if(finished||contradicted||signal?.aborted||!bot.connected||epoch!==bot.abortVersion)return;
+       if(!matches(bot,list)&&!looseMatches(bot,list))applyResponse(bot,list,{containers:[]});
+       trace(bot,'no-correction',{waitedMs:Date.now()-started,state:describe(bot,list)});
+       stats.optimistic=true;
+       done({status:'ok',request_id:id,containers:[],optimistic:true});
+      },graceMs);
     }else{
      stats.attempts++;
      trace(bot,'send-stack',{action:action.type_id,source:action.source?.slot,destination:action.destination?.slot});
@@ -132,7 +150,7 @@ async function transact(bot,action,changes,signal,force){signal??=bot.operationS
     }
    }catch(e){fail(e);}
   });
-  bot.lastInventoryAt=Date.now();bot.lastStackResponse={id,status:'ok',mode:type,...stats,at:Date.now(),durationMs:Date.now()-(bot.pendingStackRequest?.at||Date.now()),confirmedBy:response.verifiedSnapshot?'inventory_snapshot':'item_stack_response'};
+  bot.lastInventoryAt=Date.now();bot.lastStackResponse={id,status:'ok',mode:type,...stats,at:Date.now(),durationMs:Date.now()-(bot.pendingStackRequest?.at||Date.now()),confirmedBy:response.optimistic?'no-correction':response.verifiedSnapshot?'inventory_snapshot':'item_stack_response'};
   if(signal?.aborted||epoch!==bot.abortVersion)throw Error('停止しました');return response;
  }catch(e){bot.lastStackResponse={id,status:'failed',mode:type,...stats,at:Date.now(),reason:e.message};
    if(e.inventoryUnconfirmed&&legacy&&!force&&bot.inventoryMode==='auto'&&bot.inventoryAutoFallback!==false&&bot.connected&&!bot.ended&&!signal?.aborted&&epoch===bot.abortVersion){
