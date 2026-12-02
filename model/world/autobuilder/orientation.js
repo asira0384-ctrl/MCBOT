@@ -25,7 +25,12 @@ function describe(task,attempt=0){
  if(n.endsWith('lantern')||p.hanging!==undefined||p.hanging_bit!==undefined){
   if(n.endsWith('lantern')){faces=[bit(p.hanging??p.hanging_bit)?0:1];required=true;}
  }
- if(p.torch_facing_direction!==undefined){const f=faceIds[faceName(p.torch_facing_direction)];if(f!==undefined){faces=[f];required=true;}}
+ const torchFacing=faceName(p.torch_facing_direction);
+ if(p.torch_facing_direction!==undefined){
+  // Bedrock stores the direction toward the wall, opposite the clicked face.
+  const f=torchFacing==='top'||torchFacing==='up'?1:directions[torchFacing]?faceIds[opposite[torchFacing]]:undefined;
+  if(f!==undefined){faces=[f];required=true;}
+ }
  if(/ladder|wall_sign|wall_banner|wall_head|wall_skull|wall_torch|tripwire_hook|button/.test(n)&&faceIds[facing]!==undefined){faces=[faceIds[facing]];required=true;}
  if(/flower_pot|carpet|standing_sign|standing_banner|pressure_plate|rail$|candle$|redstone_wire|repeater|comparator|^(sand|red_sand|gravel)$|concrete_powder$/.test(n)){faces=[1];required=true;}
  if(p.attachment==='hanging'||p.attachment==='ceiling'){faces=[0];required=true;}
@@ -46,7 +51,7 @@ function describe(task,attempt=0){
  // Retry with a different support or stance while retaining the intended facing.
  if(!required&&faces&&faces.length>1){const shift=Math.floor(attempt/2)%faces.length;faces=faces.slice(shift).concat(faces.slice(0,shift));}
  const hit=door?{x:attempt%2?.8:.2,z:attempt%3===2?.8:.2}:undefined;
- return {direction,secondary:!!secondary,companion,faces,required,clickHeight,yaw,pitch,hit,door,barrelFacing,yawSteps:p.ground_sign_direction===undefined?4:16,oriented:!!(stair||door||bed||slab||faces||direction||Number.isFinite(pitch)||Number.isFinite(yaw))};
+ return {direction,secondary:!!secondary,companion,faces,required,clickHeight,yaw,pitch,hit,door,wallTorch:!!directions[torchFacing],barrelFacing,yawSteps:p.ground_sign_direction===undefined?4:16,oriented:!!(stair||door||bed||slab||faces||direction||Number.isFinite(pitch)||Number.isFinite(yaw))};
 }
 // Nukkit derives vertical barrel facing from eye position near the target.
 function barrelStance(position,target,facing){

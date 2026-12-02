@@ -187,3 +187,47 @@ test('access scaffold rises sideways and is recovered after building',async t=>{
  assert(w.events.some(e=>e.event==='scaffold-step'&&e.position[1]===71&&(e.position[0]!==0||e.position[2]!==0)));
  assert.deepEqual([...w.placed.keys()],['2,80,0']);assert.equal(w.job.owned.size,0);
 });
+
+test('wall torch clicks the opposite face of the wall-facing block state',async t=>{
+ const build=load(t),w=world(new Map());
+ const props={torch_facing_direction:'east'};
+ w.job.blueprint.cells=[{x:0,y:2,z:0,name:'torch',props}];
+ const old=w.bot.blockAt;
+ w.bot.blockAt=p=>{
+  if(key(p)==='1,72,0')return {name:'stone',isAir:false,solid:true,position:p};
+  if(w.placed.has(key(p)))return {name:'torch',properties:props,position:p};
+  return old(p);
+ };
+ w.bot.place=async(p,item,signal,opts)=>{
+  assert.deepEqual(opts.supportFaces,[4]);assert.equal(opts.aimAtSupport,true);
+  opts.beforeSend();w.placed.set(key(p),'torch');
+ };
+ await build(w.bot,w.job,origin,w.job.controller.signal);
+ assert(w.placed.has('0,72,0'));
+});
+
+test('Bot walks out from under the roof before setting the first access stair',async t=>{
+ const build=load(t),w=world(new Map()),firstPlacements=[];
+ w.job.blueprint.cells=[{x:2,y:12,z:0,name:'dark_oak_planks',props:{}}];
+ const old=w.bot.blockAt;
+ w.bot.blockAt=p=>{
+  if(p.y===73&&Math.abs(p.x)<=2&&Math.abs(p.z)<=2||key(p)==='2,81,0')
+   return {name:'stone',solid:true,isAir:false,position:p};
+  return old(p);
+ };
+ w.bot.go=async p=>{
+  const pose=w.bot.entity.position;
+  if(p.y>pose.y+1||p.y>71&&!w.placed.has(key(p.offset(0,-1,0))))throw Error('No path found');
+  w.bot.entity.position=p.offset(.5,0,.5);
+ };
+ w.bot.place=async(p,item,signal,opts)=>{
+  if(opts.expectedBlock==='stone')firstPlacements.push(w.bot.entity.position);
+  opts.beforeSend();w.placed.set(key(p),opts.expectedBlock);
+ };
+ w.bot.dig=async b=>w.placed.delete(key(b.position));
+ await build(w.bot,w.job,origin,w.job.controller.signal);
+ assert(firstPlacements.length>0);
+ const first=firstPlacements[0];
+ assert(Math.abs(Math.floor(first.x))>2||Math.abs(Math.floor(first.z))>2);
+ assert.deepEqual([...w.placed.keys()],['2,82,0']);
+});

@@ -23,7 +23,7 @@ test('placement changes only the angles needed by the copied state',()=>{
  assert.equal(describe(task('ladder',{facing_direction:2})).yaw,undefined);
 });
 test('lanterns, torches and wall objects retain the required support face on retries',()=>{
- for(const [name,props,face] of [['lantern',{hanging:0},1],['soul_lantern',{hanging:1},0],['torch',{torch_facing_direction:'top'},1],['torch',{torch_facing_direction:'east'},5],['redstone_torch',{torch_facing_direction:'west'},4],['ladder',{facing_direction:2},2],['wall_sign',{facing_direction:3},3]]){
+ for(const [name,props,face] of [['lantern',{hanging:0},1],['soul_lantern',{hanging:1},0],['torch',{torch_facing_direction:'top'},1],['torch',{torch_facing_direction:'east'},4],['redstone_torch',{torch_facing_direction:'west'},5],['ladder',{facing_direction:2},2],['wall_sign',{facing_direction:3},3]]){
   for(let n=0;n<9;n++){const d=describe(task(name,props),n);assert.deepEqual(d.faces,[face]);assert(d.required);}
  }
 });

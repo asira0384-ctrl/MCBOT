@@ -58,6 +58,7 @@ async function copy(bot,a,b){
 }
 const {describe,matches,repairable,intersects,chest,barrelStance}=require('./orientation');
 const {placementSupport,rayClear,facePoint}=require('../../../src/shared/geometry');
+const {accessRoutes}=require('./access-stairs');
 const {remaining:remainingMaterials,clearSurplus}=require('./materials');
 function planned(bot,job,origin){
  const solid=new Set(),tasks=[],temps=[];
@@ -101,11 +102,9 @@ function fullStep(b){
  if(/slab|stairs/.test(b.name)&&!(/double/.test(b.name)||(b.properties?.['minecraft:vertical_half']??b.properties?.vertical_half)==='top'||[true,1,'1'].includes(b.properties?.top_slot_bit)))return false;
  return !b.shapes||b.shapes.some(([x,,z,maxX,maxY,maxZ])=>x<=.2&&z<=.2&&maxX>=.8&&maxY>=1&&maxZ>=.8);
 }
-async function approach(bot,p,signal,{orientation,companion,opposite=false,dig=false,attempt=0}={}){
- const pose=bot.entity.position;
+function workingPosition(bot,p,{orientation,companion,opposite=false,dig=false}={}){
  const direction=orientation?.direction;
- const stands=q=>bot.blockAt(q)?.isAir&&bot.blockAt(q.offset(0,1,0))?.isAir&&fullStep(bot.blockAt(q.offset(0,-1,0)));
- const usable=q=>{
+ return q=>{
   if(intersects(q,p)||companion&&intersects(q,companion))return false;
   if(!barrelStance(q,p,orientation?.barrelFacing))return false;
   if(direction&&(orientation?.door||opposite&&!orientation?.barrelFacing)){
@@ -123,8 +122,20 @@ async function approach(bot,p,signal,{orientation,companion,opposite=false,dig=f
   }
   const support=placementSupport({entity:{position:q},blockAt:pos=>bot.blockAt(pos),reach:()=>false},p,[],true,orientation?.faces);
   if(!support)return false;
-  return !orientation?.door||!bot.visible||rayClear(bot,eye,facePoint(support.block,support.face),{ignore:[support.block.position]});
+  const hit=facePoint(support.block,support.face);
+  if(orientation?.wallTorch){
+   // A wall torch must be clicked from the exposed side of its support.
+   const outward=[null,null,q.z<hit.z,q.z>hit.z,q.x<hit.x,q.x>hit.x];
+   if(!outward[support.face])return false;
+  }
+  return !(orientation?.door||orientation?.wallTorch||p.y>q.y+2)||!bot.visible||
+   rayClear(bot,eye,hit,{ignore:[support.block.position]});
  };
+}
+async function approach(bot,p,signal,options={}){
+ const pose=bot.entity.position,{orientation,attempt=0}=options;
+ const stands=q=>bot.blockAt(q)?.isAir&&bot.blockAt(q.offset(0,1,0))?.isAir&&fullStep(bot.blockAt(q.offset(0,-1,0)));
+ const usable=workingPosition(bot,p,options);
  if(!attempt&&usable(pose))return;
  const spots=[];
  for(let x=-4;x<=4;x++)for(let z=-4;z<=4;z++)for(let y=-3;y<=2;y++){
@@ -160,7 +171,7 @@ async function build(bot,j,origin,signal){
   lastTrim=Date.now();check();
   try{
    const needs=remainingMaterials(bot,tasks);
-   if(bot.find(j.scaffold))needs.set(j.scaffold,(needs.get(j.scaffold)||0)+10);
+   if(bot.find(j.scaffold))needs.set(j.scaffold,(needs.get(j.scaffold)||0)+32);
    await clearSurplus(bot,needs,signal,{spaceOnly,record:details=>record(j,'surplus-drop',details)});
   }
   catch(e){check();record(j,'surplus-drop-failed',{reason:e.message});}
@@ -197,36 +208,35 @@ async function build(bot,j,origin,signal){
   }
   misplaced.delete(k);
  }
- // Each stair rises one block and moves one block sideways. The first
- // block extends the current floor and anchors the step immediately above it.
- async function climbToward(t) {
-  const start=bot.entity.position;
-  const feet=new Vec3(Math.floor(start.x),Math.floor(start.y),Math.floor(start.z));
-  if(t.p.y<=feet.y||!fullStep(bot.blockAt(feet.offset(0,-1,0)))||!bot.blockAt(feet.offset(0,2,0))?.isAir)return false;
-  const steps=[[1,0],[-1,0],[0,1],[0,-1]].map(([x,z])=>feet.offset(x,0,z));
-  steps.sort((a,b)=>a.distanceTo(t.p)-b.distanceTo(t.p));
-  for(const step of steps){
-   const base=step.offset(0,-1,0);
-   if([step,step.offset(0,1,0),step.offset(0,2,0)].some(p=>!bot.blockAt(p)?.isAir)||byPosition.has(key(step)))continue;
-   const floor=bot.blockAt(base);
-   if(!fullStep(floor)&&(!floor?.isAir||byPosition.has(key(base))))continue;
-   if(!bot.find(j.scaffold))return false;
-   for(const p of fullStep(floor)?[step]:[base,step]){
-    check();
-    const item=movedMaterial(j.scaffold);
-    if(!item)throw Error('上り足場 '+j.scaffold+' を補給してください');
-    await bot.place(p,item,signal,{builder:true,aimAtSupport:true,expectedBlock:j.scaffold,placementAttempt:0,
-     supportFaces:p===step?[1]:undefined,beforeSend:()=>{
-      if(intersects(bot.entity.position,p))throw Error('Botが階段の設置位置にいます');
-     }});
-    owned.set(key(p),{p,name:j.scaffold,stateId:block(bot,p).stateId});
+ async function climbToward(t,options) {
+  if(t.p.y<=bot.entity.position.y||!bot.find(j.scaffold))return false;
+  const routes=accessRoutes(bot,t.p,byPosition,fullStep,workingPosition(bot,t.p,options));
+  for(const {launch,path} of routes.slice(0,8)){
+   check();
+   try{await bot.go(launch,signal,{timeoutMs:5500});}
+   catch(error){check();continue;}
+   if(bot.entity.position.distanceTo(launch.offset(.5,0,.5))>.8)continue;
+   record(j,'scaffold-route',{launch:xyz(launch),steps:path.length,toward:xyz(t.p)});
+   for(const {landing,blocks} of path){
+    for(const p of blocks){
+     check();
+     if(!bot.blockAt(p)?.isAir)throw Error('仮階段の予定位置に別のブロックがあります '+key(p));
+     const item=movedMaterial(j.scaffold);
+     if(!item)throw Error('上り足場 '+j.scaffold+' を補給してください');
+     await bot.place(p,item,signal,{builder:true,aimAtSupport:true,expectedBlock:j.scaffold,placementAttempt:0,
+      supportFaces:p.y===landing.y-1?[1]:undefined,beforeSend:()=>{
+       if(intersects(bot.entity.position,p))throw Error('Botが階段の設置位置にいます');
+      }});
+     owned.set(key(p),{p,name:j.scaffold,stateId:block(bot,p).stateId});
+    }
+    if(!fullStep(bot.blockAt(landing.offset(0,-1,0))))throw Error('仮足場は高さ1のブロックを指定してください');
+    await bot.go(landing,signal,{timeoutMs:3500});check();
+    if(bot.entity.position.distanceTo(landing.offset(.5,0,.5))>.8)throw Error('仮階段を登れませんでした '+key(landing));
+    record(j,'scaffold-step',{position:xyz(landing.offset(0,-1,0)),toward:xyz(t.p)});
    }
-   const goal=step.offset(0,1,0);
-   if(!fullStep(bot.blockAt(step)))throw Error('仮足場は高さ1のブロックを指定してください');
-   await bot.go(goal,signal,{timeoutMs:3500});check();
-   record(j,'scaffold-step',{position:xyz(step),toward:xyz(t.p)});
-   return bot.entity.position.y>=feet.y+.75;
+   return true;
   }
+  record(j,'scaffold-route-unavailable',{toward:xyz(t.p),position:xyz(bot.entity.position)});
   return false;
  }
  // One placement attempt for one task. `attempt` > 0 moves to a different standing spot first.
@@ -264,9 +274,12 @@ async function build(bot,j,origin,signal){
     while(!item){await wait(400,undefined,{signal});check();if(Date.now()-lastTrim>=5000){await trim();await trim(true);}item=movedMaterial(material)||(material!==t.name?movedMaterial(t.name):null);}
    }
    if(companion&&!block(bot,companion).isAir)throw Error('ドアまたはベッドの続きに空きがありません '+key(companion));
-   for(let rise=0;;rise++){
-    try{await approach(bot,t.p,signal,{orientation,companion,attempt,opposite:attempt===2});break;}
-    catch(error){check();if(rise>=5||!await climbToward(t))throw error;}
+   const approachOptions={orientation,companion,attempt,opposite:attempt===2};
+   try{await approach(bot,t.p,signal,approachOptions);}
+   catch(error){
+    check();
+    if(!await climbToward(t,approachOptions))throw error;
+    await approach(bot,t.p,signal,{...approachOptions,attempt:0});
    }
    check();
    if(orientation.required){const support=placementSupport(bot,t.p,[],true,orientation.faces);if(!support||owned.has(key(support.block.position)))throw Error('必要な恒久設置面を待機 '+key(t.p));}
@@ -276,6 +289,7 @@ async function build(bot,j,origin,signal){
     aimAtSupport:orientation.door||!Number.isFinite(orientation.yaw)&&!Number.isFinite(orientation.pitch),
     supportFaces:orientation.faces,clickHeight:orientation.clickHeight,hit:orientation.hit,expectedBlock:t.name,placementAttempt:attempt,
     beforeSend:()=>{
+     if(orientation.wallTorch&&!workingPosition(bot,t.p,approachOptions)(bot.entity.position))throw Error('松明の壁面が見える位置から離れました');
      if(orientation.door&&bot.entity.position.distanceTo(t.p.offset(.5,0,.5))>2.5)throw Error('ドアの手前から離れました');
      if(!barrelStance(bot.entity.position,t.p,orientation.barrelFacing))throw Error('樽の向きに合う位置から離れました');
      if(!companion&&!t.temp&&alone(t.p)){
@@ -334,8 +348,11 @@ async function build(bot,j,origin,signal){
  record(j,'deferred',{block:t.name,position:xyz(t.p),expected:t.props,actual:bot.blockAt(t.p)?.properties});
   return false;
  };
+ const doors=[];
  for(let i=0;i<tasks.length;i++){
-  if(describe(tasks[i]).secondary)continue;
+  const shape=describe(tasks[i]);
+  if(shape.secondary)continue;
+  if(shape.door){doors.push([tasks[i],i]);continue;}
   if(!await place(tasks[i],i))deferred.push([tasks[i],i]);
   await trim();
  }
@@ -344,6 +361,7 @@ async function build(bot,j,origin,signal){
   report(j,'建築 後回し '+again.length+'個を再試行します');
   for(const [t,i] of again)if(!await place(t,i))deferred.push([t,i]);
  }
+ for(const [t,i] of doors)if(!await place(t,i))deferred.push([t,i]);
  // Try every owned block even when some permanent placements failed.
  const cleanupFailures=[];
  for(const [k,t] of [...owned].reverse()){
