@@ -41,3 +41,12 @@ test('wrong same-name state can be repaired, other blocks or exact matches canno
  assert(!repairable({name:'furnace',properties:{facing_direction:2}},t));
  assert(!repairable({name:'chest',properties:{facing_direction:5}},t));
 });
+
+test('Nukkit modern door facing is set by the lower half, hinge by the upper half',()=>{
+ const lower=task('spruce_door',{'minecraft:cardinal_direction':'east',upper_block_bit:0,door_hinge_bit:1});
+ const upper=task('spruce_door',{'minecraft:cardinal_direction':'west',upper_block_bit:1,door_hinge_bit:1});
+ assert.equal(describe(lower).yaw,Math.PI);
+ assert(matches({name:lower.name,properties:{...lower.props,door_hinge_bit:0}},lower));
+ assert(matches({name:upper.name,properties:{...upper.props,'minecraft:cardinal_direction':'south'}},upper));
+ assert(!matches({name:upper.name,properties:{...upper.props,door_hinge_bit:0}},upper));
+});

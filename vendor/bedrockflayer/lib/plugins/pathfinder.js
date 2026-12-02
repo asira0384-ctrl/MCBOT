@@ -81,14 +81,23 @@ class GoalInvert {
  * Check if a position is safe to stand on.
  * Needs solid ground below and 2 walkable blocks at feet+head.
  */
+function fullHeightSupport(block) {
+    if (!block?.solid || block.isAir) return false
+    if (/slab|stairs/.test(block.name) && !/double/.test(block.name) &&
+        !['top', 'double'].includes(block.properties?.['minecraft:vertical_half'] ??
+            block.properties?.vertical_half) && ![true, 1, '1'].includes(block.properties?.top_slot_bit)) return false
+    return !block.shapes || block.shapes.some(([x, , z, maxX, maxY, maxZ]) =>
+        x <= .2 && z <= .2 && maxX >= .8 && maxY >= 1 && maxZ >= .8)
+}
+
 function isSafe(bot, x, y, z) {
     const below = bot.blockAt(new Vec3(x, y - 1, z))
     const feet = bot.blockAt(new Vec3(x, y, z))
     const head = bot.blockAt(new Vec3(x, y + 1, z))
 
-    const belowSolid = below && below.solid && !below.isAir
-    const feetFree = !feet || feet.isAir || !feet.solid
-    const headFree = !head || head.isAir || !head.solid
+    const belowSolid = fullHeightSupport(below)
+    const feetFree = feet && (feet.isAir || !feet.solid && !feet.shapes?.length)
+    const headFree = head && (head.isAir || !head.solid && !head.shapes?.length)
 
     if (!below || !feet || !head) return false
 
@@ -101,7 +110,7 @@ function isSafe(bot, x, y, z) {
 function isWalkable(bot, x, y, z) {
     const block = bot.blockAt(new Vec3(x, y, z))
     if (!block) return false
-    return (block.isAir || !block.solid) && !block.isLiquid && !/lava|fire|unknown/.test(block.name)
+    return (block.isAir || !block.solid && !block.shapes?.length) && !block.isLiquid && !/lava|fire|unknown/.test(block.name)
 }
 
 /**
@@ -127,7 +136,7 @@ function getNeighbors(bot, node) {
         if (isSafe(bot, nx, y, nz)) {
             // For diagonal, check both adjacent cardinals are passable
             if (isDiag) {
-                if (isWalkable(bot, x + dx, y, z) && isWalkable(bot, x, y, nz)) {
+                if ([y,y+1].every(h => isWalkable(bot, x + dx, h, z) && isWalkable(bot, x, h, nz))) {
                     neighbors.push({ x: nx, y, z: nz, cost: 1.41 })
                 }
             } else {
@@ -299,7 +308,6 @@ function pathfinderPlugin(bot) {
                     }
 
                     const shouldRecalculate = pathIndex - lastRecalculateIndex >= recalculateEvery ||
-                        pathIndex >= path.length - 3 ||
                         (goal instanceof GoalFollow && goal.entity && goal.entity.position)
 
                     if (shouldRecalculate && !bot.pathfinder._stopRequested) {
@@ -312,18 +320,7 @@ function pathfinderPlugin(bot) {
                                 return moveToNext()
                             }
                             const currentPos = bot.entity.position
-                            let closestIdx = 1
-                            let closestDist = Infinity
-                            for (let i = 1; i < path.length; i++) {
-                                const dx = path[i].x - currentPos.x
-                                const dz = path[i].z - currentPos.z
-                                const dist = Math.sqrt(dx * dx + dz * dz)
-                                if (dist < closestDist) {
-                                    closestDist = dist
-                                    closestIdx = i
-                                }
-                            }
-                            pathIndex = closestIdx
+                            pathIndex = 1
                             bot.emit('path_update', path)
                         }
                     }
@@ -360,7 +357,7 @@ function pathfinderPlugin(bot) {
                     }
 
                     // Check if we reached this waypoint
-                    if (horizDist < 0.5 && Math.abs(dy) < 1.5) {
+                    if (horizDist < 0.5 && Math.abs(dy) < 0.45) {
                         pathIndex++
                     }
 

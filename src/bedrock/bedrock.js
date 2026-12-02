@@ -33,6 +33,7 @@ class BedrockBot extends EventEmitter {
   this.client.on('join',()=>{if(this.ended)return;this.connectionPhase='ワールド読み込み中';this.emit('connectionStage',this.connectionPhase);});
   const queue=this.client.queue.bind(this.client);
   this.client.queue=(name,data)=>{if(this.serverClosing||this.ended)return;if(name==='item_stack_request'&&this.registry)data=require('./protocol').adaptRequest(this,data);if(name==='subchunk_request'&&this.registry){data=require('./subchunk-request').normalize(this,data);if(!data.requests.length)return;}if(name==='player_auth_input')return require('./movement-wire').send(this,data,queue);require('../diagnostics/packet-safety').remember(this,name,data);return queue(name,data);};
+  const builderPlants=require('../../model/world/autobuilder/plants');
   this.builderPots=new Map();this.builderChestPairs=new Map();
   const clearBuilderEntities=()=>{this.builderPots.clear();this.builderChestPairs.clear();};
   this.client.on('change_dimension',clearBuilderEntities);this.client.on('start_game',clearBuilderEntities);
@@ -41,8 +42,8 @@ class BedrockBot extends EventEmitter {
    if(!p||!n)return;
    const id=String(n.id?.value||''),k=[p.x,p.y,p.z].join(',');
    if(/flowerpot/i.test(id)){
-    const plant=n.PlantBlock?.value?.name?.value||n.PlantBlock?.value?.Name?.value||'';
-    this.builderPots.set(k,String(plant).replace(/^minecraft:/,''));
+    const plant=builderPlants.plantName(n,this.registry);
+    if(plant!==null)this.builderPots.set(k,plant);
    }else if(/^(chest|trappedchest)$/i.test(id)){
     const old=this.builderChestPairs.get(k);if(old)this.builderChestPairs.delete(old.join(','));
     const x=n.pairx?.value,z=n.pairz?.value;
@@ -51,6 +52,11 @@ class BedrockBot extends EventEmitter {
      this.builderChestPairs.set(k,[x,p.y,z]);this.builderChestPairs.set(other,[p.x,p.y,p.z]);
     }else this.builderChestPairs.set(k,null);
    }
+  });
+  this.client.on('level_chunk',p=>builderPlants.readChunkPots(this,p.payload,p.x,p.z));
+  this.client.on('subchunk',p=>{
+   if(p.dimension!==this.dimensionId)return;
+   for(const entry of p.entries||[])builderPlants.readChunkPots(this,entry.payload,p.origin.x+entry.dx,p.origin.z+entry.dz);
   });
   this.on('worldUpdate',p=>{const k=[p.x,p.y,p.z].join(','),b=this.blockAt(p);if(b&&b.name!=='unknown'){
    if(b.name!=='flower_pot')this.builderPots.delete(k);
@@ -158,13 +164,13 @@ class BedrockBot extends EventEmitter {
    const interactive=/chest|barrel|shulker|crafting_table|furnace|smoker|blast_furnace|hopper|dispenser|dropper|brewing_stand|enchanting_table|anvil|loom|stonecutter|cartography_table|smithing_table|grindstone|door|trapdoor|fence_gate|button|lever|bed|jukebox|note_block|lectern|beacon|bell|campfire|flower_pot|bookshelf|crafter|decorated_pot|composter|cake|respawn_anchor|lodestone/.test(support.name);
    const sneak=options.builder===true?interactive||options.sneak===true||options.placementAttempt%3===2:true;
    this.setControlState('sneak',sneak);
-   if(!options.builder)this.lookAt(require('../shared/geometry').facePoint(support,face),false);
+   const before=this.sentInputs+this.sentLegacyMoves;
+   if(!options.builder||options.aimAtSupport)this.lookAt(require('../shared/geometry').facePoint(support,face),false);
    const orientation={2:[0,1],3:[0,-1],4:[1,0],5:[-1,0]}[options.facing],sign=this.pistonFacingMode==='look'?-1:1;
    const desired=options.builder?require('../../model/world/autobuilder/orientation').placementLook(this.entity.yaw,this.entity.pitch,options.yaw,options.pitch,options.yawSteps):null;
    const orient=options.builder?(desired?()=>this.look(desired.yaw,desired.pitch,false):null):
     orientation?()=>this.lookAt(this.entity.position.offset(orientation[0]*sign,1.62,orientation[1]*sign),false):null;
    if(orient||options.builder===true){
-    const before=this.sentInputs+this.sentLegacyMoves;
     orient?.();const yaw=this.entity.yaw,pitch=this.entity.pitch;
     if(this._physicsInterval)await this.waitUntil(()=>this.sentInputs+this.sentLegacyMoves>before&&Math.abs(Math.atan2(Math.sin(this.lastInputYaw-yaw),Math.cos(this.lastInputYaw-yaw)))<.02&&(!options.builder||Math.abs(this.lastInputPitch-pitch)<.02&&this.lastSneak===sneak),900,signal);
     else{this._sendLook?.();await sleep(80);}
@@ -188,11 +194,16 @@ class BedrockBot extends EventEmitter {
   if(this.inventoryOpen)this.closeContainer();
   this.client.queue('animate',{action_id:'swing_arm',runtime_entity_id:BigInt(this._runtimeEntityId),data:0,has_swing_source:false});this.client.queue('inventory_transaction',require('./protocol').attack(this,actor));return true;}
  requestRespawn(){if(!this.dead||this.respawnAckSent||this.respawnRequested&&Date.now()-(this.respawnRequestAt||0)<2500)return;this.respawnRequested=true;this.respawnRequestAt=Date.now();this.client.queue('player_action',{runtime_entity_id:BigInt(this._runtimeEntityId),action:'respawn',position:{x:0,y:0,z:0},result_position:{x:0,y:0,z:0},face:0});}
- async go(pos,signal){this.naturalIdleFall=false;this.passivePhysics=false;const goal=new pathfinder.GoalBlock(pos.x,pos.y,pos.z);if(goal.isEnd(this.entity.position.floored()))return;
+ async go(pos,signal,{timeoutMs=15000}={}){signal?.throwIfAborted();this.naturalIdleFall=false;this.passivePhysics=false;const goal=new pathfinder.GoalBlock(pos.x,pos.y,pos.z);if(goal.isEnd(this.entity.position.floored()))return;
   const started=Date.now(),origin=this.entity.position.clone();const compatibility=()=>{if(this.movementMode==='auto'&&this.advertisedMovement==='未指定'&&this.terrainEstablished&&Date.now()-started>1000&&this.entity.position.distanceTo(origin)<.2){this.emit('diagnostic','移動が進まないため経路と受信地形を再確認します');if(this.motion)this.motion.groundPlan=null;}};this.on('physicsTick',compatibility);
   let timer;const navigation=this.pathfinder.goto(goal,{maxNodes:1500,tickDelay:1});
-  const timeout=new Promise((_,reject)=>{timer=setTimeout(()=>{this.pathfinder.stop();reject(Error('移動がタイムアウトしました'));},15000);});
-  try{await Promise.race([navigation,timeout]);if(signal?.aborted)throw Error('停止');}finally{this.removeListener('physicsTick',compatibility);clearTimeout(timer);this.pathfinder.stop();this.clearControlStates();}
+  let cancel;
+  const timeout=new Promise((_,reject)=>{
+   timer=setTimeout(()=>{this.pathfinder.stop();reject(Error('移動がタイムアウトしました'));},timeoutMs);
+   cancel=()=>reject(signal.reason||Error('停止'));
+   signal?.addEventListener('abort',cancel,{once:true});
+  });
+  try{await Promise.race([navigation,timeout]);if(signal?.aborted)throw Error('停止');}finally{signal?.removeEventListener('abort',cancel);this.removeListener('physicsTick',compatibility);clearTimeout(timer);this.pathfinder.stop();this.clearControlStates();}
  }
  markDead(reason){this.absorption=0;if(this.dead)return;this.dead=true;this.health=0;this.deathHealthRevision=this.healthRevision||0;this.respawnAckSent=false;this.respawnPositionConfirmed=false;this.lastDeathSignal=reason;this.halt();this.emit('death');}
  completeRespawn(){if(!this.dead||!(this.health>0)||!((this.healthRevision||0)>(this.deathHealthRevision||0))||!(this.respawnAckSent||this.respawnPositionConfirmed))return false;this.dead=false;this.respawnAckSent=false;this.respawnRequested=false;this.respawnPacket=null;this.emit('respawned');return true;}

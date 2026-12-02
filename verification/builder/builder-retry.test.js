@@ -150,3 +150,40 @@ test('misplaced neighboring block is removed and the target is retried',async t=
  assert.deepEqual(dug,[key(wrong)]);assert.equal(w.placed.size,1);
  assert(w.events.some(e=>e.event==='repair-position'));
 });
+
+test('door is placed from the front and the server sets both halves',async t=>{
+ const build=load(t),w=world(new Map()),states=new Map();
+ const lower={x:0,y:1,z:0,name:'spruce_door',props:{'minecraft:cardinal_direction':'east',upper_block_bit:0}};
+ const upper={x:0,y:2,z:0,name:'spruce_door',props:{'minecraft:cardinal_direction':'west',upper_block_bit:1,door_hinge_bit:0}};
+ w.job.blueprint.cells=[lower,upper];
+ const original=w.bot.blockAt;w.bot.blockAt=p=>states.get(key(p))||original(p);
+ w.bot.place=async(p,item,signal,opts)=>{
+  assert.deepEqual(opts.supportFaces,[1]);assert.equal(opts.aimAtSupport,true);
+  assert(w.bot.entity.position.z>p.z+1);
+  assert(w.bot.entity.position.distanceTo(p.offset(.5,0,.5))<=2.5);
+  states.set(key(p),{name:lower.name,properties:lower.props});
+  states.set(key(p.offset(0,1,0)),{name:upper.name,properties:{...upper.props,'minecraft:cardinal_direction':'south'}});
+ };
+ w.bot.waitUntil=async predicate=>assert(predicate());
+ await build(w.bot,w.job,origin,w.job.controller.signal);
+ assert.match(w.job.status,/100%/);
+});
+
+test('access scaffold rises sideways and is recovered after building',async t=>{
+ const build=load(t),w=world(new Map()),upperSupport=new Vec3(2,79,0);
+ w.job.blueprint.cells=[{x:2,y:10,z:0,name:'dark_oak_planks',props:{}}];
+ const original=w.bot.blockAt;
+ w.bot.blockAt=p=>key(p)===key(upperSupport)?{name:'stone',solid:true,isAir:false,position:p}:original(p);
+ w.bot.go=async p=>{
+  const from=w.bot.entity.position;
+  if(p.y>from.y+1||Math.abs(p.x+.5-from.x)+Math.abs(p.z+.5-from.z)>1.1)throw Error('No path found');
+  w.bot.entity.position=p.offset(.5,0,.5);
+ };
+ w.bot.place=async(p,item,signal,opts)=>{
+  opts.beforeSend(); w.placed.set(key(p),opts.expectedBlock);
+ };
+ w.bot.dig=async b=>w.placed.delete(key(b.position));
+ await build(w.bot,w.job,origin,w.job.controller.signal);
+ assert(w.events.some(e=>e.event==='scaffold-step'&&e.position[1]===71&&(e.position[0]!==0||e.position[2]!==0)));
+ assert.deepEqual([...w.placed.keys()],['2,80,0']);assert.equal(w.job.owned.size,0);
+});

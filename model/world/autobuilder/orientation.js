@@ -17,7 +17,7 @@ function describe(task,attempt=0){
  const stair=n.endsWith('_stairs'),door=n.endsWith('_door')&&!n.endsWith('_trapdoor')||n==='wooden_door',bed=n==='bed'||n.endsWith('_bed'),slab=/(^|_)slab($|[0-9])/.test(n)||n.endsWith('_slab');
  const legacy=stair?['east','west','south','north'][p.weirdo_direction]:door?['east','south','west','north'][p.direction]:bed?['south','west','north','east'][p.direction]:['south','west','north','east'][p.direction];
  const facing=faceName(p.facing_direction??p.facing??p.block_face),cardinal=p.cardinal_direction||legacy||(directions[p.direction]?p.direction:undefined)||(names.includes(facing)?facing:undefined);
- const direction=directions[cardinal],secondary=door&&bit(p.upper_block_bit)||bed&&bit(p.head_piece_bit),companion=door?[0,1,0]:bed&&direction?[direction.x,0,direction.z]:null;
+ const direction=directions[door&&p.cardinal_direction?({south:'east',west:'south',north:'west',east:'north'})[cardinal]:cardinal],secondary=door&&bit(p.upper_block_bit)||bed&&bit(p.head_piece_bit),companion=door?[0,1,0]:bed&&direction?[direction.x,0,direction.z]:null;
  const upper=bit(p.upside_down_bit)||bit(p.top_slot_bit)||p.vertical_half==='top';
  let faces=axisFaces[p.pillar_axis||p.axis],required=false,clickHeight,yaw=direction?.yaw,pitch;
  if(door||bed){faces=[1];required=true;}
@@ -46,7 +46,7 @@ function describe(task,attempt=0){
  // Retry with a different support or stance while retaining the intended facing.
  if(!required&&faces&&faces.length>1){const shift=Math.floor(attempt/2)%faces.length;faces=faces.slice(shift).concat(faces.slice(0,shift));}
  const hit=door?{x:attempt%2?.8:.2,z:attempt%3===2?.8:.2}:undefined;
- return {direction,secondary:!!secondary,companion,faces,required,clickHeight,yaw,pitch,hit,barrelFacing,yawSteps:p.ground_sign_direction===undefined?4:16,oriented:!!(stair||door||bed||slab||faces||direction||Number.isFinite(pitch)||Number.isFinite(yaw))};
+ return {direction,secondary:!!secondary,companion,faces,required,clickHeight,yaw,pitch,hit,door,barrelFacing,yawSteps:p.ground_sign_direction===undefined?4:16,oriented:!!(stair||door||bed||slab||faces||direction||Number.isFinite(pitch)||Number.isFinite(yaw))};
 }
 // Nukkit derives vertical barrel facing from eye position near the target.
 function barrelStance(position,target,facing){
@@ -65,7 +65,12 @@ function placementLook(currentYaw,currentPitch,yaw,pitch,yawSteps=4){
 function matches(block,task){
  if(block?.name!==task.name)return false;
  const actual=props(block.properties);
- return Object.entries(props(task.props)).every(([k,v])=>derived.has(k)||String(actual[k])===String(v));
+ const wanted=props(task.props), door=describe(task).door;
+ // The upper half carries the real hinge. Its direction value is a palette
+ // placeholder on Nukkit, while the lower half supplies the facing.
+ return Object.entries(wanted).every(([k,v])=>derived.has(k)||
+  (door&&(bit(wanted.upper_block_bit)?k==='cardinal_direction'||k==='direction':k==='door_hinge_bit'))||
+  String(actual[k])===String(v));
 }
 function repairable(block,task){return !!block&&!block.isAir&&block.name===task.name&&!task.temp&&!matches(block,task);}
 function intersects(feet,block){return feet.x+.32>block.x&&feet.x-.32<block.x+1&&feet.z+.32>block.z&&feet.z-.32<block.z+1&&feet.y<block.y+1&&feet.y+1.8>block.y;}
