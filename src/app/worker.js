@@ -59,6 +59,7 @@ class Worker {
    if(this.bot.health===null){this.mode='waiting_health';return;}
    if(!this.runtime&&this.bot.health<12){this.mode='healing';if(!this.bot.find('enchanted_golden_apple'))return this.wait('エンチャント金リンゴ');
     if(Date.now()-this.lastEat>=5000){await this.bot.eat(signal);this.lastEat=Date.now();}return;}
+   if(this.runtime?.travel.flight?.miningAir){this.miningPhase='air-approach';this.missing=this.runtime.travel.waiting;return;}
    if(inLava){this.miningPhase='lava-escape';if(await this.runtime.travel.escapeLava(signal))return;}
    if(this.running&&this.runtime&&this.bot.entity.position.y<this.state.floor+.99){
     await require('../../model/world/mining/mining-floor').recover(this,signal);return;
@@ -96,6 +97,11 @@ class Worker {
  wait(missing){this.mode='waiting';this.running=false;if(this.missing!==missing){this.missing=missing;this.lastReceive=0;this.notice(`${missing}がなくなりました。補給待ちです`);}}
  avoidDigStance(target,position){const miss=this.missedDig;return miss&&miss.until>Date.now()&&miss.target===key(target.position)&&miss.stance===key(position);}
  canMineHere(target){
+  const p=this.bot.entity.position;
+  if(this.state.miningModule==='NukerPlus'&&p.y<target.position.y+.95){
+   const plan=this.approachPlan;
+   if(plan?.targetKey!==this.bot.dimensionId+':'+key(target.position)||p.distanceTo(plan.goal)>.65)return false;
+  }
   return !this.avoidDigStance(target,this.bot.entity.position)&&this.bot.reach(target,this.state.miningRange)&&!!require('../../model/world/mining/mining-reach').aim(this.bot,target,this.state.miningRange);
  }
  chooseTarget(){
@@ -122,13 +128,14 @@ class Worker {
  async approach(target,signal){if(this.runtime?.travel?.miningAir?.(target))return;if(this.runtime){
    const b=this.bot,travel=this.runtime.travel,navigation=require('../../model/movement/navigation/navigation'),stock=this.state.scaffoldEnabled!==false&&(b.list().find(i=>i.name===this.state.scaffold)||b.list().find(i=>['cobblestone','stone','dirt','obsidian','slime','slime_block'].includes(i.name)));this.miningPhase='approach';travel.waiting='ブロックの隣の採掘位置へ接近';
    const targetKey=`${b.dimensionId}:${key(target.position)}`,previous=this.approachPlan;let best=null;
-   const maxDrop=travel.dropLimit();
-   if(previous?.targetKey!==targetKey&&await this.advanceMining(target,signal,12))return;
+   const topDown=this.state.miningModule==='NukerPlus',maxDrop=travel.dropLimit();
+   if(!topDown&&previous?.targetKey!==targetKey&&await this.advanceMining(target,signal,12))return;
    if(previous?.targetKey===targetKey&&!previous.placements&&navigation.pass(b,previous.goal.floored())){const distance=b.entity.position.distanceTo(previous.goal);if(distance<(previous.remaining??Infinity)-.3){previous.remaining=distance;previous.progressAt=Date.now();}if(Date.now()-(previous.progressAt||previous.at)<12000)best=previous;else throw Object.assign(Error('採掘位置への移動が進まないため、この対象を一旦譲って別のブロックを探します'),{code:'PATH_WAIT'});}
    let spots=[];
    // Search real ground for every stance first. A cheap floating stance must
    // not win just because a carried stack makes placement possible.
-   for(const allowScaffold of stock?[false,true]:[false]){if(best)break;spots=require('../../model/world/mining/mining').stands(this,target,{allowScaffold}).filter(p=>!this.avoidDigStance(target,p));const began=performance.now();
+   const strategies=topDown?(stock?[[true,false],[true,true],[false,false],[false,true]]:[[true,false],[false,false]]):(stock?[[false,false],[false,true]]:[[false,false]]);
+   for(const [high,allowScaffold] of strategies){if(best)break;spots=require('../../model/world/mining/mining').stands(this,target,{allowScaffold}).filter(p=>(!high||p.y>=target.position.y+1)&&!this.avoidDigStance(target,p));const began=performance.now();
     for(const goal of spots.slice(0,24)){if(signal?.aborted)throw Error('停止しました');await new Promise(resolve=>setImmediate(resolve));if(best&&performance.now()-began>20)break;const path=await navigation.groundPathAsync(b,b.entity.position,goal,travel.groundOptions({dig:true,block:allowScaffold?stock:null,signal,minY:this.state.floor+1,maxDrop,limit:900}));if(!path.reached)continue;const score=path.cost+(solid(b.blockAt(goal.offset(0,-1,0)))?0:5);const choice={goal,score,targetKey,at:Date.now(),progressAt:Date.now(),remaining:b.entity.position.distanceTo(goal),placements:path.placements};if(!best||score<best.score)best=choice;if(score<=1)break;}
    }
    if(!best&&await this.advanceMining(target,signal,5))return;

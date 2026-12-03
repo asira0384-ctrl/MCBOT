@@ -30,7 +30,7 @@ class Travel{
  }
  endMiningAir(){
   const kind=this.flight?.miningAir;if(!kind)return;
-  this.flight=null;this.bot.clearControlStates?.();
+  this.flight=null;this.miningAirRetryAt=Date.now()+1500;this.bot.clearControlStates?.();
   if(kind==='Flight')require('../../../src/bedrock/session').action(this.bot,'stop_flying');
   else if(this.bot.gliding)this.glide(false);
  }
@@ -38,21 +38,29 @@ class Travel{
   const w=this.runtime.worker,b=this.bot,p=b.entity.position,opt=w.state.airMovement||{};
   if(!['NukerPlus','StairsNuker'].includes(w.state.miningModule))return false;
   if(this.flight?.miningAir)return true;
-  if(this.flight)return false;
+  if(this.flight||Date.now()<(this.miningAirRetryAt||0))return false;
   const creative=target&&opt.Flight&&b.creativeFlightAllowed;
-  if(!creative&&(!opt.Glide||b.entity.onGround||b.name(b.armor?.[1])!=='elytra'))return false;
+  if(!creative&&(!opt.Glide||b.entity.onGround||b.name(b.armor?.[1])!=='elytra')){
+   if(opt.Flight&&!b.creativeFlightAllowed)this.miningAirStatus='Flight: サーバーから飛行権限なし';
+   else if(opt.Glide)this.miningAirStatus=b.entity.onGround?'Glide: 落下時に作動':'Glide: エリトラ未装備';
+   return false;
+  }
   const origin=target?target.position:p.floored(),goals=[];
   for(let x=-3;x<=3;x++)for(let z=-3;z<=3;z++){
    const stand=landingFloor(b,origin.offset(x,1,z),creative?4:8);
    if(!stand||stand.y<=w.state.floor||!sweptClear(b,p,stand,.3))continue;
-   if(creative&&!require('../../world/mining/mining-reach').within({entity:{position:stand}},target,w.state.miningRange))continue;
-   if(!creative&&stand.y>=p.y-.2)continue;
+   if(creative&&(w.state.miningModule==='NukerPlus'&&stand.y<target.position.y+1||!require('../../world/mining/mining-reach').aim(b,target,w.state.miningRange,stand.offset(0,1.62,0))))continue;
+   if(!creative&&(stand.y>=p.y-.2||Math.hypot(stand.x-p.x,stand.z-p.z)>3*(p.y-stand.y)))continue;
    goals.push(stand);
   }
   goals.sort((a,c)=>p.distanceTo(a)-p.distanceTo(c));
-  if(!goals.length||p.distanceTo(goals[0])<.4)return false;
+  if(!goals.length||p.distanceTo(goals[0])<.4){this.miningAirStatus='到達可能な着地点なし';return false;}
   if(creative&&!require('../../../src/bedrock/session').action(b,'start_flying'))return false;
-  this.flight={goal:goals[0],landing:true,miningAir:creative?'Flight':'Glide'};return true;
+  this.stopFollowing();
+  const kind=creative?'Flight':'Glide';
+  this.flight={goal:goals[0],landing:true,miningAir:kind,expires:Date.now()+10000};
+  this.miningAirStatus=this.waiting=kind+' で着地点へ移動中';
+  return true;
  }
  gapGoal(destination){
   if(this.runtime.protectAnti?.())return null;
@@ -253,7 +261,7 @@ class Travel{
   }
   if(!this.flight)return false;
   const f=this.flight,p=b.entity.position,now=Date.now();
-  if(f.miningAir&&(!this.runtime.worker.running||f.miningAir==='Flight'&&!b.creativeFlightAllowed||f.paused)){this.endMiningAir();return false;}
+  if(f.miningAir&&(!this.runtime.worker.running||f.miningAir==='Flight'&&!b.creativeFlightAllowed||f.paused||now>=f.expires)){this.endMiningAir();return false;}
   if(f.holdGlide&&!f.roof&&!f.roofScanDone&&b.dimensionId===0&&Math.abs(p.x)<=512&&Math.abs(p.z)<=512&&now>(f.roofScanAt||0)){f.roofScanAt=now+2000;const roof=require('./roof').ceiling(b,p);if(roof&&Math.hypot(f.goal.x-p.x,f.goal.z-p.z)>24)f.roof=new(require('./roof').RoofNavigator)(b,f.goal,roof,sweptClear,.3+(this.runtime.config.flightClearance??1));}
   if(f.roof){const goal=f.roof.next(p);if(f.goal.distanceTo(goal)>.1){f.goal=goal;f.path=null;f.bestDistance=undefined;}this.waiting=f.roof.phase==='done'?'エリトラ移動中':`00の天井: ${f.roof.phase.includes('entry')?'降りる穴':'上へ抜ける穴'}を探索 / 確認${f.roof.searches}回`;}
   if(require('./navigation').water(b.blockAt(p))||require('./navigation').water(b.blockAt(p.offset(0,1.62,0)))){this.flight=null;b.controlState.forward=false;b.controlState.jump=false;if(b.gliding)this.glide(false);this.waiting='水中では飛行を解除し、通常の泳ぎで移動';return false;}
@@ -273,7 +281,9 @@ class Travel{
   else if(now-f.progressAt>3500){f.path=null;f.planAt=0;f.bestDistance=undefined;f.progressAt=now;}
   const slow=now<(this.flightSlowUntil||0)?.5:1;
   const airSpeed=f.miningAir?(this.runtime.worker.state.desktopSettings?.[f.miningAir]?.Speed??.1):null;
-  const hs=Math.min(airSpeed??(f.gap?.17:f.jetpack?1.4:this.runtime.config.flyHorizontal*slow),horizontal),vs=Math.min(airSpeed??(f.gap?.06:f.landing?.15:f.jetpack?.35:this.runtime.config.flyVertical*slow),Math.abs(delta.y));
+  const flightSettings=this.runtime.worker.state.desktopSettings?.Flight;
+  const glideSpeed=f.miningAir==='Flight'&&delta.y<0&&flightSettings?.Glide!==false?(flightSettings?.['Glide Speed']??.05):airSpeed;
+  const hs=Math.min(airSpeed??(f.gap?.17:f.jetpack?1.4:this.runtime.config.flyHorizontal*slow),horizontal),vs=Math.min(glideSpeed??(f.gap?.06:f.landing?.15:f.jetpack?.35:this.runtime.config.flyVertical*slow),Math.abs(delta.y));
   let next=p.offset(horizontal?delta.x/horizontal*hs:0,Math.sign(delta.y)*vs,horizontal?delta.z/horizontal*hs:0);
   // A path is followed one axis at a time near obstructions. Climb before crossing.
   if(!f.gap&&!f.landing&&Math.abs(delta.y)>.08&&horizontal>.05&&(!sweptClear(b,p,next,margin)||f.path?.length))next=p.offset(0,Math.sign(delta.y)*vs,0);

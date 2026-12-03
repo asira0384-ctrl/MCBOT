@@ -68,8 +68,20 @@ class BedrockBot extends EventEmitter {
   require('./actors').trackActors(this);
   this.client.on('move_player',p=>{const following=this.motion?.following;if(this.advertisedMovement==='未指定'&&this.terrainEstablished&&following&&!this.motion.flight&&this.entity.position.distanceTo(following.destination)>following.stopRadius&&String(p.runtime_id)===String(this._runtimeEntityId)&&['reset','teleport',1,2].includes(p.mode)){this.walkRejections=(this.walkRejections||0)+1;if(this.walkRejections>=3)this.legacyMovementFallback=true;}this.lastMovePacket={runtimeId:String(p.runtime_id),mode:p.mode,position:p.position,own:String(p.runtime_id)===String(this._runtimeEntityId)};if(this.dead&&this.lastMovePacket.own&&p.position&&['reset','teleport',1,2].includes(p.mode)){this.respawnPositionConfirmed=true;this.completeRespawn();}});
   this.client.on('set_movement_authority',p=>{this.advertisedMovement=p.movement_authority;this.emit('diagnostic',`移動方式: ${this.advertisedMovement}`);});
-  this.client.on('set_player_game_type',p=>{this.creativeFlightAllowed=[1,'creative'].includes(p.gamemode);});
-  this.client.on('start_game',p=>{try{this.creativeFlightAllowed=[1,'creative'].includes(p.player_gamemode);
+  const updateFlightPermission=layers=>{
+   if(!Array.isArray(layers))return;
+   for(const layer of [...layers].reverse()){
+    if(layer.allowed?.may_fly!==true)continue;
+    this.creativeFlightAllowed=layer.enabled?.may_fly===true;
+    return;
+   }
+   this.creativeFlightAllowed=false;
+  };
+  this.client.on('update_abilities',p=>{
+   if(this.flightEntityId!==undefined&&String(p.entity_unique_id)===this.flightEntityId)updateFlightPermission(p.abilities);
+  });
+  this.client.on('set_player_game_type',p=>{if(![1,'creative'].includes(p.gamemode))this.creativeFlightAllowed=false;});
+  this.client.on('start_game',p=>{try{this.flightEntityId=String(p.entity_id);this.creativeFlightAllowed=[1,'creative'].includes(p.player_gamemode);if(p.abilities?.length)updateFlightPermission(p.abilities);
    this.serverAuthoritativeInventory=p.server_authoritative_inventory;this.advertisedMovement=p.movement_authority??p.player_movement_settings?.movement_type??'未指定';this.serverPosition={...p.player_position};
    this._runtimeEntityId=p.runtime_entity_id;this.serverBreak=p.server_authoritative_block_breaking===true;this.dimensionId=typeof p.dimension==='number'?p.dimension:({overworld:0,nether:1,end:2,the_nether:1,the_end:2}[p.dimension]??0);
    this.worldMirror.init(p);this.entity={position:require('./positions').serverPosition(this,p.player_position,'start_game'),velocity:new Vec3(0,0,0),yaw:(p.rotation?.y||0)*Math.PI/180,pitch:(p.rotation?.x||0)*Math.PI/180,onGround:false,effects:{}};this.position=this.entity.position;this.terrainReady=false;this.emit('diagnostic',`start_game: world=${p.world_name||p.level_id||'不明'} dimension=${this.dimensionId} 座標=${JSON.stringify(p.player_position)} entity=${String(this._runtimeEntityId)} movement=${this.advertisedMovement}`);

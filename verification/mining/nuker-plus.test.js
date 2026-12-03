@@ -29,3 +29,13 @@ test('an empty tread only advances after the placed material is confirmed',async
  assert.equal(await repair(w),false);assert.equal(w.repairCursor||0,0);
  ack=true;assert.equal(await repair(w),true);assert.equal(value,'obsidian');
 });
+
+test('NukerPlus chooses the upper layer over a reachable lower block',t=>{
+ const {w,set}=require('../helpers/mining-world').fixture(t);
+ Object.assign(w.state,{miningModule:'NukerPlus',area:{x1:0,x2:8,z1:0,z2:8},miningRange:4});
+ set(new Vec3(2,65,0),'obsidian');
+ set(new Vec3(5,68,0),'obsidian');
+ const target=w.miner.scan();
+ assert.equal(target?.position.y,68);
+ assert.equal(w.canMineHere(target),false);
+});
