@@ -28,6 +28,32 @@ class Travel{
   if(this.flight?.jetpack||this.flight?.gap){this.flight=null;this.bot.controlState.forward=false;this.glide(false);this.waiting='位置補正を受けて追尾飛行を終了';return;}
   if(this.flight){this.flight.path=null;this.flight.paused='replan';this.flight.retryAt=Date.now()+Math.min(4000,500+this.corrections*100);this.waiting='位置補正後に減速して迂回経路を再探索';}
  }
+ endMiningAir(){
+  const kind=this.flight?.miningAir;if(!kind)return;
+  this.flight=null;this.bot.clearControlStates?.();
+  if(kind==='Flight')require('../../../src/bedrock/session').action(this.bot,'stop_flying');
+  else if(this.bot.gliding)this.glide(false);
+ }
+ miningAir(target){
+  const w=this.runtime.worker,b=this.bot,p=b.entity.position,opt=w.state.airMovement||{};
+  if(!['NukerPlus','StairsNuker'].includes(w.state.miningModule))return false;
+  if(this.flight?.miningAir)return true;
+  if(this.flight)return false;
+  const creative=target&&opt.Flight&&b.creativeFlightAllowed;
+  if(!creative&&(!opt.Glide||b.entity.onGround||b.name(b.armor?.[1])!=='elytra'))return false;
+  const origin=target?target.position:p.floored(),goals=[];
+  for(let x=-3;x<=3;x++)for(let z=-3;z<=3;z++){
+   const stand=landingFloor(b,origin.offset(x,1,z),creative?4:8);
+   if(!stand||stand.y<=w.state.floor||!sweptClear(b,p,stand,.3))continue;
+   if(creative&&!require('../../world/mining/mining-reach').within({entity:{position:stand}},target,w.state.miningRange))continue;
+   if(!creative&&stand.y>=p.y-.2)continue;
+   goals.push(stand);
+  }
+  goals.sort((a,c)=>p.distanceTo(a)-p.distanceTo(c));
+  if(!goals.length||p.distanceTo(goals[0])<.4)return false;
+  if(creative&&!require('../../../src/bedrock/session').action(b,'start_flying'))return false;
+  this.flight={goal:goals[0],landing:true,miningAir:creative?'Flight':'Glide'};return true;
+ }
  gapGoal(destination){
   if(this.runtime.protectAnti?.())return null;
   const b=this.bot,p=this.embed?new Vec3(b.entity.position.x,this.embed.original,b.entity.position.z):b.entity.position,delta=destination.minus(p),length=Math.hypot(delta.x,delta.z);if(length<2||b.name?.(b.armor?.[1])!=='elytra'||Math.abs(delta.y)>1.5)return null;
@@ -227,25 +253,27 @@ class Travel{
   }
   if(!this.flight)return false;
   const f=this.flight,p=b.entity.position,now=Date.now();
+  if(f.miningAir&&(!this.runtime.worker.running||f.miningAir==='Flight'&&!b.creativeFlightAllowed||f.paused)){this.endMiningAir();return false;}
   if(f.holdGlide&&!f.roof&&!f.roofScanDone&&b.dimensionId===0&&Math.abs(p.x)<=512&&Math.abs(p.z)<=512&&now>(f.roofScanAt||0)){f.roofScanAt=now+2000;const roof=require('./roof').ceiling(b,p);if(roof&&Math.hypot(f.goal.x-p.x,f.goal.z-p.z)>24)f.roof=new(require('./roof').RoofNavigator)(b,f.goal,roof,sweptClear,.3+(this.runtime.config.flightClearance??1));}
   if(f.roof){const goal=f.roof.next(p);if(f.goal.distanceTo(goal)>.1){f.goal=goal;f.path=null;f.bestDistance=undefined;}this.waiting=f.roof.phase==='done'?'エリトラ移動中':`00の天井: ${f.roof.phase.includes('entry')?'降りる穴':'上へ抜ける穴'}を探索 / 確認${f.roof.searches}回`;}
   if(require('./navigation').water(b.blockAt(p))||require('./navigation').water(b.blockAt(p.offset(0,1.62,0)))){this.flight=null;b.controlState.forward=false;b.controlState.jump=false;if(b.gliding)this.glide(false);this.waiting='水中では飛行を解除し、通常の泳ぎで移動';return false;}
   if(f.jetpack&&(!f.expires||now>=f.expires)||f.gap&&now>=f.expires){this.flight=null;b.controlState.forward=false;b.controlState.jump=false;if(b.gliding)this.glide(false);this.waiting='追尾飛行を終了・通常落下';return false;}
   if(f.paused){b.controlState.forward=false;b.controlState.jump=false;const preserve=f.holdGlide&&!f.landing&&!f.jetpack&&!f.gap;if(!preserve&&b.gliding)this.glide(false);if(f.paused!=='replan'||now<(f.retryAt||0)){if(preserve&&bodyClear(b,p,.3)){b.entity.velocity=new Vec3(0,0,0);if(!b.gliding)this.glide(true);return true;}return false;}f.paused=false;f.path=null;}
-  if(!f.jetpack&&!b.gliding&&b.entity.onGround){b.controlState.jump=true;return false;}
-  b.controlState.jump=false;if(!f.jetpack&&!b.gliding)this.glide(true);
+  if(f.miningAir!=='Flight'&&!f.jetpack&&!b.gliding&&b.entity.onGround){b.controlState.jump=true;return false;}
+  b.controlState.jump=false;if(f.miningAir!=='Flight'&&!f.jetpack&&!b.gliding)this.glide(true);
   const margin=f.landing||f.gap?.3:.3+(this.runtime.config.flightClearance??1);
   let target=f.path?.[0]?.position||f.goal;
   while(f.path?.length&&p.distanceTo(target)<.18){f.path.shift();f.bestDistance=undefined;target=f.path[0]?.position||f.goal;}
   if(f.goal.distanceTo(p)<.18){
-   if(f.landing){b.controlState.forward=false;b.entity.onGround=!!landingFloor(b,p,0);this.flight=null;this.glide(false);this.waiting='着地済み';}
+   if(f.landing){if(f.miningAir)this.endMiningAir();b.controlState.forward=false;b.entity.onGround=!!landingFloor(b,p,0);this.flight=null;this.glide(false);this.waiting='着地済み';}
    b.entity.velocity=new Vec3(0,0,0);return true;
   }
   let delta=target.minus(p),horizontal=Math.hypot(delta.x,delta.z);
   if(f.bestDistance===undefined||delta.norm()<f.bestDistance-.1){f.bestDistance=delta.norm();f.progressAt=now;}
   else if(now-f.progressAt>3500){f.path=null;f.planAt=0;f.bestDistance=undefined;f.progressAt=now;}
   const slow=now<(this.flightSlowUntil||0)?.5:1;
-  const hs=Math.min(f.gap?.17:f.jetpack?1.4:this.runtime.config.flyHorizontal*slow,horizontal),vs=Math.min(f.gap?.06:f.landing?.15:f.jetpack?.35:this.runtime.config.flyVertical*slow,Math.abs(delta.y));
+  const airSpeed=f.miningAir?(this.runtime.worker.state.desktopSettings?.[f.miningAir]?.Speed??.1):null;
+  const hs=Math.min(airSpeed??(f.gap?.17:f.jetpack?1.4:this.runtime.config.flyHorizontal*slow),horizontal),vs=Math.min(airSpeed??(f.gap?.06:f.landing?.15:f.jetpack?.35:this.runtime.config.flyVertical*slow),Math.abs(delta.y));
   let next=p.offset(horizontal?delta.x/horizontal*hs:0,Math.sign(delta.y)*vs,horizontal?delta.z/horizontal*hs:0);
   // A path is followed one axis at a time near obstructions. Climb before crossing.
   if(!f.gap&&!f.landing&&Math.abs(delta.y)>.08&&horizontal>.05&&(!sweptClear(b,p,next,margin)||f.path?.length))next=p.offset(0,Math.sign(delta.y)*vs,0);

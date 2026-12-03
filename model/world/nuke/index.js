@@ -1,7 +1,7 @@
 'use strict';
 const { values, plan } = require('./settings');
 function apply(m,id,v,on){const s=m.store.bot(id),w=m.workers.get(id);if(on===false){require('../mining/mining-lifecycle').disable(s);delete s.nukePending;if(w)w.resumeOnConnect=false;if(w?.runtime)w.runtime.resumeMining=false;w?.stop();return 'Nuke stopped';}
- const registry=w?.bot.registry||require('minecraft-data')('bedrock_1.21.2'),next=plan(v,registry);
+ const registry=w?.bot.registry||require('minecraft-data')('bedrock_1.21.2'),next=plan(v,registry,!!s.miningModule&&s.miningModule!=='Nuke');
  const changed=JSON.stringify([s.area,s.floor,s.ceiling,s.miningFilter,s.miningChunks,s.nukeLavaMode!==false])!==JSON.stringify([next.area,next.floor,next.ceiling,next.miningFilter,next.miningChunks,next.nukeLavaMode]);
  const resume=on===true||!!(w?.running||w?.startRequested||s.nukeEnabled);if(changed)w?.stop();Object.assign(s,next);delete s.miningDimension;
  if(w?.runtime)w.runtime.travel.groundPlan=null;

@@ -210,7 +210,8 @@ if(m.rfind("Create Account",0)==0){
  std::string status="入力待ち";for(auto& a:offlineAccounts)if(str(a,"server")==offlineRealm&&str(a,"id")==sv(m,"Username"))status=str(a,"stage","待機中");
  txt(g,status,x,y,w,48,theme("Text"),10);y+=50;
 }
-if(m=="Nuke"){inlineButton(g,"TeamMode",x,y,w,"module","TeamMode");y+=28;if(localOn["TeamMode"])y=drawSettings(g,"TeamMode",x,y,w);inlineButton(g,"Nuke Debug Log",x,y,w,"module","NukeDebug");y+=28;y+=drawNukeStatus(&g,x,y,w);}
+if(m=="NukerPlus"||m=="StairsNuker"){for(auto op:{"Start","Stop","Stats"}){inlineButton(g,op,x,y,w,"mining-job",m+"|"+op);y+=28;}}
+if(m=="Nuke"||m=="NukerPlus"||m=="StairsNuker"){inlineButton(g,"TeamMode",x,y,w,"module","TeamMode");y+=28;if(localOn["TeamMode"])y=drawSettings(g,"TeamMode",x,y,w);inlineButton(g,"Nuke Debug Log",x,y,w,"module","NukeDebug");y+=28;y+=drawNukeStatus(&g,x,y,w);}
 auto btn=[&](std::string text,std::string a,std::string k="",J d=nullptr){inlineButton(g,text,x,y,w,a,m,k,d);y+=28;};
 if(m=="Friendlist"||m=="EnemyList"){btn("+ Add MCID","relation","add");for(auto&n:arrayMember(state,m=="Friendlist"?"friends":"enemies")){txt(g,n.get<std::string>(),x,y,w-22,22,theme("Text"),11);inlineButton(g,"×",x+w-22,y,22,"relation",m,"remove",n);y+=26;}}
 
@@ -258,7 +259,7 @@ if(m=="AutoBuilder"){if(state.contains("builderStatus")){txt(g,str(state["builde
 if(m=="Inventory"){inlineButton(g,"Open Inventory",x,y,w,"inventory-page");y+=29;y=drawInventory(g,x,y,w);}
 if(m=="Wallpaper")btn("Choose image","wallpaper");if(moduleErrors.count(m)){txt(g,moduleErrors[m],x,y,w,58,Color(255,236,150,156),10);y+=62;}
 return y;}
-float settingsHeight(std::string m,float w){if(m=="ServerForms")return drawServerForms(nullptr,0,0,w)+6;float h=m.rfind("Create Account",0)==0?108:m=="Nuke"?56+drawNukeStatus(nullptr,0,0,w)+(localOn["TeamMode"]?settingsHeight("TeamMode",w):0):0;const J& ds=settingsFor(m);for(auto&d:ds){std::string k=d[0];if(m=="ClickGUI"&&hiddenShaderSetting(k))continue;h+=(d[1]=="text"?(d[0]=="Messages"||d[0]=="Join"||d[0]=="Leave"||d[0]=="Chat"||d[0]=="Allowed Players"?78:43):33)+4;}
+float settingsHeight(std::string m,float w){if(m=="ServerForms")return drawServerForms(nullptr,0,0,w)+6;float h=m.rfind("Create Account",0)==0?108:(m=="Nuke"||m=="NukerPlus"||m=="StairsNuker")?(m=="Nuke"?0:84)+56+drawNukeStatus(nullptr,0,0,w)+(localOn["TeamMode"]?settingsHeight("TeamMode",w):0):0;const J& ds=settingsFor(m);for(auto&d:ds){std::string k=d[0];if(m=="ClickGUI"&&hiddenShaderSetting(k))continue;h+=(d[1]=="text"?(d[0]=="Messages"||d[0]=="Join"||d[0]=="Leave"||d[0]=="Chat"||d[0]=="Allowed Players"?78:43):33)+4;}
 if(m=="Friendlist"||m=="EnemyList")h+=28+arrayMember(state,m=="Friendlist"?"friends":"enemies").size()*26;
 if(m=="TeamMode")h+=28*(1+arrayMember(state,"miningTeams").size());
 if(m=="RecoveryLog"||m=="KillLog")h+=28*(m=="RecoveryLog"?2:1)+std::max(25.f,55.f*(float)std::min<size_t>(35,arrayMember(logReports.value(m,J::object()),"rows").size()));
@@ -410,6 +411,7 @@ if(h.type=="xbox-friends"){
   {"tag",sv("Xbox Friends","Gamertag")},{"approve",bv("Xbox Friends","Auto Approve")},{"join",bv("Xbox Friends","Auto Join")}});
  return;
 }
+if(h.type=="mining-job"){auto pos=m.find('|');auto name=m.substr(0,pos),op=m.substr(pos+1);if(op=="Stats"){long long total=0,session=0;int running=0;for(auto*b:bots()){const auto counts=b->value("miningTotals",J::object());total+=(long long)number(counts,"total");session+=(long long)number(counts,"session");if(str(*b,"mode")=="running")running++;}MessageBoxW(hwnd,wide("Total: "+std::to_string(total)+"\nSession: "+std::to_string(session)+"\nRunning: "+std::to_string(running)).c_str(),L"Mining Stats",MB_OK);}else sendModule(name,op=="Start");return;}
 if(h.type=="builder"){if(bots().size()!=1)throw std::runtime_error("Select one bot");enqueue("/api/desktop/builder",{{"target",target},{"op",m},{"a",sv("AutoBuilder","Copy A")},{"b",sv("AutoBuilder","Copy B")},{"at",sv("AutoBuilder","Paste XYZ")},{"scaffold",sv("AutoBuilder","Scaffold ID")}},"builder");return;}
 if(h.type=="protocol-select"){auto chosen=bots();if(chosen.size()!=1||target=="all")throw std::runtime_error("Select one bot");enqueue("/api/desktop/builder",{{"target",target},{"op","Version"},{"version",m}},"protocol");return;}
 if(h.type=="pilot-toggle"){pilotInventory=false;pilotSlot=-1;if(!pilotView){auto chosen=bots();if(chosen.size()!=1||!chosen[0]->value("connected",false))throw std::runtime_error("Select one connected bot");pilotScene=J::object();}pilotView=!pilotView;pilotMenu=false;pilotCapture.clear();return;}

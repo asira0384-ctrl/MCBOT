@@ -27,6 +27,9 @@ function action(bot,name,position,side,old){
 }
 function cancel(bot){const p=bot.mining,side=bot.digState?.face??1,old=bot.digState?.mode==='legacy';bot.pendingBreakActions=[];bot.pendingMiningRequest=null;bot.breakAction=null;if(p)action(bot,'abort_break',p,side,old);bot.mining=null;}
 async function dig(bot,block,signal,preferredTool,options={}){
+ const w=bot.motion?.runtime?.worker;
+ const guard=()=>{if(w?.running&&['NukerPlus','StairsNuker'].includes(w.state.miningModule)&&require('../nuke/plus').protectedSupport(w,block.position))throw Object.assign(Error('Botの足元・唯一の退路を保護中'),{code:'PATH_WAIT'});};
+ guard();
  if(signal?.aborted)throw Error('停止しました');if(bot.handUse||bot.actionHandBusy)throw require('../../inventory/items/item-use').busy();
  block=bot.blockAt(block.position);if(!block||block.name==='unknown')throw Error('採掘するブロックの地形が未受信です');if(air(block))return false;
  if(!bot.reach(block,options.range)||!require('./mining-reach').aim(bot,block,options.range??bot.motion?.runtime?.config.blockReach??5))throw Error('ブロックに手が届きません');if(!block.diggable||block.hardness<0)throw Error('破壊できないブロックです');
@@ -58,6 +61,7 @@ async function dig(bot,block,signal,preferredTool,options={}){
     const elapsed=Date.now()-begin;
     state.elapsedMs=elapsed;state.remainingMs=Math.max(0,breakMs-elapsed);
     if(!predicted&&elapsed>=breakMs){
+     guard();
      const currentHeld=bot.items[bot.quickBarSlot];state.completion=completion(bot,currentHeld);predicted=true;state.phase='confirming';state.predictedAt=Date.now();
      // Stack-authoritative peers require the prediction and durability request
      // in one input frame. Legacy-inventory peers process block prediction only.

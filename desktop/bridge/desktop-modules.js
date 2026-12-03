@@ -61,6 +61,9 @@ for(const n of ['KillAura','CrystalAura','PistonCrystal'])catalog[n].settings.pu
 for(const n of ['KillAura','CrystalAura','PistonCrystal']){catalog[n].settings.push(B('Rotate',true),R('Rotation Delay',0,0,500,5));}
 
 catalog.Offhand={...catalog.AutoTotem,settings:[B('Packet',true),B('Spam',false),R('Interval',0,0,2000,10)]};delete catalog.AutoTotem;
+catalog.NukerPlus={group:'World',settings:[...catalog.Nuke.settings]};
+catalog.StairsNuker={group:'World',settings:[...catalog.Nuke.settings,T('Center X','0'),T('Center Z','0'),T('Inner Radius','128'),T('Inner Y','72'),T('Tread Width','1'),T('Steps','8'),E('Slope','Rise Outward',['Rise Outward','Fall Outward']),T('Fill Block','obsidian')]};
+for(const name of ['Glide','Flight'])catalog[name]={group:'Movement',settings:[R('Speed',.1,.02,.3,.01)]};
 const fail=m=>Object.assign(Error(m),{status:400});
 function validate(name,raw){const c=catalog[name];if(!c)throw fail('Unsupported module');const v={};for(const [k,t,def,lo,hi,step]of c.settings){let x=raw?.[k]??def;if(typeof x==='string'&&['Messages','Join','Leave','Chat','Allowed Players'].includes(k))x=x.replace(/\r\n/g,'\n');if(t==='range'){if(typeof x!=='number'||!Number.isFinite(x)||x<lo||x>hi)throw fail(k+' is outside its allowed range');v[k]=x;}else if(t==='checkbox'){if(typeof x!=='boolean')throw fail(k+' must be ON or OFF');v[k]=x;}else if(t==='select'){if(!lo.includes(x))throw fail(k+' must be selected');v[k]=x;}else {if(typeof x!=='string'||x.length>1000||/[\x00-\x09\x0b-\x1f]/.test(x))throw fail(k+' is invalid');v[k]=['Suffix','Messages','Join','Leave','Chat'].includes(k)?x:x.trim();}}return v;}
 function snapshot(m){return [...m.names.keys()].map(id=>{const s=m.store.bot(id),w=m.workers.get(id),cfg={...require('../../src/app/runtime').defaults,...s.runtime},states={},values={};for(const [n,c]of Object.entries(catalog)){states[n]=c.key?!!cfg[c.key]:false;let v=values[n]={};for(const k of allowedRuntime[n]||[])v[k]=cfg[runtimeFields[k][0]];}
@@ -70,6 +73,12 @@ function snapshot(m){return [...m.names.keys()].map(id=>{const s=m.store.bot(id)
  values.Speed={Speed:cfg.chaseSpeed};values.Timer={Multiplier:cfg.straightTimer};values.LavaWalk={'Lava Speed':cfg.lavaSpeed};values.NoSlow={'Eat Speed':cfg.eatSpeed};values.AutoKit={Kit:s.ignActions?.kitName||''};values.AutoWorld={World:s.ignActions?.worldName||''};values.ElytraFly={...values.ElytraFly,Horizontal:cfg.flyHorizontal,Vertical:cfg.flyVertical};values.AutoEmote={Interval:s.cosmetic?.seconds||10};values.SkinStealer={Player:s.cosmetic?.target||''};values.Follow={Target:s.follow?.name||'',Mode:s.follow?.mode||'direct',Distance:s.follow?.distance||2};
  states.MobAura=!!s.mobAura?.enabled;values.MobAura={Range:s.mobAura?.range??4,'Chase Range':s.mobAura?.chaseRange??16,'Attack Delay':s.mobAura?.delay??500,Weapon:s.mobAura?.weapon||'Auto',Targets:s.mobAura?.targets||'Hostile'};
  values.Nuke=require('../../model/world/nuke').values(s);
+ const job=s.miningModule||'Nuke',active=states.Nuke;
+ for(const name of ['Nuke','NukerPlus','StairsNuker']){
+  states[name]=active&&name===job;
+  values[name]={...(name===job?require('../../model/world/nuke').values(s):{}),...s.desktopSettings?.[name]};
+ }
+ for(const name of ['Flight','Glide']){states[name]=!!s.airMovement?.[name];values[name]=s.desktopSettings?.[name]||{Speed:.1};}
  values.Greeter={Players:s.greeting?.targets?.join('\n')||'',Join:s.greeting?.join?.join('\n')||'',Leave:s.greeting?.leave?.join('\n')||'',Chat:s.greeting?.chat?.join('\n')||'',Delivery:s.greeting?.delivery||'all'};
  values.AutoReply={Players:s.replies?.targets?.join('\n')||'',Messages:s.replies?.messages?.join('\n')||''};
  const ai=require('../../model/chat/ai/game-ai').settings(m.store);values.Gemini={Access:ai.mode,'Allowed Players':ai.allow.join('\n'),Model:ai.model,City:ai.city,Debug:ai.debug};
@@ -122,7 +131,8 @@ async function apply(web,session,d){
  if(n==='Follow'){lines.push(await cmd(id,'follow distance '+v.Distance));lines.push(await cmd(id,'follow mode '+v.Mode));if(on!==null||s.follow?.enabled)lines.push(await cmd(id,on===false?'follow off':'follow '+v.Target));}
  if(n==='AutoWalk'&&on!==null)lines.push(await cmd(id,on?'goto walk '+v.Dimension+' '+['X','Y','Z'].map(coord).join(' '):'walkstop'));
  if(n==='MobAura'){s.mobAura={enabled:on===null?!!s.mobAura?.enabled:on,range:v.Range,chaseRange:v['Chase Range'],delay:v['Attack Delay'],weapon:v.Weapon,targets:v.Targets};if(on===true){s.runtimePaused=false;if(w?.runtime)w.runtime.paused=false;}lines.push('MobAura updated');}
- if(n==='Nuke')lines.push(require('../../model/world/nuke').apply(m,id,v,on));
+ if(['Nuke','NukerPlus','StairsNuker'].includes(n))lines.push(require('../../model/world/nuke/plus').apply(m,id,n,v,on));
+ if(n==='Flight'||n==='Glide'){s.airMovement??={};if(on!==null)s.airMovement[n]=on;if(on===false&&w?.runtime?.travel.flight?.miningAir===n)w.runtime.travel.endMiningAir();}
  if(n==='AutoEmote')lines.push(await cmd(id,'autoemote '+(on===false?'off':on===null&&!s.cosmetic?.seconds?'off':v.Interval)));
  if(n==='SkinStealer'&&(on!==null||s.cosmetic?.target))lines.push(await cmd(id,'skinstealer '+(on===false?'off':v.Player)));
  if(n==='Greeter'||n==='AutoReply'){const section=n==='Greeter'?'greeting':'replies',old=require('../../model/chat/greetings/messaging').config(m,id,section,w?.bot),enabled=on===null?old.enabled:on;require('../../model/chat/greetings/messaging').configure(m,[id],section,n==='Greeter'?{enabled,targets:v.Players,join:v.Join,leave:v.Leave,chat:v.Chat,delivery:v.Delivery}:{enabled,targets:v.Players,messages:v.Messages});lines.push('Chat settings saved');}

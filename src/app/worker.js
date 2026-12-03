@@ -23,7 +23,7 @@ class Worker {
   if(bot.client)this.runtime=new (require('./runtime').Runtime)(this);this.mobAura=new(require('../../model/combat/mobaura/mobaura').MobAura)(this);
  }
  notice(text){this.manager.notice(this.id,text);}
- stop(){this.advanceRoute=null;this.resumeDig=false;this.approachPlan=null;this.miningTarget=null;this.startRequested=false;this.cleanupRequested=false;this.running=false;this.receiving=false;this.receivedBlock=false;this.mode='stopped';this.bot.halt();this.abort?.abort();}
+ stop(){this.runtime?.travel?.endMiningAir?.();this.advanceRoute=null;this.resumeDig=false;this.approachPlan=null;this.miningTarget=null;this.startRequested=false;this.cleanupRequested=false;this.running=false;this.receiving=false;this.receivedBlock=false;this.mode='stopped';this.bot.halt();this.abort?.abort();}
  requestCleanup(){require('../../model/world/mining/mining-lifecycle').disable(this.state);this.stop();this.cleanupRequested=true;this.mode='cleaning';if(this.runtime){this.runtime.paused=false;this.state.runtimePaused=false;this.runtime.latestFeature='cleanup';this.runtime.follower?.stop();this.runtime.travel.cancel(false);}return '自分で置いた足場を安全な順に回収します';}
  start(){if(this.state.miningDimension!==undefined&&this.state.miningDimension!==this.bot.dimensionId)throw Error('指定した採掘ディメンションへ移動してください');if(!this.state.area||!Number.isInteger(this.state.floor))throw Error('area と floor を先に指定してください');if(!this.bot.connected||this.bot.dead)throw Error('Botが接続していません');if(this.state.supplyPending||this.state.autoBox)throw Error('補給途中の箱があります。recover / autoslot receive を実行してください');if(this.runtime)require('../../model/movement/circle/circle').release(this.runtime);require('../../model/world/mining/mining-lifecycle').enabled(this);if(this.busy||this.controlBusy||this.bot.terrainReady===false||this.bot.pendingServerForm){
    this.startRequested=true;this.missing=this.bot.pendingServerForm?'サーバーフォームの操作待ち':this.bot.terrainReady===false?'足元の地形受信後に採掘を開始します':'現在の操作が終わり次第採掘を開始します';return false;
@@ -34,7 +34,7 @@ class Worker {
  recordOwned(p,kind,name){this.state.owned[`${this.bot.dimensionId}:${key(p)}`]={p:{x:p.x,y:p.y,z:p.z},kind,name,dimension:this.bot.dimensionId,placedAt:Date.now()};this.ownedRevision++;if(kind==='scaffold')this.state.scaffoldCleanupPending=true;this.manager.store.save();}
  removeOwned(p){delete this.state.owned[`${this.bot.dimensionId}:${key(p)}`];this.ownedRevision++;this.manager.store.save();}
  underPlayer(p,{ignoreSelf=false}={}){return [...this.manager.workers.values()].some(w=>{const q=w.bot.entity?.position;return (!ignoreSelf||w!==this)&&(w===this||w.bot.connected)&&!w.bot.dead&&require('../../model/world/mining/mining').sameWorld(this,w)&&q&&Math.abs(q.x-(p.x+.5))<.8&&Math.abs(q.z-(p.z+.5))<.8&&q.y>=p.y&&q.y<=p.y+2;});}
- canDropThrough(block){const b=this.bot,p=block.position,q=b.entity.position;if(this.underPlayer(p,{ignoreSelf:true})||Math.abs(q.x-p.x-.5)>=.8||Math.abs(q.z-p.z-.5)>=.8||q.y<p.y||q.y>p.y+2||b.entity.onGround===false)return false;
+ canDropThrough(block){if(this.state.miningModule&&this.state.miningModule!=='Nuke')return false;const b=this.bot,p=block.position,q=b.entity.position;if(this.underPlayer(p,{ignoreSelf:true})||Math.abs(q.x-p.x-.5)>=.8||Math.abs(q.z-p.z-.5)>=.8||q.y<p.y||q.y>p.y+2||b.entity.onGround===false)return false;
   const {dropLanding}=require('../../model/movement/navigation/navigation'),view={blockAt:at=>key(at)===key(p)?{name:'air',isAir:true,solid:false,shapes:[],position:p}:b.blockAt(at)};
   const landing=dropLanding(view,p.offset(0,1,0),this.runtime?.travel.dropLimit?.()??64);return !!landing&&landing.y>this.state.floor;
  }
@@ -68,7 +68,7 @@ class Worker {
    if(this.mode==='waiting'){if(this.lastReceive&&Date.now()-this.lastReceive<750)return;this.bot.naturalIdleFall=false;this.bot.passivePhysics=false;this.running=true;this.mode='running';this.missing='';this.notice('補給を確認しました。再開します');}
    if(this.cleanupRequested){this.mode='cleaning';const result=await this.cleanup(signal,{finish:true});if(!result.remaining){require('../../model/world/mining/mining-lifecycle').disable(this.state);this.manager.store.save();this.stop();this.notice('採掘・不要な足場の回収が完了しました');}else{this.missing=result.reason;this.miningPhase='cleanup';if(!result.progress&&(this.lastCleanupNotice!==result.reason||Date.now()-(this.lastCleanupNoticeAt||0)>15000)){this.lastCleanupNotice=result.reason;this.lastCleanupNoticeAt=Date.now();this.notice(result.reason);}}return;}
    if(!this.running)return;this.mode='running';if(this.runtime?.needsFood?.()){this.runtime.startUse('体力回復',this.bot.find('enchanted_golden_apple'));return;}if(this.runtime?.travel.recoverCollision&&await this.runtime.travel.recoverCollision(signal))return;
-   if(this.bot.entity.onGround===false&&!solid(this.bot.blockAt(this.bot.entity.position.offset(0,-.1,0)))&&!require('../../model/movement/navigation/navigation').water(this.bot.blockAt(this.bot.entity.position))){this.miningPhase='falling';this.missing='下段へ落下中・着地してから採掘します';return;}
+   if(this.bot.entity.onGround===false&&!solid(this.bot.blockAt(this.bot.entity.position.offset(0,-.1,0)))&&!require('../../model/movement/navigation/navigation').water(this.bot.blockAt(this.bot.entity.position))){if(this.runtime?.travel?.miningAir?.(null))return;this.miningPhase='falling';this.missing='下段へ落下中・着地してから採掘します';return;}
    
    if(this.state.itemDrop!==false&&Date.now()>=(this.nextDiscardAt||0)){
     try{
@@ -119,7 +119,7 @@ class Worker {
   if(r?.equipmentBusy||b.urgentOffhandPending)blockers.push('装備の処理中');
   if(this.mobAura?.busy||this.mobAura?.holdsMining)blockers.push('MobAura対応中');
   return {...this.miner.snapshot(),blockers,mobAura:this.mobAura?.snapshot()||null,phase:this.miningPhase||null,target:this.miningTarget||null,approach:this.miningApproach||null,missing:this.missing||'',dig:this.bot.digState||null,recovery:this.runtime?.travel.collisionRecovery||null,scaffolds:this.scaffoldCleanup||null,retryAt:this.miningRetryAt||null};}
- async approach(target,signal){if(this.runtime){
+ async approach(target,signal){if(this.runtime?.travel?.miningAir?.(target))return;if(this.runtime){
    const b=this.bot,travel=this.runtime.travel,navigation=require('../../model/movement/navigation/navigation'),stock=this.state.scaffoldEnabled!==false&&(b.list().find(i=>i.name===this.state.scaffold)||b.list().find(i=>['cobblestone','stone','dirt','obsidian','slime','slime_block'].includes(i.name)));this.miningPhase='approach';travel.waiting='ブロックの隣の採掘位置へ接近';
    const targetKey=`${b.dimensionId}:${key(target.position)}`,previous=this.approachPlan;let best=null;
    const maxDrop=travel.dropLimit();
@@ -186,7 +186,7 @@ class Worker {
   }throw Error('進める経路・足場の設置場所がありません。場所を移して再開してください');
  }
  async explore(signal){
-  if(this.miner.done){if(this.runtime&&this.state.scaffoldEnabled!==false&&!await require('../../model/world/mining/mining-floor').finish(this,signal))return;this.cleanupRequested=true;this.mode='cleaning';this.miningPhase='cleanup';this.missing='採掘完了。置いた足場を回収中';return;}
+  if(this.miner.done){if(this.state.miningModule==='StairsNuker'){this.miningPhase='stair-repair';if(!await require('../../model/world/nuke/plus').repair(this,signal))return;}else if(this.runtime&&this.state.scaffoldEnabled!==false&&!await require('../../model/world/mining/mining-floor').finish(this,signal))return;this.cleanupRequested=true;this.mode='cleaning';this.miningPhase='cleanup';this.missing='採掘完了。置いた足場を回収中';return;}
   if(this.miner.supportBlocks?.length&&await this.leaveMiningSupport(signal))return;
   this.miningPhase='scan';this.missing=this.miner.state;const goal=this.miner.goal();if(!goal||goal.distanceTo(this.bot.entity.position)<2)return;
   try{if(this.runtime)await this.runtime.travel.walk(goal,'dig',signal,{allowScaffold:false,maxDrop:1});else await this.bot.go(goal.floored(),signal);}catch(e){if(signal.aborted)throw e;this.miningRetryAt=Date.now()+1500;this.missing=this.miner.state+' / '+e.message;this.manager.notice(this.id,this.missing,{game:false});}
@@ -198,7 +198,17 @@ class Worker {
    if(support.y>=this.miner.layer&&this.inArea(support)&&!this.owned(support)&&require('../../model/world/mining/mining').wanted(this,b.blockAt(support)))continue;
    const path=await navigation.groundPathAsync(b,p,stand,{minY:this.state.floor+1,limit:350,maxDrop:travel.dropLimit?.()??64,blocked:(a,c)=>travel.edgeBlocked(a,c)});if(path.length&&path.at(-1).position.offset(.5,0,.5).distanceTo(stand)<.25)goals.push({stand,cost:path.length+Math.abs(dy)*.1});
   }
-  goals.sort((a,c)=>a.cost-c.cost);if(!goals.length){this.missing='自分の足元を残しています。隣の低い足場・範囲外の安全な地面を確認中';return false;}
+  goals.sort((a,c)=>a.cost-c.cost);if(!goals.length&&['NukerPlus','StairsNuker'].includes(this.state.miningModule)&&this.state.scaffoldEnabled!==false){
+   const item=b.find(this.state.scaffold);
+   if(item)for(const [dx,dz] of [[1,0],[-1,0],[0,1],[0,-1]]){
+    const feet=base.offset(dx,0,dz),support=feet.offset(0,-1,0);
+    if(!air(b.blockAt(support))||!this.inArea(support)||!navigation.pass(b,feet)||this.underPlayer(support))continue;
+    await this.placeOwned(support,item,'scaffold',signal);
+    if(solid(b.blockAt(support)))await travel.walk(feet.offset(.5,0,.5),'walk',signal,{allowScaffold:false,maxDrop:1});
+    return true;
+   }
+  }
+  if(!goals.length){this.missing='自分の足元を残しています。隣の低い足場・範囲外の安全な地面を確認中';return false;}
   this.miningPhase='reposition';this.missing='自分の足元を掘るため安全な地面へ移動';try{await travel.walk(goals[0].stand,'walk',signal,{allowScaffold:false});}catch(e){if(signal.aborted)throw e;this.missing=e.message;}return true;
  }
  async cleanup(signal,options){return require('../../model/world/mining/scaffolds').step(this,signal,options);}
