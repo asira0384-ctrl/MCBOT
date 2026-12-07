@@ -78,6 +78,7 @@ case 'connect-route': {
 }
 case 'endpoint':{if(!['ign','2b2e'].includes(d.realm))throw fail('サーバーを選択してください');const dest=d.custom?endpoint(d):null;for(const id of ids()){await m.execute(String(id),'disconnect','web');const state=m.store.bot(id);state.serverRealm=d.realm;if(dest)state.customEndpoint=dest;else delete state.customEndpoint;}m.store.save();return {result:'接続先を保存しました。Connectで接続してください'};}
 case 'tpa':{if(!['request','accept','deny'].includes(d.kind))throw fail('TPA操作を選択してください');const who=require('../../model/chat/delivery/chat-output').name(d.player),line=(d.kind==='request'?'/tpa ':d.kind==='accept'?'/tpaccept ':'/tpdeny ')+JSON.stringify(who);const results=[];for(const id of ids())try{require('../../model/server/actions/fleet-teleport').send(m.worker(id).bot,line);results.push({id,ok:true,result:line});}catch(e){results.push({id,ok:false,result:e.message});}return {ok:results.every(r=>r.ok),results,result:results.map(r=>'Bot'+r.id+': '+r.result).join('\n')};}
+case 'offlog':{web.requireOwner(s);return require('./offlog').control(d);}
 default:throw fail('操作を確認してください');
 }}
 module.exports={apply,endpoint};

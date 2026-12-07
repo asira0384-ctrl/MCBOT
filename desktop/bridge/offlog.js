@@ -11,7 +11,17 @@ if (!fs.existsSync(file('key'))) fs.writeFileSync(file('key'),crypto.randomBytes
 const key = fs.readFileSync(file('key'));
 const accounts = fs.existsSync(file('accounts')) ? JSON.parse(fs.readFileSync(file('accounts'))) : [];
 const sessions = new Map(), events = [];
-const hosts = {'2b2e':process.env.MC_HOST||'2b2e.org',IGN:process.env.IGN_HOST};
+const hostVariables = {'2b2e':'MC_HOST',IGN:'IGN_HOST'};
+function endpoint(server){
+ if(!Object.hasOwn(hostVariables,server))throw Error('2b2e または IGN を選択してください');
+ const variable=hostVariables[server];
+ const host=process.env[variable]?.trim()||(server==='2b2e'?'2b2e.org':'');
+ if(!host)throw Error('Railway の Variables で IGN_HOST を設定してください');
+ const portVariable=server==='IGN'?'IGN_PORT':'MC_PORT';
+ const port=Number(process.env[portVariable]||19132);
+ if(!Number.isInteger(port)||port<1||port>65535)throw Error(portVariable+' は1〜65535の範囲で指定してください');
+ return {host,port};
+}
 
 function save(){fs.writeFileSync(file('accounts.tmp'),JSON.stringify(accounts),{mode:0o600});fs.renameSync(file('accounts.tmp'),file('accounts'));}
 function seal(password){const iv=crypto.randomBytes(12), cipher=crypto.createCipheriv('aes-256-gcm',key,iv);const data=Buffer.concat([cipher.update(password,'utf8'),cipher.final()]);return [iv,cipher.getAuthTag(),data].map(b=>b.toString('base64'));}
@@ -25,7 +35,7 @@ function connect(a){
  const version=Object.keys(Versions).find(v=>Number(Versions[v])===686);
  if(!version) throw Error('Bedrock 1.21.2 (protocol 686) unsupported by installed codec');
  log(a,"接続中");
- const client=bedrock.createClient({version,host:hosts[a.server],port:Number((a.server==='IGN'?process.env.IGN_PORT:process.env.MC_PORT)||19132),offline:true,username:a.id});
+ const client=bedrock.createClient({version,...endpoint(a.server),offline:true,username:a.id});
  sessions.set(k,client);
  const players=new Map();let initialRoster=true,lastGreeting=0;
  client.on('player_list',packet=>{
@@ -105,7 +115,8 @@ exports.control = function(d) {
  const {server,id,password,op}=d;
  if(op==='list')return {accounts:accounts.map(({server,id})=>({server,id,respawn:!!accounts.find(x=>x.server===server&&x.id===id)?.respawn,stage:progress.get(server+'/'+id)||'保存済み'}))};
  if(op==='debug')return {report:{version:'1.21.2',events}};
- if(!Object.hasOwn(hosts,server)||!hosts[server])throw Error('接続先を設定してください');
+ if(!Object.hasOwn(hostVariables,server))throw Error('2b2e または IGN を選択してください');
+ if(op==='create'||op==='connect')endpoint(server);
  if(op==='remove'){
   const i=accounts.findIndex(a=>a.id===id&&a.server===server);if(i<0)throw Error('対象が見つかりません');
   sessions.get(server+'/'+id)?.close();accounts.splice(i,1);save();return {result:'一覧から削除しました'};
