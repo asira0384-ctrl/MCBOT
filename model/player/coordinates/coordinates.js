@@ -19,6 +19,7 @@ async function discordCoordinates(i,manager){
 function gameCoordinates(manager,id,packet){
  const input=require('../../chat/delivery/chat-input');let text=input.textOf(packet);if(!text.startsWith('!'))text=input.publicChat(packet)?.message||'';
  const match=text.match(/^!(coord|pos|position)(?:\s+(\d+|all))?$/iu);if(!match)return false;
+ if(manager.store?.data?.gameAI?.coordinateReplies===false)return true;
  const bot=manager.workers.get(id)?.bot;if(!bot?.connected)return true;
  const realm=b=>`${b.config?.host}:${b.config?.port}`;
  const peers=[...manager.workers.entries()].filter(([,w])=>w.bot.connected&&realm(w.bot)===realm(bot)).map(([n])=>n).sort((a,b)=>a-b);

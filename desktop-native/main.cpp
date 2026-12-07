@@ -31,6 +31,7 @@
 #include <random>
 #include <wincodec.h>
 #include "generated.h"
+#include "lyrics-playback.h"
 #include "render-policy.h"
 using J=nlohmann::json;using namespace Gdiplus;namespace fs=std::filesystem;
 std::wstring wide(const std::string&s){if(s.empty())return L"";int n=MultiByteToWideChar(CP_UTF8,0,s.data(),(int)s.size(),0,0);std::wstring o(n,L' ');MultiByteToWideChar(CP_UTF8,0,s.data(),(int)s.size(),o.data(),n);return o;}
@@ -39,15 +40,38 @@ double number(const J&j,const std::string&k,double d=0){if(!j.is_object()||!j.co
 std::string str(const J&j,const std::string&k,const std::string&d=""){if(!j.is_object()||!j.contains(k)||!j[k].is_string())return d;return j[k].get<std::string>();}
 HWND hwnd,editWnd=nullptr;HFONT editFont=nullptr;HBRUSH editBrush=nullptr;COLORREF editBrushColor=CLR_INVALID;HINSTANCE instance;int cw=1480,ch=900;bool uiDirty=true;ULONGLONG lastAnim=0,noticeUntil=0;ULONG_PTR gdip;HINTERNET http=nullptr;std::atomic<bool>running{true},ready{false};std::atomic<int>stage{0};
 std::recursive_mutex dataMutex;std::mutex jobMutex,toastMutex,networkConfigMutex;J state=J::object(),catalog=J::object(),values=J::object(),prefs=J::object(),mapData=J::object();std::string target="all",csrf,sessionCookie,base="https://mcbot-asira.up.railway.app",flowId,flowSecret;std::wstring exePath,appDir,configDir;std::unique_ptr<Bitmap>wallpaper,atlas,blurred,mapTexture;long long mapVersion=-1;int blurredLevel=-1;Image*blurSource=nullptr;J atlasInfo=J::parse(ITEM_JSON),soundInfo=J::parse(SOUND_JSON);
-std::map<std::string,bool>localOn,optimistic;std::map<std::string,J>localDefs;std::deque<std::string>opened;std::vector<std::string>history;bool loginCodeMode=false;std::wstring fontName=L"Segoe UI";double guiScale=1,inputScale=1;std::unique_ptr<PrivateFontCollection> privateFonts;std::wstring customFontFamily;std::set<std::wstring>privateFontNames;std::map<std::string,std::string>moduleErrors;J aiMessages=J::array();bool aiBusy=false,aiAutoScroll=false,notificationsVisible=false;std::string aiModel="IGNGPT",loginName;float drawOpacity=1;ULONGLONG animationEpoch=0;
+std::map<std::string,bool>localOn,optimistic;std::map<std::string,J>localDefs;std::deque<std::string>opened;std::vector<std::string>history;bool loginCodeMode=false;std::wstring fontName=L"Segoe UI";double guiScale=1,inputScale=1;std::unique_ptr<PrivateFontCollection> privateFonts;std::wstring customFontFamily;std::set<std::wstring>privateFontNames;std::map<std::string,std::string>moduleErrors;J aiMessages=J::array();bool aiBusy=false,aiAutoScroll=false,notificationsVisible=false;std::string aiModel="Lumis",loginName;float drawOpacity=1;ULONGLONG animationEpoch=0;
 const char* volatile uiPhase="startup";
 float loginPointerX=-1,loginPointerY=-1;struct LoginTap{float x=0,y=0,w=0,h=0,cx=0,cy=0;ULONGLONG at=0;}loginTap;
 struct Notice{std::string text;ULONGLONG at=0;bool error=false;}notice;std::deque<Notice>noticeQueue;
 void toast(std::string text,bool error=false){std::lock_guard<std::mutex>l(toastMutex);notice={text,GetTickCount64(),error};noticeQueue.push_back(notice);while(noticeQueue.size()>5)noticeQueue.pop_front();if(history.size()>60)history.erase(history.begin());history.push_back(text);if(hwnd)InvalidateRect(hwnd,0,FALSE);}
-std::string label(std::string m){static std::map<std::string,std::string>labels={{"DebugFile","Export Debug"},{"Gemini","IGNGPT"},{"TPA","TPANow"},{"HUDHealth","BotHealth"},{"HUDBps","BPS"},{"HUDMap","Map"},{"HUDHotbar","Hotbar"},{"HUDPlayers","PlayerList"},{"HUDIGNGPT","IGNGPT"}};return labels.count(m)?labels[m]:m;}
+std::string label(std::string m){static std::map<std::string,std::string>labels={{"DebugFile","Export Debug"},{"Gemini","Lumis"},{"TPA","TPANow"},{"HUDHealth","BotHealth"},{"HUDBps","BPS"},{"HUDMap","Map"},{"HUDHotbar","Hotbar"},{"HUDPlayers","PlayerList"},{"HUDIGNGPT","Lumis"}};return labels.count(m)?labels[m]:m;}
 const J& arrayMember(const J& object,const std::string& key){static const J empty=J::array();auto it=object.find(key);return it!=object.end()&&it->is_array()?*it:empty;}
 J xboxFriendDrafts=J::object();
-const J& settingsFor(const std::string& m){auto it=localDefs.find(m);if(it!=localDefs.end())return it->second;auto c=catalog.find(m);static const J empty=J::array();return c!=catalog.end()?arrayMember(*c,"settings"):empty;}
+const std::array<std::string,4> combatCatalogNames={"AutoTrap","AnchorAura","AutoCity","Lyrics"};
+bool combatCatalogModule(const std::string& name){
+ return std::find(combatCatalogNames.begin(),combatCatalogNames.end(),name)!=combatCatalogNames.end();
+}
+struct LocalLyricsPlayback {
+ std::vector<lyrics::Line> lines;
+ std::string bot;
+ size_t next=0;
+ ULONGLONG due=0;
+ unsigned generation=0;
+ bool active=false;
+};
+LocalLyricsPlayback localLyrics;
+bool localLyricsMode(){return arrayMember(catalog.value("Lyrics",J::object()),"settings").empty();}
+bool combatCatalogMissing(const std::string& name){
+ return combatCatalogModule(name)&&arrayMember(catalog.value(name,J::object()),"settings").empty();
+}
+
+const J& settingsFor(const std::string& m){
+ if(m=="Lyrics"&&localLyricsMode()){
+  static const J local=J::array({J::array({"Messages","text",""}),J::array({"Default Delay","range",5,0,120,.5})});
+  return local;
+ }
+auto it=localDefs.find(m);if(it!=localDefs.end())return it->second;auto c=catalog.find(m);static const J empty=J::array();return c!=catalog.end()?arrayMember(*c,"settings"):empty;}
 J value(const std::string& m,const std::string& key,J fallback=nullptr){if(m=="Xbox Friends"){
  auto saved=state.value("xboxFriends",J::object()).value(target,J::object());
  auto draft=xboxFriendDrafts.value(target,J::object());
@@ -88,7 +112,7 @@ std::map<std::string,bool> frameStates;bool drawingFrame=false;
 void prepareFrameStates(){frameStates.clear();std::set<int>ids;for(const auto&b:arrayMember(state,"bots"))if(selectedBot(b))ids.insert(b.value("id",0));for(const auto&r:arrayMember(state,"desktopModules"))if(ids.count(r.value("id",0))){auto st=r.find("states");if(st==r.end()||!st->is_object())continue;for(auto it=st->begin();it!=st->end();++it){bool enabled=it.value().is_boolean()&&it.value().get<bool>();auto entry=frameStates.emplace(it.key(),enabled);if(!entry.second)entry.first->second=entry.first->second&&enabled;}}}
 bool on(std::string m){if(localDefs.count(m)||m.rfind("HUD",0)==0)return localOn[m];if(optimistic.count(m))return optimistic[m];if(drawingFrame){auto it=frameStates.find(m);return it!=frameStates.end()&&it->second;}return calculateOn(m);}
 
-void sendModule(std::string m,J enabled){if(!ready){toast("Sign in first",true);return;}if(!enabled.is_null()&&!catalog[m].value("action",false)){optimistic[m]=enabled.get<bool>();playToggle(enabled.get<bool>());}J vals=J::object();for(auto&d:settingsFor(m))vals[d[0].get<std::string>()]=value(m,d[0].get<std::string>(),d[2]);enqueue("/api/desktop/module",{{"module",m},{"target",target},{"enabled",enabled},{"values",vals}},"module",catalog[m].value("action",false)?"":m);}
+void sendModule(std::string m,J enabled){if(!ready){toast("Sign in first",true);return;}if(!catalog.contains(m)||combatCatalogMissing(m)){toast("サーバーに "+m+" がありません。更新後に機能一覧を再取得してください。",true);return;}if(!enabled.is_null()&&!catalog[m].value("action",false)){optimistic[m]=enabled.get<bool>();playToggle(enabled.get<bool>());}J vals=J::object();for(auto&d:settingsFor(m))vals[d[0].get<std::string>()]=value(m,d[0].get<std::string>(),d[2]);enqueue("/api/desktop/module",{{"module",m},{"target",target},{"enabled",enabled},{"values",vals}},"module",catalog[m].value("action",false)?"":m);}
 J R(std::string n,double v,double lo,double hi,double step=1){return J::array({n,"range",v,lo,hi,step});}J T(std::string n,std::string v=""){return J::array({n,"text",v});}J B(std::string n,bool v){return J::array({n,"checkbox",v});}J E(std::string n,std::string v,J opts){return J::array({n,"select",v,opts});}J C(std::string n,std::string v){return J::array({n,"color",v});}
 void localSchemas(){localDefs["ClickGUI"]=J::array({R("Scale",100,65,140),R("Animation FPS",30,5,60),R("Animation Speed",1,.25,3,.05),R("Expand Duration",140,0,350,10),E("Animation","Slide",{"Fade","Slide","None"}),B("Description",true),B("Separators",true),R("Separator Alpha",30,0,100),B("Enabled Marker",true),E("Marker","Bar",{"Bar","Dot","Check"}),E("Font","Mojangles",{"Segoe UI","Consolas","Arial","Mojangles"}),R("Font Size",12,9,18),R("Background Blur",0,0,20),R("Background Dim",45,0,80),R("Panel Alpha",80,10,100),C("Panel","#211d2b"),C("Text","#e5e1ed"),C("Accent","#ad94d9"),C("On Fill","#74578b"),C("Off Text","#b9b1c5"),C("Field","#282330"),R("Field Alpha",20,0,100),R("Row Height",26,22,36),B("Shader",false),E("Shader Mode","Flow",{"Flow","Wave","Nebula","Galaxy","Purple Galaxy","Lava","Water","Gradient"}),R("Shader Speed",12,0,60),R("Shader Direction",90,0,359),R("Shader Alpha",10,0,60),C("Shader Color","#ad94d9"),R("Shader Width",1,0,4),R("Shader Spacing",32,12,90),B("Shader Fill",true),B("Shader Border",true),R("Shader Border Alpha",70,0,100),R("Shader Border Width",1,0,4),B("Shader Outline",true),C("Outline Color","#ad94d9"),R("Outline Width",1,0,4,.1),R("Outline Core",70,0,100),B("Outline Smooth",true),B("Glow",true),R("Glow Radius",4,0,10,.5),R("Glow Intensity",25,0,100),B("Inner Edges",false),B("Rainbow",false),B("Gradient",true),C("Gradient Color","#5c79c9")});
 localDefs["Notification"]=J::array({R("Duration",3,1,10,.5),R("Width",300,220,600),R("Maximum",3,1,5),R("Fade Out",300,0,1000,25),B("Progress Bar",true),B("Success",true),B("Errors",true),C("Background","#211d2b"),C("Accent","#ad94d9"),R("Opacity",95,30,100)});
@@ -112,10 +136,11 @@ int pilotSlot=-1;bool pilotInventory=false;bool pilotMouse=false;bool pilotMenu=
 std::atomic<bool> offlogView{false}; J offlineAccounts=J::array(); std::vector<std::string> offPages; std::map<std::string,std::pair<std::string,std::string>> offSubmitted; unsigned offPageSerial=0; std::string offlineRealm="2b2e",offlineId;
 void buildPanels(){panels.clear();if(prefs.contains("positions")&&!prefs["positions"].contains("Control")&&prefs["positions"].contains("Console"))prefs["positions"]["Control"]=prefs["positions"]["Console"];std::map<std::string,std::vector<std::string>>g;for(auto it=catalog.begin();it!=catalog.end();++it)g[it.value().value("group","Misc")].push_back(it.key());
 for(auto&[name,list]:g)for(auto it=list.begin();it!=list.end();)if(std::set<std::string>{"AutoTPA","Scaffold","CustomCommand","ChatQueue","Gemini","Greeter","AutoReply","ChatSuffix","Spam","TellSpam","ChatLog"}.count(*it))it=list.erase(it);else++it;
-g["Control"]={"Connect","Disconnect","Stop","MicrosoftLogin","ServerForms","Xbox Friends","Friendlist","EnemyList","Config","Shortcut","Activity","DebugFile","RecoveryLog","KillLog","GroupCreate"};
+g["Combat"].insert(g["Combat"].end(),{"AnchorAura","AutoCity","AutoTrap"});
+g["Control"]={"AdminUser","Connect","Disconnect","Stop","MicrosoftLogin","ServerForms","Xbox Friends","Friendlist","EnemyList","Config","Shortcut","Activity","DebugFile","RecoveryLog","KillLog","GroupCreate"};
 localDefs["Xbox Friends"]=J::array({T("Gamertag"),J::array({"Auto Approve","checkbox",false}),J::array({"Auto Join","checkbox",false})});
 g["World"].push_back("AutoBuilder");localDefs["AutoBuilder"]=J::array({T("Copy A"),T("Copy B"),T("Paste XYZ"),T("Scaffold ID","3")});
-g["Chat"]={"PublicChat","PrivateChat","Gemini","Greeter","AutoReply","ChatSuffix","Spam","TellSpam","ChatQueue","ChatLog","CustomCommand"};
+g["Chat"]={"PublicChat","PrivateChat","Gemini","Greeter","AutoReply","ChatSuffix","Spam","TellSpam","Lyrics","ChatQueue","ChatLog","CustomCommand"};
 g["Misc"].insert(g["Misc"].end(),{"KitNow","WorldNow","BackNow","TPA","AutoTPA","ToggleSound","Notification"});
 g["GUI"]={"ClickGUI","Weather","NameTags","Wallpaper","FontFile"};g["HUD"]={"HUDMap","HUDHealth","HUDBps","HUDHotbar","HUDPlayers","HUDIGNGPT"};
 auto&exp=g["Exploit"];for(auto&m:exp)if(m!="AutoTPA"&&m!="CustomCommand")g["Movement"].push_back(m);
@@ -129,6 +154,41 @@ void persist(){try{if(panels.empty())return;prefs["values"]=values;prefs["values
 std::string applyAssistantResult(const J&);
 #include "microsoft-browser.h"
 void finishDiscordLogin(const J&access){if(!access.value("unlocked",false))throw std::runtime_error("Update the server to v6.9 to use Discord-only sign-in.");csrf=access.value("csrf",csrf);auto c=api("/api/desktop/catalog",{},false);auto st=api("/api/desktop/state",{},false);{std::lock_guard<std::recursive_mutex>l(dataMutex);catalog=c["catalog"];state=st;values.erase("Login");}ready=true;stage=2;PostMessage(hwnd,WM_APP+1,0,0);toast("Connected to bots");}
+// The fallback uses the same endpoint as PublicChat and pins playback to one Bot.
+void tickLocalLyrics(){
+ J payload;
+ unsigned generation=0,delay=0;
+ {
+  std::lock_guard<std::recursive_mutex> lock(dataMutex);
+  auto& song=localLyrics;
+  if(!song.active||GetTickCount64()<song.due)return;
+  const auto& bots=arrayMember(state,"bots");
+  auto selected=std::find_if(bots.begin(),bots.end(),[&](const J& row){return std::to_string(row.value("id",0))==song.bot;});
+  if(!ready||selected==bots.end()||!selected->value("connected",false)||selected->value("dead",false)){
+   song.active=false;toast("Lyrics 停止：送信Botが未接続または死亡中",true);return;
+  }
+  const auto queue=selected->value("chatQueue",J::object());
+  if(queue.value("pending",0)>0||queue.value("waitMs",0)>0)return;
+  const auto& line=song.lines.at(song.next);
+  payload={{"target",song.bot},{"type","public"},{"message",utf(line.text)}};
+  generation=song.generation;
+  delay=line.delayMs;
+ }
+ try{
+  const auto response=api("/api/desktop/chat",payload);
+  const auto result=response.value("result","");
+  const bool accepted=response.value("ok",false)&&result.find("未送信")==std::string::npos;
+  std::lock_guard<std::recursive_mutex> lock(dataMutex);
+  if(localLyrics.generation!=generation||!localLyrics.active)return;
+  if(!accepted){localLyrics.active=false;toast("Lyrics 停止： "+result,true);return;}
+  auto& song=localLyrics;
+  song.due=GetTickCount64()+delay;
+  if(++song.next==song.lines.size()){song.active=false;toast("Lyrics：全行の送信要求を受付");}
+ }catch(const std::exception& error){
+  std::lock_guard<std::recursive_mutex> lock(dataMutex);
+  if(localLyrics.generation==generation){localLyrics.active=false;toast("Lyrics 停止： "+std::string(error.what()),true);}
+ }
+}
 std::set<std::string>formSent;
 void worker(){ULONGLONG lastPoll=0,lastMap=0,flowPoll=0;while(running){Job job;bool has=false,changed=false;{std::lock_guard<std::mutex>l(jobMutex);if(!jobs.empty()){job=jobs.front();jobs.pop_front();has=true;}}
 try{if(has){changed=true;if(job.kind=="oauth"){sessionCookie.clear();csrf.clear();flowId.clear();flowSecret.clear();auto r=api("/api/native/start",J::object());flowId=r["id"];flowSecret=r["secret"];ShellExecuteW(hwnd,L"open",wide(r["url"].get<std::string>()).c_str(),0,0,SW_SHOWNORMAL);toast("Confirm Discord sign-in in your browser");}
@@ -155,13 +215,36 @@ else if(job.kind=="readlog"){
  if(job.data.value("target","")==target)logReports[job.module]=reply["report"];
 }
 else if(job.kind=="msbrowser"){auto r=api(job.path,job.data);auto b=r["authentication"]["browser"];if(!b.is_object())throw std::runtime_error("Server update required for browser sign-in");b["target"]=job.data["target"];PostMessage(hwnd,WM_APP+4,0,reinterpret_cast<LPARAM>(new J(std::move(b))));lastPoll=0;}
-else if(job.kind=="assistant"){auto r=api("/api/desktop/assistant",job.data);{std::lock_guard<std::recursive_mutex>l(dataMutex);auto reply=applyAssistantResult(r);aiMessages.push_back({{"role","assistant"},{"text",reply}});aiAutoScroll=true;while(aiMessages.size()>40)aiMessages.erase(aiMessages.begin());aiModel=r.value("model","IGNGPT");aiBusy=false;}lastPoll=0;}
+else if(job.kind=="refresh-catalog"){
+ auto reply=api(job.path,{},false);
+ std::lock_guard<std::recursive_mutex> lock(dataMutex);
+ if(reply.contains("catalog")&&reply["catalog"].is_object())catalog=reply["catalog"];
+ const bool missing=std::any_of(combatCatalogNames.begin(),combatCatalogNames.end(),combatCatalogMissing);
+ toast(missing?"サーバーの更新が未反映です":"機能一覧を更新しました",missing);
+ lastPoll=0;changed=true;
+}
+else if(job.kind=="assistant"){auto r=api("/api/desktop/assistant",job.data);{std::lock_guard<std::recursive_mutex>l(dataMutex);auto reply=applyAssistantResult(r);aiMessages.push_back({{"role","assistant"},{"text",reply}});aiAutoScroll=true;while(aiMessages.size()>40)aiMessages.erase(aiMessages.begin());aiModel=r.value("model","Lumis");aiBusy=false;}lastPoll=0;}
 
 else{auto r=api(job.path,job.data);{std::lock_guard<std::recursive_mutex>l(dataMutex);if(r.contains("desktopModules"))state["desktopModules"]=r["desktopModules"];bool newer=false;{std::lock_guard<std::mutex>q(jobMutex);for(auto&j:jobs)if(j.module==job.module)newer=true;}if(!newer&&!job.module.empty()){optimistic.erase(job.module);if(!r.value("ok",true))moduleErrors[job.module]=r.value("result","Action failed").substr(0,300);else moduleErrors.erase(job.module);}}
 toast(r.value("ok",true)&&!job.module.empty()?job.module+(job.data.contains("enabled")&&job.data["enabled"].is_boolean()?(job.data["enabled"].get<bool>()?" was enabled":" was disabled"):" was updated"):r.value("result",r.value("ok",true)?"Updated":"Action failed"),!r.value("ok",true));if(job.kind=="inventory-drop"||job.kind=="account"||job.kind=="auth"||job.kind=="form")lastPoll=0;}}
 if(!flowId.empty()&&!ready&&GetTickCount64()-flowPoll>800){flowPoll=GetTickCount64();auto r=api("/api/native/poll",{{"id",flowId},{"secret",flowSecret}});if(!r.value("pending",true)){csrf=r.value("csrf",csrf);auto a=r.contains("unlocked")?r:api("/api/desktop/access",{},false);finishDiscordLogin(a);flowId.clear();flowSecret.clear();}}
 
-if(ready&&GetTickCount64()-lastPoll>2000){changed=true;lastPoll=GetTickCount64();auto r=api("/api/desktop/state",{},false);std::lock_guard<std::recursive_mutex>l(dataMutex);state=r;csrf=r.value("csrf",csrf);if(offlogView)enqueue("/api/desktop/control",{{"action","offlog"},{"op","list"}},"off-list");}
+if(ready&&GetTickCount64()-lastPoll>2000){
+ changed=true;lastPoll=GetTickCount64();auto r=api("/api/desktop/state",{},false);
+ bool refresh=false;
+ {
+  std::lock_guard<std::recursive_mutex> lock(dataMutex);
+  state=r;csrf=r.value("csrf",csrf);
+  refresh=r.value("combatCatalogReady",false)&&std::any_of(combatCatalogNames.begin(),combatCatalogNames.end(),combatCatalogMissing);
+  if(offlogView)enqueue("/api/desktop/control",{{"action","offlog"},{"op","list"}},"off-list");
+ }
+ if(refresh){
+  auto reply=api("/api/desktop/catalog",{},false);
+  std::lock_guard<std::recursive_mutex> lock(dataMutex);
+  if(reply.contains("catalog")&&reply["catalog"].is_object()){catalog=reply["catalog"];loadValues();}
+ }
+}
+if(ready&&!has)tickLocalLyrics();
 if(ready&&pilotView&&job.kind!="pilot-input"&&GetTickCount64()-lastMap>500){
  lastMap=GetTickCount64();std::string id;{std::lock_guard<std::recursive_mutex> lock(dataMutex);id=target;}
  auto scene=api("/api/desktop/pilot-scene?packed=1&target="+id,{},false);
@@ -179,7 +262,7 @@ void txtRight(Graphics&g,const std::string&text,float x,float y,float w,float h,
 
 void hit(float x,float y,float w,float h,std::string type,std::string m="",std::string k="",J data=nullptr){float top=std::max(y,clipTop),bottom=std::min(y+h,clipBottom);if(bottom>top)hits.push_back({x,top,w,bottom-top,std::move(type),std::move(m),std::move(k),std::move(data)});}
 bool isOpen(std::string m){return std::find(opened.begin(),opened.end(),m)!=opened.end();}
-bool hasSettings(const std::string&m){if(!settingsFor(m).empty())return true;static std::set<std::string>extra={"ServerForms","MicrosoftLogin","AccountAdd","AccountEdit","RecoveryLog","KillLog","Friendlist","EnemyList","Config","Activity","ChatQueue","Inventory","Wallpaper"};return extra.count(m);}
+bool hasSettings(const std::string&m){if(combatCatalogModule(m)||!settingsFor(m).empty())return true;static std::set<std::string>extra={"ServerForms","MicrosoftLogin","AccountAdd","AccountEdit","RecoveryLog","KillLog","Friendlist","EnemyList","Config","Activity","ChatQueue","Inventory","Wallpaper"};return extra.count(m);}
 void toggleOpen(std::string m){if(!hasSettings(m))return;if(!expansion.count(m))expansion[m]=isOpen(m)?1.f:0.f;auto it=std::find(opened.begin(),opened.end(),m);if(it!=opened.end())opened.erase(it);else{if(opened.size()>=2){auto old=opened.front();if(!expansion.count(old))expansion[old]=1;opened.pop_front();}opened.push_back(m);}tweening=true;tweenTick=GetTickCount64();}
 void inlineButton(Graphics&g,std::string text,float x,float y,float w,std::string action,std::string m="",std::string k="",J data=nullptr){if(!ready){bool over=loginPointerX>=x&&loginPointerX<x+w&&loginPointerY>=y&&loginPointerY<y+30;box(g,x,y,w,30,over?Color(255,132,93,167):Color(255,102,73,136),5);Pen edge(Color(over?220:100,192,155,224),1);g.DrawRectangle(&edge,x,y,w,30.f);txt(g,text,x+12,y+7,w-24,22,Color(255,247,240,255),12);hit(x,y,w,30,action,m,k,data);return;}box(g,x,y,w,23,theme("Field",130),3);txt(g,text,x+6,y+4,w-10,19,theme("Text"),11);hit(x,y,w,23,action,m,k,data);}
 #include "descriptions-ja.h"
@@ -202,7 +285,13 @@ bool hiddenShaderSetting(const std::string&k){static const std::set<std::string>
 
 #include "server-forms-ui.h"
 #include "nuke-status-ui.h"
-float drawSettings(Graphics&g,std::string m,float x,float y,float w){if(m=="ServerForms")return y+drawServerForms(&g,x,y,w);uiPhase="module-settings";const J& ds=settingsFor(m);for(auto&d:ds){std::string k=d[0];if(m=="ClickGUI"&&hiddenShaderSetting(k))continue;y=drawField(g,m,d,x,y,w);}
+float drawSettings(Graphics&g,std::string m,float x,float y,float w){
+if(m!="Lyrics"&&combatCatalogMissing(m)){
+ txt(g,"サーバー側にこの機能がありません。更新を反映してください。",x,y,w,64,Color(255,236,150,156),10);
+ inlineButton(g,"機能一覧を再取得",x,y+66,w,"refresh-catalog");
+ return y+94;
+}
+if(m=="ServerForms")return y+drawServerForms(&g,x,y,w);uiPhase="module-settings";const J& ds=settingsFor(m);for(auto&d:ds){std::string k=d[0];if(m=="ClickGUI"&&hiddenShaderSetting(k))continue;y=drawField(g,m,d,x,y,w);}
 if(m.rfind("Create Account",0)==0){
  inlineButton(g,"Create",x,y,w,"off-submit",m);y+=29;
  if(m=="Create Account"){inlineButton(g,"Save Numbered IDs",x,y,w,"off-profiles");y+=29;}
@@ -255,15 +344,26 @@ if(m=="Xbox Friends"){
  }
  inlineButton(g,"Join World",x,y,w,"xbox-friends","join");y+=28;
 }
+if(m=="Lyrics"){
+ if(localLyricsMode()||localLyrics.active){
+  auto progress=localLyrics.active?("Bot"+localLyrics.bot+" • "+std::to_string(localLyrics.next)+"/"+std::to_string(localLyrics.lines.size())):"PCから順番に送信";
+  txt(g,progress,x,y,w,22,theme("Off Text"),10);y+=26;
+ }
+ inlineButton(g,"Start",x,y,w,"lyrics","Start");y+=28;
+ inlineButton(g,"Stop",x,y,w,"lyrics","Stop");y+=28;
+}
+if(m=="AdminUser"){inlineButton(g,"Save",x,y,w,"save-admin","AdminUser");y+=28;}
 if(m=="AutoBuilder"){if(state.contains("builderStatus")){txt(g,str(state["builderStatus"],target),x,y,w,42,theme("Text"),10);y+=44;}for(auto op:{"Copy","Start","Stop","Status"}){inlineButton(g,op,x,y,w,"builder",op);y+=28;}}
 if(m=="Inventory"){inlineButton(g,"Open Inventory",x,y,w,"inventory-page");y+=29;y=drawInventory(g,x,y,w);}
 if(m=="Wallpaper")btn("Choose image","wallpaper");if(moduleErrors.count(m)){txt(g,moduleErrors[m],x,y,w,58,Color(255,236,150,156),10);y+=62;}
 return y;}
-float settingsHeight(std::string m,float w){if(m=="ServerForms")return drawServerForms(nullptr,0,0,w)+6;float h=m.rfind("Create Account",0)==0?108:(m=="Nuke"||m=="NukerPlus"||m=="StairsNuker")?(m=="Nuke"?0:84)+56+drawNukeStatus(nullptr,0,0,w)+(localOn["TeamMode"]?settingsHeight("TeamMode",w):0):0;const J& ds=settingsFor(m);for(auto&d:ds){std::string k=d[0];if(m=="ClickGUI"&&hiddenShaderSetting(k))continue;h+=(d[1]=="text"?(d[0]=="Messages"||d[0]=="Join"||d[0]=="Leave"||d[0]=="Chat"||d[0]=="Allowed Players"?78:43):33)+4;}
+float settingsHeight(std::string m,float w){if(m!="Lyrics"&&combatCatalogMissing(m))return 100;if(m=="ServerForms")return drawServerForms(nullptr,0,0,w)+6;float h=m.rfind("Create Account",0)==0?108:(m=="Nuke"||m=="NukerPlus"||m=="StairsNuker")?(m=="Nuke"?0:84)+56+drawNukeStatus(nullptr,0,0,w)+(localOn["TeamMode"]?settingsHeight("TeamMode",w):0):0;const J& ds=settingsFor(m);for(auto&d:ds){std::string k=d[0];if(m=="ClickGUI"&&hiddenShaderSetting(k))continue;h+=(d[1]=="text"?(d[0]=="Messages"||d[0]=="Join"||d[0]=="Leave"||d[0]=="Chat"||d[0]=="Allowed Players"?78:43):33)+4;}
 if(m=="Friendlist"||m=="EnemyList")h+=28+arrayMember(state,m=="Friendlist"?"friends":"enemies").size()*26;
 if(m=="TeamMode")h+=28*(1+arrayMember(state,"miningTeams").size());
 if(m=="RecoveryLog"||m=="KillLog")h+=28*(m=="RecoveryLog"?2:1)+std::max(25.f,55.f*(float)std::min<size_t>(35,arrayMember(logReports.value(m,J::object()),"rows").size()));
 if(m=="AutoBuilder")h+=156;
+if(m=="AdminUser")h+=28;
+if(m=="Lyrics")h+=56+(localLyricsMode()||localLyrics.active?26:0);
 if(m=="Xbox Friends")h+=150+52*arrayMember(state.value("xboxFriends",J::object()).value(target,J::object()),"worlds").size();
 if(m=="GroupCreate")h+=28*(1+arrayMember(state,"bots").size());
 if(m=="Connect"||m=="AccountAdd"||m=="Wallpaper")h+=28;
@@ -316,7 +416,7 @@ for(auto&p:v.value("players",J::array())){float px=ox+(number(p["position"],"x")
 
 #include "pilot-view.h"
 void heart(Graphics&g,float x,float y,float size,Color c){GraphicsPath p;p.AddBezier(x+size*.5,y+size*.3,x,y-size*.2,x-size*.25,y+size*.45,x+size*.5,y+size);p.AddBezier(x+size*.5,y+size,x+size*1.25,y+size*.45,x+size,y-size*.2,x+size*.5,y+size*.3);SolidBrush b(c);g.FillPath(&b,&p);}
-void drawAssistant(Graphics&g,Panel&p){int a=(int)(nv("HUDIGNGPT","Opacity",95)*2.55);box(g,p.x,p.y,p.w,p.h,Color(a,23,25,30),6);Pen border(theme("Accent",110),1);g.DrawRectangle(&border,p.x,p.y,p.w,p.h);hit(p.x,p.y,p.w,p.h,"block");hit(p.x,p.y,p.w,30,"hud","HUDIGNGPT");txt(g,"IGNGPT",p.x+10,p.y+7,120,22,theme("Text"),15);txt(g,aiBusy?"Thinking...":aiModel,p.x+126,p.y+10,p.w-198,20,theme("Off Text"),9);inlineButton(g,"Copy",p.x+p.w-62,p.y+4,55,"aicopy");auto saved=g.Save();float top=clipTop,bottom=clipBottom;clipTop=p.y+34;clipBottom=p.y+p.h-47;g.SetClip(RectF(p.x+7,clipTop,p.w-14,clipBottom-clipTop),CombineModeIntersect);float content=0;for(const auto&msg:aiMessages){auto text=msg.value("text","");int lines=1;for(char c:text)if(c=='\n')lines++;lines=std::max(lines,1+(int)(text.size()/std::max(24.f,(p.w-30)/6)));content+=std::min(1000.f,lines*17.f+26)+12;}float maximum=std::max(0.f,content-(clipBottom-clipTop));if(aiAutoScroll){p.scroll=maximum;aiAutoScroll=false;}p.scroll=std::clamp(p.scroll,0.f,maximum);float y=clipTop+3-p.scroll;for(const auto& msg:aiMessages){auto text=msg.value("text","");bool mine=msg.value("role","")=="user";int lines=1;for(char c:text)if(c=='\n')lines++;lines=std::max(lines,1+(int)(text.size()/std::max(24.f,(p.w-30)/6)));float height=std::min(1000.f,lines*17.f+26);txt(g,mine?"You":"IGNGPT",p.x+12,y,p.w-24,17,theme(mine?"Accent":"Off Text"),9);txt(g,text,p.x+12,y+19,p.w-24,height-20,theme("Text"),11);y+=height+12;}if(aiMessages.empty())txt(g,"Control selected bots.\nExample: Enable KillAura\nRecommend settings",p.x+14,clipTop+14,p.w-28,95,theme("Off Text"),11);g.Restore(saved);clipTop=top;clipBottom=bottom;float yb=p.y+p.h-36;box(g,p.x+9,yb,p.w-51,26,theme("Field",130),3);if(!(editWnd&&editing.m=="HUDIGNGPT"))txt(g,sv("HUDIGNGPT","Message").empty()?"Ask a question or change settings...":sv("HUDIGNGPT","Message"),p.x+15,yb+5,p.w-65,21,theme("Off Text"),11);hit(p.x+10,yb,p.w-54,26,"text","HUDIGNGPT","Message");inlineButton(g,aiBusy?"...":"↑",p.x+p.w-34,yb,26,"aisend");}
+void drawAssistant(Graphics&g,Panel&p){int a=(int)(nv("HUDIGNGPT","Opacity",95)*2.55);box(g,p.x,p.y,p.w,p.h,Color(a,23,25,30),6);Pen border(theme("Accent",110),1);g.DrawRectangle(&border,p.x,p.y,p.w,p.h);hit(p.x,p.y,p.w,p.h,"block");hit(p.x,p.y,p.w,30,"hud","HUDIGNGPT");txt(g,"Lumis",p.x+10,p.y+7,120,22,theme("Text"),15);txt(g,aiBusy?"Thinking...":aiModel,p.x+126,p.y+10,p.w-198,20,theme("Off Text"),9);inlineButton(g,"Copy",p.x+p.w-62,p.y+4,55,"aicopy");auto saved=g.Save();float top=clipTop,bottom=clipBottom;clipTop=p.y+34;clipBottom=p.y+p.h-47;g.SetClip(RectF(p.x+7,clipTop,p.w-14,clipBottom-clipTop),CombineModeIntersect);float content=0;for(const auto&msg:aiMessages){auto text=msg.value("text","");int lines=1;for(char c:text)if(c=='\n')lines++;lines=std::max(lines,1+(int)(text.size()/std::max(24.f,(p.w-30)/6)));content+=std::min(1000.f,lines*17.f+26)+12;}float maximum=std::max(0.f,content-(clipBottom-clipTop));if(aiAutoScroll){p.scroll=maximum;aiAutoScroll=false;}p.scroll=std::clamp(p.scroll,0.f,maximum);float y=clipTop+3-p.scroll;for(const auto& msg:aiMessages){auto text=msg.value("text","");bool mine=msg.value("role","")=="user";int lines=1;for(char c:text)if(c=='\n')lines++;lines=std::max(lines,1+(int)(text.size()/std::max(24.f,(p.w-30)/6)));float height=std::min(1000.f,lines*17.f+26);txt(g,mine?"You":"Lumis",p.x+12,y,p.w-24,17,theme(mine?"Accent":"Off Text"),9);txt(g,text,p.x+12,y+19,p.w-24,height-20,theme("Text"),11);y+=height+12;}if(aiMessages.empty())txt(g,"Control selected bots.\nExample: Enable KillAura\nRecommend settings",p.x+14,clipTop+14,p.w-28,95,theme("Off Text"),11);g.Restore(saved);clipTop=top;clipBottom=bottom;float yb=p.y+p.h-36;box(g,p.x+9,yb,p.w-51,26,theme("Field",130),3);if(!(editWnd&&editing.m=="HUDIGNGPT"))txt(g,sv("HUDIGNGPT","Message").empty()?"Ask a question or change settings...":sv("HUDIGNGPT","Message"),p.x+15,yb+5,p.w-65,21,theme("Off Text"),11);hit(p.x+10,yb,p.w-54,26,"text","HUDIGNGPT","Message");inlineButton(g,aiBusy?"...":"↑",p.x+p.w-34,yb,26,"aisend");}
 void drawHUD(Graphics&g,std::string m){if(!localOn[m])return;if(!huds.count(m)){Panel p;p.title=m;p.x=20+(huds.size()%3)*270;p.y=520+(huds.size()/3)*120;p.w=250;p.hud=true;if(prefs.contains("hud")&&prefs["hud"].contains(m)){auto xy=prefs["hud"][m];if(xy.is_array()&&xy.size()==2&&xy[0].is_number()&&xy[1].is_number()){p.x=xy[0];p.y=xy[1];}}huds[m]=p;}auto&p=huds[m];p.w=nv(m,"Width",250);p.h=m=="HUDIGNGPT"?(float)nv(m,"Height",350):m=="HUDMap"?p.w*.78:std::min(340.f,30.f+bots().size()*(m=="HUDHotbar"?55.f:42.f));p.x=std::clamp(p.x,0.f,std::max(0.f,cw/(float)guiScale-p.w));p.y=std::clamp(p.y,42.f,std::max(42.f,ch/(float)guiScale-p.h));if(m=="HUDIGNGPT"){drawAssistant(g,p);return;}panelBackground(g,p);txt(g,label(m),p.x+7,p.y+5,p.w-14,22,theme("Text"),11);hit(p.x,p.y,p.w,p.h,"block");hit(p.x,p.y,p.w,26,"hud",m);auto saved=g.Save();g.SetClip(RectF(p.x+2,p.y+26,p.w-4,p.h-28));float y=p.y+29-p.scroll;
 if(m=="HUDMap")drawMap(g,p.x+5,y,p.w-10,p.h-35);
 else if(m=="HUDHotbar"){float oldTop=clipTop,oldBottom=clipBottom;clipTop=p.y+26;clipBottom=p.y+p.h;drawInventory(g,p.x+7,y,p.w-14,true);clipTop=oldTop;clipBottom=oldBottom;}
@@ -412,6 +512,18 @@ if(h.type=="xbox-friends"){
  return;
 }
 if(h.type=="mining-job"){auto pos=m.find('|');auto name=m.substr(0,pos),op=m.substr(pos+1);if(op=="Stats"){long long total=0,session=0;int running=0;for(auto*b:bots()){const auto counts=b->value("miningTotals",J::object());total+=(long long)number(counts,"total");session+=(long long)number(counts,"session");if(str(*b,"mode")=="running")running++;}MessageBoxW(hwnd,wide("Total: "+std::to_string(total)+"\nSession: "+std::to_string(session)+"\nRunning: "+std::to_string(running)).c_str(),L"Mining Stats",MB_OK);}else sendModule(name,op=="Start");return;}
+if(h.type=="refresh-catalog"){enqueue("/api/desktop/catalog",nullptr,"refresh-catalog");return;}
+if(h.type=="lyrics"){
+ if(!localLyricsMode()&&!localLyrics.active){sendModule("Lyrics",m=="Start");return;}
+ if(m=="Stop"){localLyrics.active=false;++localLyrics.generation;toast("Lyrics を停止しました");return;}
+ auto lines=lyrics::parse(wide(sv("Lyrics","Messages")),nv("Lyrics","Default Delay",5));
+ const auto chosen=bots();
+ auto bot=std::find_if(chosen.begin(),chosen.end(),[](const J* row){return row->value("connected",false)&&!row->value("dead",false);});
+ if(bot==chosen.end())throw std::runtime_error("接続中のBotを選んでください");
+ localLyrics={std::move(lines),std::to_string((*bot)->value("id",0)),0,GetTickCount64(),localLyrics.generation+1,true};
+ return;
+}
+if(h.type=="save-admin"){sendModule("AdminUser",true);return;}
 if(h.type=="builder"){if(bots().size()!=1)throw std::runtime_error("Select one bot");enqueue("/api/desktop/builder",{{"target",target},{"op",m},{"a",sv("AutoBuilder","Copy A")},{"b",sv("AutoBuilder","Copy B")},{"at",sv("AutoBuilder","Paste XYZ")},{"scaffold",sv("AutoBuilder","Scaffold ID")}},"builder");return;}
 if(h.type=="protocol-select"){auto chosen=bots();if(chosen.size()!=1||target=="all")throw std::runtime_error("Select one bot");enqueue("/api/desktop/builder",{{"target",target},{"op","Version"},{"version",m}},"protocol");return;}
 if(h.type=="pilot-toggle"){pilotInventory=false;pilotSlot=-1;if(!pilotView){auto chosen=bots();if(chosen.size()!=1||!chosen[0]->value("connected",false))throw std::runtime_error("Select one connected bot");pilotScene=J::object();}pilotView=!pilotView;pilotMenu=false;pilotCapture.clear();return;}
@@ -463,6 +575,7 @@ if(h.type=="pickerclose"){picker.open=false;return;}
 
 if(h.type=="suggest"){change(h.m,h.k,h.data);editSuggestions.clear();return;}if(h.type=="account"){target=m;logReports.clear();loadValues();return;}
 if(h.type=="module"||h.type=="exportrecovery"){pressedUntil[m]=GetTickCount64()+180;playToggle(true);
+if(m=="Lyrics"||combatCatalogMissing(m)){if(!isOpen(m))toggleOpen(m);return;}
 if(m=="CustomCommand"){sendModule(m,true);return;}
 if(m=="KitNow"||m=="WorldNow"){invoke(Hit{0,0,0,0,"send",m});return;}
 if(m=="TPA"||m=="PublicChat"||m=="PrivateChat"){invoke(Hit{0,0,0,0,"send",m});return;}
@@ -582,6 +695,6 @@ int WINAPI wWinMain(HINSTANCE inst,HINSTANCE,LPWSTR,int show){instance=inst;SetP
  }
 wcsncpy(crashPath,(configDir+L"\\crash.txt").c_str(),32767);SetUnhandledExceptionFilter(crashRecord);std::set_terminate([](){HANDLE f=CreateFileW(crashPath,GENERIC_WRITE,FILE_SHARE_READ,0,CREATE_ALWAYS,FILE_ATTRIBUTE_NORMAL,0);if(f!=INVALID_HANDLE_VALUE){const char* text="Asira Builder Inventory: C++ terminate\r\nPhase: ";DWORD n;WriteFile(f,text,(DWORD)strlen(text),&n,0);const char* phase=uiPhase;WriteFile(f,phase,(DWORD)strlen(phase),&n,0);CloseHandle(f);}ExitProcess(3);});localSchemas();try{std::ifstream f{fs::path(configDir+(offlogView?L"\\Offlog.json":L"\\Last.json"))};if(f){f>>prefs;values=prefs.value("values",J::object());values.erase("Login");if(!prefs.value("animation66",false)){values["ClickGUI"]["Animation"]="Slide";values["ClickGUI"]["Expand Duration"]=140;prefs["animation66"]=true;}if(prefs.contains("localEnabled")&&prefs["localEnabled"].is_object())for(auto it=prefs["localEnabled"].begin();it!=prefs["localEnabled"].end();++it)if(it.value().is_boolean()&&localDefs.count(it.key()))localOn[it.key()]=it.value().get<bool>();base=prefs.value("server",base);if(base.find("mcbot-production-b2fb.up.railway.app")!=std::string::npos||base.rfind("ttps://",0)==0)base="https://mcbot-asira.up.railway.app";}}catch(...){}auto savedFontFile=prefs.value("fontFile",std::string());loadFontFile(resourceFile(4,L"Mojangles.ttf"),false);if(!savedFontFile.empty())loadFontFile(wide(savedFontFile),false);for(auto drive:{L"C:",L"D:",L"E:"}){std::wstring f=std::wstring(drive)+L"\\XboxGames\\Minecraft for Windows\\Content\\data\\fonts\\Mojangles.ttf";if(fs::exists(f)){loadFontFile(f,false);break;}}if(prefs.contains("wallpaper"))wallpaper=readWallpaper(wide(prefs["wallpaper"].get<std::string>()));if(!wallpaper)wallpaper=readWallpaper(resourceFile(3,L"default.png"));atlas.reset(Bitmap::FromFile(resourceFile(2,L"items.png").c_str()));
 http=WinHttpOpen(L"Asira-Native/6",WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,WINHTTP_NO_PROXY_NAME,WINHTTP_NO_PROXY_BYPASS,0);WinHttpSetTimeouts(http,8000,8000,12000,12000);
-WNDCLASSEXW wc{};wc.cbSize=sizeof(wc);wc.hInstance=inst;wc.lpfnWndProc=wndproc;wc.lpszClassName=L"AsiraNative";wc.hCursor=LoadCursor(0,IDC_ARROW);wc.hIcon=wc.hIconSm=LoadIconW(inst,MAKEINTRESOURCEW(1));RegisterClassExW(&wc);hwnd=CreateWindowExW(WS_EX_ACCEPTFILES,wc.lpszClassName,L"Asira — Builder Inventory",WS_OVERLAPPEDWINDOW|WS_CLIPCHILDREN,CW_USEDEFAULT,CW_USEDEFAULT,1500,930,0,0,inst,0);ShowWindow(hwnd,show);UpdateWindow(hwnd);std::thread network(worker);MSG msg;while(GetMessageW(&msg,0,0,0)>0){if(editWnd&&msg.hwnd==editWnd&&msg.message==WM_KEYDOWN&&(msg.wParam==VK_ESCAPE||msg.wParam==VK_RETURN&&(!(GetWindowLongPtrW(editWnd,GWL_STYLE)&ES_MULTILINE)||(GetAsyncKeyState(VK_CONTROL)&0x8000)))){bool send=editing.m=="HUDIGNGPT"&&msg.wParam==VK_RETURN;commitEdit();if(send)invoke(Hit{0,0,0,0,"aisend"});InvalidateRect(hwnd,0,FALSE);continue;}TranslateMessage(&msg);DispatchMessageW(&msg);}running=false;WinHttpCloseHandle(http);if(network.joinable())network.join();return 0;}
+WNDCLASSEXW wc{};wc.cbSize=sizeof(wc);wc.hInstance=inst;wc.lpfnWndProc=wndproc;wc.lpszClassName=L"AsiraNative";wc.hCursor=LoadCursor(0,IDC_ARROW);wc.hIcon=wc.hIconSm=LoadIconW(inst,MAKEINTRESOURCEW(1));RegisterClassExW(&wc);hwnd=CreateWindowExW(WS_EX_ACCEPTFILES,wc.lpszClassName,L"Asira — Combat & Lyrics 2",WS_OVERLAPPEDWINDOW|WS_CLIPCHILDREN,CW_USEDEFAULT,CW_USEDEFAULT,1500,930,0,0,inst,0);ShowWindow(hwnd,show);UpdateWindow(hwnd);std::thread network(worker);MSG msg;while(GetMessageW(&msg,0,0,0)>0){if(editWnd&&msg.hwnd==editWnd&&msg.message==WM_KEYDOWN&&(msg.wParam==VK_ESCAPE||msg.wParam==VK_RETURN&&(!(GetWindowLongPtrW(editWnd,GWL_STYLE)&ES_MULTILINE)||(GetAsyncKeyState(VK_CONTROL)&0x8000)))){bool send=editing.m=="HUDIGNGPT"&&msg.wParam==VK_RETURN;commitEdit();if(send)invoke(Hit{0,0,0,0,"aisend"});InvalidateRect(hwnd,0,FALSE);continue;}TranslateMessage(&msg);DispatchMessageW(&msg);}running=false;WinHttpCloseHandle(http);if(network.joinable())network.join();return 0;}
 
 

@@ -20,7 +20,7 @@ module.exports = {
     const b = this.bot;
     this.meleeState = '待機';
     if (!this.config.killaura || b.dead || this.paused || this.paOwnsHand(enemy)) return false;
-    if (b.handUse || b.actionHandBusy || this.consumeTask || this.needsFood()) {
+    if (b.handUse || b.actionHandBusy || b.urgentOffhandPending || this.consumeTask || this.needsFood()) {
       this.meleeState = '手の操作・食事を優先';
       return false;
     }
@@ -52,7 +52,7 @@ module.exports = {
       }
       await hand.settled(b, signal, 'combat');
       const current = b.actors.get(String(enemy.id));
-      if (!current || signal?.aborted || this.paused || b.manualInventoryBusy || this.paOwnsHand(current) || !this.config.killaura || b.handUse || this.needsFood() || !require('../targeting/tactics').eligible(this, current) || b.entity.position.distanceTo(current.position) > this.config.range || !this.canSeeEnemy(current) || !b.name(b.items[b.quickBarSlot]).endsWith('_sword')) return false;
+      if (!current || signal?.aborted || this.paused || b.manualInventoryBusy || b.urgentOffhandPending || this.paOwnsHand(current) || !this.config.killaura || b.handUse || this.needsFood() || !require('../targeting/tactics').eligible(this, current) || b.entity.position.distanceTo(current.position) > this.config.range || !this.canSeeEnemy(current) || !b.name(b.items[b.quickBarSlot]).endsWith('_sword')) return false;
       if (this.config.rotateKA !== false) b.lookAt(this.aimAtEnemy(current), false);
       if (b.attack(current) === false) return false;
       this.lastAttack = Date.now();
@@ -74,6 +74,16 @@ module.exports = {
     return !!this.aimAtEnemy(enemy);
   },
   combatSword() {
-    return this.bot.list().filter(i => i.slot < 9 && i.name.endsWith('_sword')).sort((a, b) => equipment.rank(this.bot, b) - equipment.rank(this.bot, a))[0] || equipment.best(this.bot, '_sword');
+    const b = this.bot;
+    let best = null, rank = -Infinity;
+    for (const item of b.list()) {
+      if (item.slot >= 9 || !item.name.endsWith('_sword')) continue;
+      const score = equipment.rank(b, item);
+      if (score > rank || score === rank && item.slot === b.quickBarSlot) {
+        best = item;
+        rank = score;
+      }
+    }
+    return best || equipment.best(b, '_sword');
   }
 };

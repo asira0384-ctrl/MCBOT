@@ -16,3 +16,35 @@ test('public chat remains compatible with the old text protocol',()=>{const para
 test('greeter exposes a missing target and its test sends a leading mention without affecting automatic cooldown',()=>{const sent=[],m={names:new Map([[1,'Bot1']]),workers:new Map([[1,{bot:{connected:true,config:{host:'local',port:19132},chat:text=>{sent.push(text);return true;}}}]])};const off=new FleetGreetings(m,{env:{}});assert.match(off.status(),/OFF/);assert.throws(()=>off.test(1),/GREET_TARGET_ID/);const g=new FleetGreetings(m,{env:{GREET_TARGET_ID:'Asira'},choose:()=>0});assert.match(g.status(),/対象ID: Asira/);g.test(1);g.handle(1,{type:'raw',message:'[+] Asira'});assert.equal(sent.length,2);assert(sent.every(text=>/^@Asira \| .* \| [A-Za-z0-9]{10}$/.test(text)));assert.equal(g.snapshot().lastEvent.kind,'join');});
 test('greeter processes the observed raw join/leave and space-containing public chat lines',()=>{assert.equal(event({type:'raw',message:'[+] RyExDrQzHy'},'RyExDrQzHy'),'join');assert.equal(event({type:'raw',message:'[-] Doorplaysmmc'},'Doorplaysmmc'),'leave');assert.equal(event({type:'raw',message:'Hatsun miku7342 » what?'},'Hatsun miku7342'),'chat');});
 test('greeter reads normalized wrapped and translated chat, and IGN join/leave messages',()=>{assert.equal(event({type:'translation',message:'chat.type.text',parameters:['Asira','hello']},'Asira'),'chat');assert.equal(event({type:'raw',message:'Asira\u200b❯hi'},'Asira'),'chat');assert.equal(event({type:'raw',message:'<:Check:867257749662466088> `Nova dk mod5116 decided to join us for some PvP.`'},'Nova dk mod5116'),'join');assert.equal(event({type:'raw',message:'<:XX:867258107040890883> `Nova dk mod5116 had enough PvP for now.`'},'Nova dk mod5116'),'leave');});
+
+test('an offline selected bot does not block manual messages from online bots',t=>{
+ const {b,packets}=adapter(t);
+ const manager=new Manager({bot:()=>({}),data:{},save(){}});
+ t.after(()=>clearTimeout(manager.chatTimer));
+ manager.workers=new Map([[2,{bot:b}]]);
+ const result=manager.chatRequests([1,2],'visible');
+ assert.deepEqual(result.map(r=>r.ok),[false,true]);
+ assert.equal(packets.at(-1).params.message,'visible');
+});
+
+test('all fifteen connected bots on one server produce one manual chat send',t=>{
+ const manager=new Manager({bot:()=>({}),data:{},save(){}});
+ t.after(()=>clearTimeout(manager.chatTimer));
+ const sent=[];
+ manager.workers=new Map(Array.from({length:15},(_,i)=>[i+1,{bot:{connected:true,config:{host:'example',port:19132},chat:text=>sent.push([i+1,text])}}]));
+ const result=manager.chatRequests([...manager.workers.keys()],'one announcement',null,{onePerServer:true});
+ assert.deepEqual(sent,[[1,'one announcement']]);
+ assert.equal(result.filter(r=>r.skipped).length,14);
+ manager.workers.get(1).bot.connected=false;
+ manager.chatRequests([...manager.workers.keys()],'still online',null,{onePerServer:true});
+ assert.deepEqual(sent.at(-1),[2,'still online']);
+});
+
+test('a public echo can confirm the manual send after another message was dispatched',()=>{
+ const delivery=require('../../model/chat/delivery/chat-delivery');
+ const bot={username:'Test'};
+ delivery.sent(bot,'public','manual',null,null,true);
+ delivery.sent(bot,'public','automatic');
+ delivery.observe(bot,{type:'chat',source_name:'Test',message:'manual'});
+ assert.equal(delivery.snapshot(bot).status,'echoed');
+});

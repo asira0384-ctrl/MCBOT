@@ -148,6 +148,12 @@ class WebControl{
   this.headers(res);
   try{
    const url=new URL(req.url,'http://localhost');let pathname=url.pathname;
+   if(pathname==='/health/modules'){
+    const {catalog}=require('../../desktop/bridge/desktop-modules');
+    const modules=['Lyrics','AnchorAura','AutoCity','AutoTrap'].filter(name=>Object.hasOwn(catalog,name));
+    const ok=!this.closed&&this.ready()&&modules.length===4;
+    this.json(res,ok?200:503,{ok,modules});return;
+   }
    if(pathname==='/health'){const ready=!this.closed&&this.ready();this.json(res,ready?200:503,{ok:!!ready});return;}
    if(!this.enabled)throw fail(404,'Web管理はOFFです');
    if(req.method==='GET'&&['/assets/items.png','/assets/items.json'].includes(pathname)){const file=path.join(__dirname,'..',pathname.endsWith('.png')?'items.png':'items.json');if(!fs.existsSync(file))throw fail(404,'アイテム画像が未配置です');res.writeHead(200,{'Content-Type':pathname.endsWith('.png')?'image/png':'application/json; charset=utf-8'});res.end(fs.readFileSync(file));return;}
@@ -199,7 +205,7 @@ class WebControl{
      this.json(res,200,await require('../../desktop/bridge/pilot-scene').snapshot(this.manager,ids[0],url.searchParams.get('packed')==='1'));return;
     }
     if(route==='catalog'&&req.method==='GET'){this.json(res,200,{catalog:require('../../desktop/bridge/desktop-modules').catalog});return;}
-    if(route==='state'&&req.method==='GET'){this.renew(req,res,session);this.json(res,200,{...this.snapshot(),desktopModules:require('../../desktop/bridge/desktop-modules').snapshot(this.manager),xboxFriends:Object.fromEntries([...this.manager.names.keys()].map(id=>[id,this.manager.xboxFriends.snapshot(id)])),protocolSelections:Object.fromEntries([...this.manager.names.keys()].map(id=>[id,this.manager.store.bot(id).builderVersion||""])),builderStatus:Object.fromEntries([...this.manager.names.keys()].map(id=>[id,require('../../model/world/autobuilder/builder').status(id)])),csrf:session.csrf,profile:this.publicProfile(session),isOwner:(session.discordId||session.owner)===this.owner});return;}
+    if(route==='state'&&req.method==='GET'){this.renew(req,res,session);this.json(res,200,{...this.snapshot(),combatCatalogReady:true,desktopModules:require('../../desktop/bridge/desktop-modules').snapshot(this.manager),xboxFriends:Object.fromEntries([...this.manager.names.keys()].map(id=>[id,this.manager.xboxFriends.snapshot(id)])),protocolSelections:Object.fromEntries([...this.manager.names.keys()].map(id=>[id,this.manager.store.bot(id).builderVersion||""])),builderStatus:Object.fromEntries([...this.manager.names.keys()].map(id=>[id,require('../../model/world/autobuilder/builder').status(id)])),csrf:session.csrf,profile:this.publicProfile(session),isOwner:(session.discordId||session.owner)===this.owner});return;}
     if(route==='module'&&req.method==='POST'){this.mutate(req,session);const data=await body(req,65536);const result=await this.once(req,session,()=>require('../../desktop/bridge/desktop-modules').apply(this,session,data));this.json(res,200,{...result,desktopModules:require('../../desktop/bridge/desktop-modules').snapshot(this.manager)});this.requestPump();return;}
     if(!['map','maps','circle','inventory','equip','command','auth','logout','game-ai','ai-debug','restock','chat','accounts','account'].includes(route))throw fail(404,'デスクトップ操作がありません');
     pathname='/api/'+route;
@@ -241,7 +247,7 @@ class WebControl{
    if(pathname==='/api/command'){const data=await body(req);const result=await this.once(req,session,()=>this.command(data));this.json(res,200,result);return;}
    if(pathname==='/api/messaging'){const data=await body(req,128*1024),result=await this.once(req,session,()=>{const ids=this.targets(data.target),settings=require('../../model/chat/greetings/messaging').configure(this.manager,ids,data.section,data.settings||{});this.record(ids,'チャット設定: '+data.section);return {ok:true,settings,result:'選択したBotへ設定を保存しました。'+(data.section==='greeting'&&settings.delivery==='all'?'グリーターは各Botが1回ずつ送信します':'自動通知は1体ずつ担当します')};});this.json(res,200,result);this.requestPump();return;}
    if(pathname==='/api/chat'){
-    const data=await body(req),result=await this.once(req,session,async()=>{const ids=this.targets(data.target);if(!['public','whisper'].includes(data.type))throw fail(400,'送信先を選んでください');const results=[];for(const id of ids){try{results.push({id,ok:true,result:data.type==='public'?this.manager.say(String(id),data.message):this.manager.whisper(String(id),data.recipient,data.message)});}catch(e){results.push({id,ok:false,result:e.message});}}this.record(ids,data.type==='public'?'公開チャット':'tell');return {ok:results.every(r=>r.ok),result:results.map(r=>`Bot${r.id}: ${r.result}`).join('\n')};});this.json(res,200,result);return;
+    const data=await body(req),result=await this.once(req,session,async()=>{const ids=this.targets(data.target);if(!['public','whisper'].includes(data.type))throw fail(400,'送信先を選んでください');const results=this.manager.chatRequests(ids,data.message,data.type==='public'?null:data.recipient??'',{onePerServer:true});this.record(ids,data.type==='public'?'公開チャット':'tell');return {ok:results.some(r=>r.ok),results,result:results.filter(r=>!r.skipped).map(r=>`Bot${r.id}: ${r.result}`).join('\n')};});this.json(res,200,result);return;
    }
    if(pathname==='/api/restock'){
     const data=await body(req),result=await this.once(req,session,async()=>{const ids=this.targets(data.target);if(ids.length!==1||typeof data.approve!=='boolean')throw fail(400,'対象と許可・見送りを選んでください');const r=this.manager.worker(ids[0]).runtime;const message=r.restock.decide(String(data.id||''),data.approve);this.record(ids,data.approve?'今回の補充を許可':'今回の補充を見送り');return {ok:true,result:message};});this.json(res,200,result);return;

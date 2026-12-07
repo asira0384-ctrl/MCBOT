@@ -62,6 +62,7 @@ async function dig(bot,block,signal,preferredTool,options={}){
     state.elapsedMs=elapsed;state.remainingMs=Math.max(0,breakMs-elapsed);
     if(!predicted&&elapsed>=breakMs){
      guard();
+     options.whileBreaking?.();
      const currentHeld=bot.items[bot.quickBarSlot];state.completion=completion(bot,currentHeld);predicted=true;state.phase='confirming';state.predictedAt=Date.now();
      // Stack-authoritative peers require the prediction and durability request
      // in one input frame. Legacy-inventory peers process block prediction only.

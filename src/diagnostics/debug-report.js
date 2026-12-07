@@ -25,6 +25,10 @@ function report(manager,ids){
    packets:packets(exit?.packets),requests:exit?.requests,evidence:exit?.evidence,packetIssue:exit?.issue,rejectedBlockActions:b?.rejectedBlockActions||0,runtimeErrors:w?.runtime?.featureErrors});
   row.xboxFriends=clean(manager.xboxFriends?.diagnostics?.(id)||null);
   row.selectedVersion=s.builderVersion||'auto';
+  if(b){
+   const delivery=require('../../model/chat/delivery/chat-delivery').snapshot(b);
+   row.chat={queue:b.chatQueue?.snapshot(),delivery:delivery&&{type:delivery.type,status:delivery.status,at:delivery.at,error:delivery.status==='rejected'?'server-rejected':delivery.error}};
+  }
   if(b)row.inventory=clean({mode:b.inventoryMode,serverAuthoritative:b.serverAuthoritativeInventory,fallbackToStack:!!b.inventoryFallbackStack,open:b.inventoryOpenState,last:b.lastStackResponse,resyncs:b.inventoryResyncs,trace:b.inventoryTrace});
   row.connectionResult=clean(manager.connectionResults?.get(id)||null);
   if(b?.config?.world)row.friendWorldTransport=clean({phase:b.connectionPhase,transport:b.client?.options?.transport,signalling:b.client?.options?.nethernet?.signalling,packetCounts:b.packetCounts,legacyTransport:b.legacyTransportLog,errorCode:b.nethernetErrorCode,lastDisconnect:b.lastDisconnect});
@@ -35,6 +39,6 @@ function report(manager,ids){
   }
   return row;
  });
- return {format:'asira-debug-v1',build:'7.18',processCrash:clean(require('./join-journal').crash(manager.store)),dependencies:{bedrockProtocol:require('bedrock-protocol/package.json').version,minecraftData:require('minecraft-data/package.json').version,prismarineChunk:require('prismarine-chunk/package.json').version},generatedAt:new Date().toISOString(),summary:{selected:rows.length,connected:rows.filter(r=>r.connected).length,mining:rows.filter(r=>r.running).length},bots:rows};
+ return {format:'asira-debug-v1',build:'7.18',chatRevision:'fleet-2',chatRequests:(manager.chatRequestsLog||[]).map(row=>({...row,results:row.results.filter(r=>ids.includes(r.id))})).filter(row=>row.results.length),processCrash:clean(require('./join-journal').crash(manager.store)),dependencies:{bedrockProtocol:require('bedrock-protocol/package.json').version,minecraftData:require('minecraft-data/package.json').version,prismarineChunk:require('prismarine-chunk/package.json').version},generatedAt:new Date().toISOString(),summary:{selected:rows.length,connected:rows.filter(r=>r.connected).length,mining:rows.filter(r=>r.running).length},bots:rows};
 }
 module.exports={report,clean};

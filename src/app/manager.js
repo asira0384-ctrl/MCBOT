@@ -40,7 +40,7 @@ class Manager{
   bot.on('error',e=>{if(!current())return;if(e.code==='TERRAIN_DECODE'){worker.missing=e.message;worker.miningPhase='terrain-wait';this.trace(id,e.message);return;}worker.stop();const detail=require('../auth/auth-network').details(e);if(detail)this.trace(id,detail);const message=require('../auth/auth-diagnostics').message(e)||detail|| (e.message==='Connect timed out'?`サーバーへのUDP接続がタイムアウトしました (${bot.config.host}:${bot.config.port})。${bot.connectionPhase.includes('UDP')?'Microsoft認証後の通信で止まっています。':'認証・接続の段階を確認してください。'}`:e.message);this.connectionResults.set(id,{state:'failed',phase:bot.connectionPhase,at:Date.now(),error:message});this.trace(id,`接続失敗 [${bot.connectionPhase}]: ${message}`);this.notice(id,`${message} [段階: ${bot.connectionPhase}]`);if(!bot.connected)queueMicrotask(()=>{if(current()&&!bot.ended)bot.disconnect();});});
   bot.on('end',()=>{clearTimeout(watchdog);if(!current())return;const exited=this.store.bot(id);exited.lastConnectionExit={kind:bot.localExit?.kind||(bot.loggingOut?'local':'server-or-network'),reason:(String(bot.localExit?.reason||bot.lastDisconnect||this.connectionResults.get(id)?.error||'切断理由パケットなし')+(/corrupt/i.test(bot.lastDisconnect||'')?' / 最終送信: '+require('../diagnostics/packet-safety').lastLabel(bot)+' / protocol '+(bot.client?.options?.version||'unknown'):'' )).slice(0,300),packets:require('../diagnostics/packet-safety').exitPackets(bot).packets,packetIssue:require('../diagnostics/packet-safety').exitPackets(bot).issue,requests:require('../diagnostics/packet-safety').exitPackets(bot).requests,evidence:require('../diagnostics/packet-safety').exitPackets(bot).evidence,at:Date.now()};this.store.save();this.rememberDiagnostic(id);attempt.active=false;this.auth.delete(id);this.attempts.delete(id);worker.stop();worker.mode='disconnected';const last=this.connectionResults.get(id);if(last?.state!=='cancelled')this.connectionResults.set(id,{state:'failed',phase:last?.phase||bot.connectionPhase,at:Date.now(),error:last?.error||bot.lastDisconnect||'サーバーが接続を終了しました（切断理由パケットなし）'});this.trace(id,`切断: ${bot.lastDisconnect||'切断理由のパケットはありません'}。最終受信から${bot.lastPacketAt?Math.round((Date.now()-bot.lastPacketAt)/1000):'不明'}秒`);this.notice(id,'接続が切れました。接続維持の設定を確認します',{game:false});if(!bot.loggingOut&&!attempt.transferring)this.connectionKeeper?.lost(id);});
   bot.on('spawn',()=>{if(!current())return;this.connectionKeeper?.connected(id);this.connectionResults.set(id,{state:'spawned',phase:'初期ワールドのspawn受信。本ワールド到着は未確認',at:Date.now(),error:null});if(!bot.onlineAnnounced){bot.onlineAnnounced=true;bot.chat(require('../../model/chat/delivery/chat-output').automatic('オンラインになりました！'),false,{log:'connection'});}clearTimeout(watchdog);this.auth.delete(id);this.notice(id,`${bot.username} の接続先でspawnを受信しました。本ワールドへの到着は未確認です。messagesでサーバー案内を確認できます`);});
-  bot.on('chat',p=>{if(!current())return;if(require('../../model/player/coordinates/coordinates').gameCoordinates(this,id,p))return;if(current())try{this.greetings.handle(id,p);}catch(e){this.trace(id,'グリーター送信失敗: '+e.message);}const input=require('../../model/chat/delivery/chat-input'),ai=input.aiChat(p);if(ai){require('../../model/chat/ai/game-ai').handle(this,worker,p,ai).catch(e=>this.trace(id,'AI処理エラー: '+e.message));return;}if(/!ai/i.test(input.textOf(p))||p.parameters?.some(v=>/!ai/i.test(String(v))))require('../../model/chat/ai/game-ai').debug(this,id,'解析失敗','発言者またはチャット形式を判別できません ('+p.type+')');const parsed=input.publicChat(p);if(!parsed?.message.startsWith('!'))return;const profile=bot.players.get(norm(parsed.name));const verified={...p,type:'chat',source_name:parsed.name,message:parsed.message,xuid:p.xuid||profile?.xuid};if(!this.store.authorized(verified,bot.players))return;p=verified;
+  bot.on('chat',p=>{if(!current())return;if(require('../../model/player/coordinates/coordinates').gameCoordinates(this,id,p))return;if(current())try{this.greetings.handle(id,p);}catch(e){this.trace(id,'グリーター送信失敗: '+e.message);}const input=require('../../model/chat/delivery/chat-input'),ai=input.aiChat(p);if(ai){require('../../model/chat/ai/game-ai').handle(this,worker,p,ai).catch(e=>this.trace(id,'AI処理エラー: '+e.message));return;}if(/[!?]ai/i.test(input.textOf(p))||p.parameters?.some(v=>/[!?]ai/i.test(String(v))))require('../../model/chat/ai/game-ai').debug(this,id,'解析失敗','発言者またはチャット形式を判別できません ('+p.type+')');const parsed=input.publicChat(p);if(!parsed?.message.startsWith('!'))return;const profile=bot.players.get(norm(parsed.name));const verified={...p,type:'chat',source_name:parsed.name,message:parsed.message,xuid:p.xuid||profile?.xuid};if(!this.store.authorized(verified,bot.players))return;p=verified;
    const k=`${p.xuid}:${p.message}`;const now=Date.now();if(now-(this.seen.get(k)||0)<1500)return;this.seen.set(k,now);for(const[k,t]of this.seen)if(now-t>10000)this.seen.delete(k);
    const parts=p.message.slice(1).trim().split(/\s+/);const command=parts.shift(),target=parts.shift();if(!target)return;
    this.execute(target,[command,...parts].join(' '),'game').then(result=>bot.chat(result.slice(0,220))).catch(e=>bot.chat(e.message));
@@ -87,8 +87,36 @@ class Manager{
   return `Bot${id}: ${w.bot.connectionPhase}。認証済みならコードは発行されません。connectを繰り返さず、接続結果を待ってください`;
  }
  worker(id){const w=this.workers.get(id);if(!w||!w.bot.connected)throw Error(`Bot${id}は未接続です`);return w;}
- say(target,text){const ids=this.targets(String(target)),message=require('../../model/chat/delivery/chat-output').message(text),workers=ids.map(id=>this.worker(id));const result=workers.map(w=>`Bot${w.id}: `+(w.bot.chat(require('../../model/chat/delivery/chat-suffix').apply(this.store.bot(w.id),message),false,{dedupeMs:5000,manual:true})===false?'同じ文が待機中、または送信間隔のため未送信です':'公開チャットの送信を要求しました（サーバーの表示は未確認）'));return result.join('\n');}
- whisper(target,recipient,text){const helpers=require('../../model/chat/delivery/chat-output'),name=helpers.name(recipient),message=helpers.message(text),ids=this.targets(String(target)),workers=ids.map(id=>this.worker(id));for(const w of workers)w.bot.whisper(name,require('../../model/chat/delivery/chat-suffix').apply(this.store.bot(w.id),message,true));return `${name}へのtell送信を要求しました（Bot ${ids.join(', ')}）。サーバーの受理と相手への表示は別に確認します`;}
+ chatRequests(ids,text,recipient=null,{onePerServer=false}={}){
+  const output=require('../../model/chat/delivery/chat-output'),suffix=require('../../model/chat/delivery/chat-suffix');
+  const message=output.message(text),name=recipient===null?null:output.name(recipient);
+  const speakers=new Map();
+  const selected=onePerServer?[...new Set(ids)].sort((a,b)=>Number(a)-Number(b)):ids;
+  const results=selected.map(id=>{
+   const bot=this.workers.get(id)?.bot;
+   if(!bot?.connected||bot.ended||bot.loggingOut)return {id,ok:false,result:'未接続または切断中'};
+   const endpoint=`${bot.config?.host||this.names?.get(id)||'minecraft'}:${bot.config?.port||19132}`;
+   if(onePerServer&&speakers.has(endpoint))return {id,ok:false,skipped:true,result:'同じ接続先へはBot'+speakers.get(endpoint)+'が送信'};
+   if(onePerServer)speakers.set(endpoint,id);
+   const payload=suffix.apply(this.store.bot(id),message,!!name);
+   try{
+    let accepted;
+    if(name){
+     bot.chatQueue??=new(require('../../model/chat/delivery/chat-queue').ChatQueue)(bot);
+     accepted=bot.chatQueue.enqueueTell(name,payload);
+    }else accepted=bot.chat(payload,false,{dedupeMs:0,manual:true});
+    return {id,ok:accepted!==false,result:accepted===false?'送信待機枠が満杯です':(name?'tell':'公開チャット')+'を受け付けました（待機がある場合は順に送信）'};
+   }catch{
+    return {id,ok:false,result:'Botの送信処理でエラーが発生しました'};
+   }
+  });
+  this.chatRequestsLog??=[];
+  this.chatRequestsLog.push({at:Date.now(),type:name?'whisper':'public',selected:ids.length,results});
+  if(this.chatRequestsLog.length>20)this.chatRequestsLog.shift();
+  return results;
+ }
+ say(target,text){return this.chatRequests(this.targets(String(target)),text).map(r=>`Bot${r.id}: ${r.result}`).join('\n');}
+ whisper(target,recipient,text){return this.chatRequests(this.targets(String(target)),text,recipient??'').map(r=>`Bot${r.id}: ${r.result}`).join('\n');}
  async shutdown(){if(this.shuttingDown)return;this.shuttingDown=true;this.connectionKeeper?.stop();clearTimeout(this.chatTimer);for(const timer of this.transferTimers.values())clearTimeout(timer);await Promise.allSettled([...this.workers.values()].map(async w=>{w.runtime?.stop();w.stop();await w.bot.logout('バイバイ！');}));await this.destroy();}
  async execute(target,text,origin='discord',singleId){const ids=singleId===undefined?this.targets(String(target)):[singleId];text=text.trim().replace(/^(ka|ca|pa|anticrystal|autototem|autoslot|armor)(on|off)$/iu,'$1 $2');let [cmd,...args]=text.split(/\s+/);cmd=cmd?.toLowerCase();cmd=({offhand:'autototem',ka:'killaura',ca:'crystalaura',pa:'pistoncrystal',autoeat:'heal',armor:'gear',hunt:'attackall',feet:'feettrap',obsidianfarm:'obsidianFarm',noslow:'noSlow'})[cmd]||cmd;if(!cmd)throw Error('コマンドを入力してください');
   if(origin==='game'&&['login','account','friend','restock','drop','swap','attackall','hunt','assist','connect','disconnect','clear-recovery','diagnose','debug','say','w','tell','greeter','movement','connection','enemy','log'].includes(cmd))throw Error('この操作はDiscordから行ってください');

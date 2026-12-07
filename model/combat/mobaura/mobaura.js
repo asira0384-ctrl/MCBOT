@@ -2,7 +2,7 @@
 const equipment=require('../../inventory/equipment/equipment'),hand=require('../../inventory/items/hand'),{lineOfSight}=require('../../../src/bedrock/actors');
 const livingTypes=new Set(['hostile','animal','passive','ambient','water_creature','mob']);
 function entry(bot,a){if(!a||a.player||a.dimension!==bot.dimensionId||!a.position||String(a.id)===String(bot._runtimeEntityId))return null;const name=String(a.name||'').replace(/^minecraft:/,'');if(/crystal|projectile|arrow|fireball|armor_stand/.test(name))return null;const e=bot.registry?.entitiesByName?.[name];if(['piglin','piglin_brute','magma_cube'].includes(name))return {type:'hostile',height:e?.height||1.8};return e&&livingTypes.has(e.type)?e:null;}
-function target(bot,config,range=config.chaseRange??Math.max(12,config.range||4)){
+function target(bot,config,range=config.chaseRange??config.range??4){
  if(!bot.entity)return null;let nearest=null,nearestDistance=Number(range)||4;
  for(const a of bot.actors?.values()||[]){const e=entry(bot,a);if(!e||config.skip?.(a)||config.targets!=='All Mobs'&&e.type!=='hostile')continue;const distance=a.position.distanceTo(bot.entity.position);if(distance<=nearestDistance){nearest=a;nearestDistance=distance;}}
  return nearest;

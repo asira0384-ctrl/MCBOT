@@ -6,13 +6,13 @@ function inHole(bot,enemy){const p=enemy.position.floored();return air(bot.block
 function buried(bot,enemy){const p=enemy.position.offset(0,.5,0);return contains(bot.blockAt(p),p);}
 function ownClear(runtime,point){const b=runtime.bot;if(b.health===null||b.health<16||point.distanceTo(b.entity.position)<3)return false;const realm=b.config;for(const w of runtime.manager.workers?.values()||[]){const other=w.bot;if(other===b||!other.connected||other.dimensionId!==b.dimensionId||other.config?.host!==realm?.host||other.config?.port!==realm?.port)continue;const distance=other.entity?.position.distanceTo(point);if(distance<3.5||distance<8&&other.health!==undefined&&other.health<12)return false;}return true;}
 function crystalBase(bot,enemy,runtime){
- const p=enemy.position.floored(),options=[];
+ const p=enemy.position.floored(),options=[],actors=[...(bot.actors?.values()||[])].filter(a=>a.player||/end(?:er)?_crystal/.test(a.name));
  for(let x=-3;x<=3;x++)for(let z=-3;z<=3;z++)for(const y of [-1,0]){
   const q=p.offset(x,y,z),base=bot.blockAt(q),center=q.offset(.5,1,.5);
   if(!base||!['obsidian','bedrock'].includes(base.name)||!air(bot.blockAt(q.offset(0,1,0)))||!air(bot.blockAt(q.offset(0,2,0)))||!bot.reach(base)||!rayClear(bot,bot.entity.position.offset(0,1.62,0),facePoint(base,1),{ignore:[q]})||center.distanceTo(enemy.position)>4)continue;
   if(runtime?.crystals?.failedBases?.get(`${q.x},${q.y},${q.z}`)>Date.now())continue;
   if(runtime&&!ownClear(runtime,center))continue;
-  const occupied=[...(bot.actors?.values()||[])].some(a=>(a.player||/end(?:er)?_crystal/.test(a.name))&&Math.abs(a.position.x-center.x)<.8&&Math.abs(a.position.z-center.z)<.8&&a.position.y<center.y+2&&a.position.y+1.8>center.y);
+  const occupied=actors.some(a=>Math.abs(a.position.x-center.x)<.8&&Math.abs(a.position.z-center.z)<.8&&a.position.y<center.y+2&&a.position.y+1.8>center.y);
   if(occupied)continue;
   // Prefer close target exposure, farther self distance, and a reachable face.
   const score=center.distanceTo(enemy.position)*3-Math.min(6,center.distanceTo(bot.entity.position))*.5+(runtime&&!lineOfSight(bot,center.offset(0,.5,0))?3:0);
@@ -52,14 +52,16 @@ class CrystalCombat{
  async rotate(b,position,force,pa=false,signal){const key=pa?'rotatePA':'rotateCA';if(this.runtime.config[key]!==false){b.lookAt(position,force);const delay=this.runtime.config[pa?'rotateDelayPA':'rotateDelayCA']||0;if(delay>0)await require('node:timers/promises').setTimeout(delay,undefined,{signal});}}
  async crystalTick(enemy,signal,base){
   const b=this.bot,r=this.runtime,now=Date.now();this.lastAction=null;
+  if(b.urgentOffhandPending||signal?.aborted)return false;
   const crystals=[...(b.actors?.values()||[])].filter(a=>/end(?:er)?_crystal/.test(a.name)&&a.position.distanceTo(enemy.position)<=4&&a.position.distanceTo(b.entity.position)<=(r.config.blockReach||5)&&ownClear(r,a.position)&&lineOfSight(b,a.position.offset(0,.5,0))).map(a=>({a,blast:blastScore(r,a.position,enemy)})).filter(v=>v.blast).sort((a,c)=>c.blast.score-a.blast.score).map(v=>v.a);
   if(crystals.length&&this.boost?.crystalId===String(crystals[0].id))return false;
   if(crystals.length&&now-this.lastBreak>=(r.config.crystalBreakDelay??50)){
    if(signal?.aborted||b.handUse)return false;await this.rotate(b,crystals[0].position.offset(0,.5,0),false,false,signal);
-   if(b.attack(crystals[0])===false)return false;this.lastBreak=now;this.pendingCrystal=null;this.state='Crystal起爆要求';this.lastAction='break';return true;
+   if(signal?.aborted||b.urgentOffhandPending||!b.actors.has(String(crystals[0].id))||!ownClear(r,crystals[0].position)||b.attack(crystals[0])===false)return false;this.lastBreak=now;this.pendingCrystal=null;this.state='Crystal起爆要求';this.lastAction='break';return true;
   }
   if(this.pendingCrystal){if(now-this.pendingCrystal.at<Math.max(300,Math.min(850,b.rttMs?b.rttMs*2+100:450))){this.state='Crystal受信待ち';return false;}const q=this.pendingCrystal.position.offset(-.5,-1,-.5);if(this.failedBases.size>=128)this.failedBases.clear();this.failedBases.set(`${q.x},${q.y},${q.z}`,now+1000);this.record('ca_unconfirmed',{position:q});this.baseCache=null;this.pendingCrystal=null;this.state='Crystal未受信・別の面を再確認';}
   if(b.handUse||b.actionHandBusy||signal?.aborted)return false;
+  if(now-this.lastPlace<(r.config.crystalPlaceDelay??100))return false;
   const item=b.find('end_crystal');if(!item){this.state='Crystal不足';return false;}
   let support=base||this.bestBase(enemy);
   if(!support&&b.find('obsidian')){
@@ -74,13 +76,12 @@ class CrystalCombat{
   }
   if(!support||!ownClear(r,support.position.offset(.5,1,.5))){this.state='安全で届くCrystal設置面がありません';return false;}
   if(!air(b.blockAt(support.position.offset(0,1,0)))||!air(b.blockAt(support.position.offset(0,2,0)))||!rayClear(b,b.entity.position.offset(0,1.62,0),facePoint(support,1),{ignore:[support.position]})){this.baseCache=null;this.state='CA: 設置面が変化したため再選択';return false;}
-  if(now-this.lastPlace<(r.config.crystalPlaceDelay??100))return false;
   const hand=require('../../inventory/items/hand'),lease=hand.claim(b);try{await b.equip(b.find('end_crystal').slot,signal);if(signal?.aborted||b.dead||b.handUse)return false;if(b.name(b.items[b.quickBarSlot])!=='end_crystal'){this.state='Crystalの持ち替えを再確認';return false;}
   const live=b.blockAt(support.position),point=support.position.offset(.5,1,.5),blast=blastScore(r,point,enemy);
   if(!live||!['obsidian','bedrock'].includes(live.name)||!air(b.blockAt(support.position.offset(0,1,0)))||!air(b.blockAt(support.position.offset(0,2,0)))||!ownClear(r,point)||!blast||[...b.actors.values()].some(a=>(a.player||/end(?:er)?_crystal/.test(a.name))&&Math.abs(a.position.x-point.x)<.8&&Math.abs(a.position.z-point.z)<.8&&a.position.y<point.y+2&&a.position.y+1.8>point.y)){this.baseCache=null;this.state='CA: 現在の位置・味方・設置面を再確認';return false;}
-  support=live;await this.rotate(b,support.position.offset(.5,1,.5),false,false,signal);this.pendingCrystal={at:Date.now(),position:support.position.offset(.5,1,.5)};
+  support=live;await this.rotate(b,support.position.offset(.5,1,.5),false,false,signal);if(signal?.aborted||b.urgentOffhandPending||b.blockAt(support.position)?.stateId!==support.stateId)return false;this.pendingCrystal={at:Date.now(),position:support.position.offset(.5,1,.5)};
   b.client.queue('inventory_transaction',useItem(b,'click_block',support.position,1,support.stateId));
-  this.lastPlace=Date.now();this.lastAction='place';this.placementScore={...blastScore(r,support.position.offset(.5,1,.5),enemy),position:support.position,targetFeet:enemy.position.clone(),targetRaw:enemy.rawPosition?{...enemy.rawPosition}:null,targetFrame:enemy.positionFrame||null,targetBuried:buried(b,enemy)};this.record('ca_place',this.placementScore);this.baseCache=null;this.state='Crystal設置要求';this.predict(this.pendingCrystal.position);return true;}finally{hand.release(b,lease);}
+  this.lastPlace=Date.now();this.lastAction='place';this.placementScore={...blastScore(r,support.position.offset(.5,1,.5),enemy),position:support.position,targetFeet:enemy.position.clone(),targetRaw:enemy.rawPosition?{...enemy.rawPosition}:null,targetFrame:enemy.positionFrame||null,targetBuried:buried(b,enemy)};this.record('ca_place',this.placementScore);this.baseCache=null;this.state='Crystal設置要求';return true;}finally{hand.release(b,lease);}
  }
  predict(point){
   const count=Math.min(10,Math.max(0,this.runtime.config.crystalPredict||0)),b=this.bot;

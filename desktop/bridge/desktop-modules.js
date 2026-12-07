@@ -27,7 +27,7 @@ const catalog={
  CustomCommand:{group:'Exploit',action:true,settings:[T('Command','/help')]},
  Nuke:{group:'World',settings:[T('Start X','0'),T('Start Y','1'),T('Start Z','0'),T('End X','16'),T('End Y','127'),T('End Z','16'),R('Range',5,1,6,.1),T('Blocks','all'),B('Dash',true),B('Group Mode',false),B('LavaMode',true),B('Chunk Break',false),B('ItemDrop',true),B('Scaffold',true),T('Scaffold Block','cobblestone'),R('Max Drop',64,1,64)]},
  Supply:{group:'World',cmd:'supply',settings:[]},
- Gemini:{group:'Chat',settings:[E('Access','list',['list','all']),T('Allowed Players'),T('Model','gemini-3.1-flash-lite'),T('City','Tokyo'),B('Debug',false)]},
+ Gemini:{group:'Chat',settings:[E('Access','list',['list','all']),T('Allowed Players'),T('City','Tokyo'),B('Debug',false)]},
  Greeter:{group:'Chat',settings:[T('Players'),T('Join','Hello @player!'),T('Leave'),T('Chat'),E('Delivery','all',['all','rotate'])]},
  AutoReply:{group:'Chat',settings:[T('Players'),T('Messages')]},
  ChatQueue:{group:'Chat',action:true,settings:[]},
@@ -65,8 +65,11 @@ catalog.NukerPlus={group:'World',settings:[...catalog.Nuke.settings]};
 catalog.StairsNuker={group:'World',settings:[...catalog.Nuke.settings,T('Center X','0'),T('Center Z','0'),T('Inner Radius','128'),T('Inner Y','72'),T('Tread Width','1'),T('Steps','8'),E('Slope','Rise Outward',['Rise Outward','Fall Outward']),T('Fill Block','obsidian')]};
 for(const name of ['Glide','Flight'])catalog[name]={group:'Movement',settings:[R('Speed',.1,.02,.3,.01)]};
 catalog.Flight.settings.push(B('Glide',true),R('Glide Speed',.05,.01,.15,.01));
+for(const name of require('../../model/combat/block-tactics').modules)catalog[name]={group:'Combat',settings:[R('Range',5,1,6,.1)]};
+catalog.Lyrics={group:'Chat',settings:[T('Messages'),R('Default Delay',5,0,120,.5)]};
+catalog.AdminUser={group:'Control',action:true,settings:[T('Gamertags or XUIDs','')]};
 const fail=m=>Object.assign(Error(m),{status:400});
-function validate(name,raw){const c=catalog[name];if(!c)throw fail('Unsupported module');const v={};for(const [k,t,def,lo,hi,step]of c.settings){let x=raw?.[k]??def;if(typeof x==='string'&&['Messages','Join','Leave','Chat','Allowed Players'].includes(k))x=x.replace(/\r\n/g,'\n');if(t==='range'){if(typeof x!=='number'||!Number.isFinite(x)||x<lo||x>hi)throw fail(k+' is outside its allowed range');v[k]=x;}else if(t==='checkbox'){if(typeof x!=='boolean')throw fail(k+' must be ON or OFF');v[k]=x;}else if(t==='select'){if(!lo.includes(x))throw fail(k+' must be selected');v[k]=x;}else {if(typeof x!=='string'||x.length>1000||/[\x00-\x09\x0b-\x1f]/.test(x))throw fail(k+' is invalid');v[k]=['Suffix','Messages','Join','Leave','Chat'].includes(k)?x:x.trim();}}return v;}
+function validate(name,raw){const c=catalog[name];if(!c)throw fail('Unsupported module');const v={};for(const [k,t,def,lo,hi,step]of c.settings){let x=raw?.[k]??def;if(typeof x==='string'&&['Messages','Join','Leave','Chat','Allowed Players'].includes(k))x=x.replace(/\r\n/g,'\n');if(t==='range'){if(typeof x!=='number'||!Number.isFinite(x)||x<lo||x>hi)throw fail(k+' is outside its allowed range');v[k]=x;}else if(t==='checkbox'){if(typeof x!=='boolean')throw fail(k+' must be ON or OFF');v[k]=x;}else if(t==='select'){if(!lo.includes(x))throw fail(k+' must be selected');v[k]=x;}else {if(typeof x!=='string'||x.length>(name==='Lyrics'&&k==='Messages'?23000:1000)||/[\x00-\x09\x0b-\x1f]/.test(x))throw fail(k+' is invalid');v[k]=['Suffix','Messages','Join','Leave','Chat'].includes(k)?x:x.trim();}}return v;}
 function snapshot(m){return [...m.names.keys()].map(id=>{const s=m.store.bot(id),w=m.workers.get(id),cfg={...require('../../src/app/runtime').defaults,...s.runtime},states={},values={};for(const [n,c]of Object.entries(catalog)){states[n]=c.key?!!cfg[c.key]:false;let v=values[n]={};for(const k of allowedRuntime[n]||[])v[k]=cfg[runtimeFields[k][0]];}
  Object.assign(states,{ChatSuffix:require('../../model/chat/delivery/chat-suffix').settings(s).enabled,Spam:!!s.desktopSpam?.enabled,TellSpam:!!s.desktopTellSpam?.enabled,Scaffold:s.scaffoldEnabled!==false,Supply:s.autoSupply!==false,Follow:!!s.follow?.enabled,AutoWalk:!!w?.runtime?.travel?.route&&w.runtime.travel.route.mode==='walk',ElytraFly:!!w?.runtime?.travel?.route&&w.runtime.travel.route.mode==='fly',Speed:cfg.chaseSpeed>0,Timer:cfg.straightTimer>0,AutoRespawn:s.respawn!==false,AutoKit:!!s.ignActions?.autoKit,AutoBack:!!s.ignActions?.autoBack,AutoWorld:!!s.ignActions?.autoWorld,Nuke:!!(s.nukeEnabled||w?.running||w?.startRequested),AutoEmote:!!s.cosmetic?.seconds,SkinStealer:!!s.cosmetic?.target,Greeter:!!s.greeting?.enabled,AutoReply:!!s.replies?.enabled,ChatLog:require('../../src/diagnostics/game-logs').settings(s).enabled!==false,Gemini:m.store.data.desktopAIEnabled!==false,AutoTPA:!!m.tpJobs?.[m.realm(id)]?.active&&(!m.tpJobs[m.realm(id)].ids||m.tpJobs[m.realm(id)].ids.includes(id))});
  for(const n of ['Circle','Orbit']){const c=m.circles?.[m.realm(id)];states[n]=!!c&&!!c.orbit===(n==='Orbit')&&!c.excluded.has(id);if(c)values[n]={Center:c.centerMode||'Player',Target:c.name||'',X:String(c.x??0),Y:String(c.y??64),Z:String(c.z??0),Radius:c.radius,'Angular Speed':c.speed||.5,Direction:c.direction===-1?'Counterclockwise':'Clockwise',Jump:!!c.jump};}
@@ -82,7 +85,12 @@ function snapshot(m){return [...m.names.keys()].map(id=>{const s=m.store.bot(id)
  for(const name of ['Flight','Glide']){states[name]=!!s.airMovement?.[name];values[name]=s.desktopSettings?.[name]||{Speed:.1};}
  values.Greeter={Players:s.greeting?.targets?.join('\n')||'',Join:s.greeting?.join?.join('\n')||'',Leave:s.greeting?.leave?.join('\n')||'',Chat:s.greeting?.chat?.join('\n')||'',Delivery:s.greeting?.delivery||'all'};
  values.AutoReply={Players:s.replies?.targets?.join('\n')||'',Messages:s.replies?.messages?.join('\n')||''};
- const ai=require('../../model/chat/ai/game-ai').settings(m.store);values.Gemini={Access:ai.mode,'Allowed Players':ai.allow.join('\n'),Model:ai.model,City:ai.city,Debug:ai.debug};
+ for(const name of require('../../model/combat/block-tactics').modules){
+  const config=s.desktopSettings?.[name];states[name]=!!config?.enabled;values[name]={Range:config?.Range??5};
+ }
+ states.Lyrics=!!w?.bot.lyrics;values.Lyrics=s.desktopSettings?.Lyrics||{};
+ values.AdminUser={'Gamertags or XUIDs':(m.store.data.lumisAdmins||[]).map(user=>user.name||user.xuid).join(', ')};
+ const ai=require('../../model/chat/ai/game-ai').settings(m.store);values.Gemini={Access:ai.mode,'Allowed Players':ai.allow.join('\n'),City:ai.city,Debug:ai.debug};
  states.Offhand=!!cfg.autototem;values.Offhand={Packet:cfg.offhandPacket!==false,Spam:!!cfg.offhandSpam,Interval:cfg.offhandInterval??0};values.ChatSuffix={Suffix:require('../../model/chat/delivery/chat-suffix').settings(s).suffix,'Fancy Text':!!s.chatSuffix?.fancy,'Green Text':!!s.chatSuffix?.green,'Random Text':!!s.chatSuffix?.random,'Min Length':s.chatSuffix?.min||4,'Max Length':s.chatSuffix?.max||8,'Private Chat':!!s.chatSuffix?.whisper};for(const [n,k] of [['Spam','desktopSpam'],['TellSpam','desktopTellSpam']]){const a=s[k]||{};values[n]={Player:a.player||'',Messages:a.messages?.join('\n')||'',Interval:a.interval||10,'Random Text':!!a.random,'Random Length':a.randomLength||6,'Random Only':!!a.randomOnly,'Random Interval':!!a.randomInterval,'Max Interval':a.maxInterval||2};}
  values.AutoTPA=s.desktopSettings?.AutoTPA||{Target:''};values.ChatQueue={'Send Interval':s.desktopChatQueue?.interval||5,Maximum:s.desktopChatQueue?.maximum||6};
  values.Jetpack={Speed:cfg.jetpackSpeed??1.4,'Minimum Health':cfg.jetpackHealth??12};
@@ -94,9 +102,22 @@ async function apply(web,session,d){
  const cmd=(id,text)=>m.execute(String(id),text,'web');
  const coord=k=>{const x=Number(v[k]);if(!Number.isFinite(x)||Math.abs(x)>30000000)throw fail(k+' coordinate is invalid');return x;};
 
+ if(n==='Lyrics'){
+  const lyrics=require('../../model/chat/delivery/lyrics');
+  const rows=on===true?lyrics.parse(v.Messages,v['Default Delay']):null;
+  const selected=ids.map(id=>m.workers.get(id)?.bot).filter(Boolean);
+  const singer=rows&&selected.find(bot=>bot.connected&&!bot.ended&&!bot.dead);
+  if(rows&&!singer)throw fail('Lyrics: 接続中のBotを選択してください');
+  for(const id of ids)(m.store.bot(id).desktopSettings??={}).Lyrics=v;
+  m.store.save();
+  if(on!==null)for(const bot of selected)lyrics.stop(bot);
+  if(singer)lyrics.start(singer,rows);
+  return {ok:true,result:singer?'Lyrics: '+singer.username+' から送信開始':on===false?'Lyrics: 停止':'Lyrics: 保存'};
+ }
  if(n==='AutoWalk'||n==='ElytraFly')for(const k of ['X','Y','Z'])coord(k);
- if(['CustomCommand','AutoTPA','Gemini'].includes(n))owner();
- if(n==='Gemini'){const old=require('../../model/chat/ai/game-ai').settings(m.store);require('../../model/chat/ai/game-ai').configure(m.store,{mode:v.Access,allow:v['Allowed Players'],notes:old.notes.join('\n'),city:v.City,model:v.Model,key:'',debug:v.Debug});if(on!==null)m.store.data.desktopAIEnabled=on;m.store.save();return {ok:true,result:'IGNGPT settings saved'};}
+ if(['CustomCommand','AutoTPA','Gemini','AdminUser'].includes(n))owner();
+ if(n==='AdminUser')return {ok:true,result:require('../../model/chat/ai/admin-user').save(m,v['Gamertags or XUIDs'])};
+ if(n==='Gemini'){const old=require('../../model/chat/ai/game-ai').settings(m.store);require('../../model/chat/ai/game-ai').configure(m.store,{mode:v.Access,allow:v['Allowed Players'],notes:old.notes.join('\n'),city:v.City,debug:v.Debug});if(on!==null)m.store.data.desktopAIEnabled=on;m.store.save();return {ok:true,result:'Lumis settings saved'};}
  if(n==='AutoTPA'){for(const id of ids)(m.store.bot(id).desktopSettings??={}).AutoTPA=v;m.store.save();const realms=[...new Set(ids.map(id=>m.realm(id)))];if(on===null)return {ok:true,result:'AutoTPA settings saved'};const results=realms.map(realm=>{try{require('../../model/server/actions/fleet-teleport').start(m,{realm,name:v.Target,ids:ids.filter(id=>m.realm(id)===realm),action:on===false?'stop':'start'});return {realm,ok:true};}catch(e){return {realm,ok:false,error:e.message};}});return {ok:results.every(r=>r.ok),results,result:results.map(r=>r.realm+': '+(r.ok?'AutoTPA started':r.error)).join(' / ')};}
 
  if(n==='Orbit'||n==='Circle'){const realms=[...new Set(ids.map(id=>m.realm(id)))];if(realms.length!==1)throw fail('Select IGN or 2b2e');if(on===null&&!m.circles?.[realms[0]])return {ok:true,result:'Settings will apply when enabled'};
@@ -110,6 +131,10 @@ async function apply(web,session,d){
  if(n==='Spam'||n==='TellSpam'){const key=n==='Spam'?'desktopSpam':'desktopTellSpam',tag=n==='Spam'?'desktop-spam':'desktop-tell-spam',rows=v.Messages.split(/\r?\n/).map(x=>x.trim()).filter(Boolean);if(rows.length>20||rows.some(x=>x.length>180)||on===true&&!rows.length&&!v['Random Only'])throw fail('Enter up to 20 messages, each at most 180 characters');const player=n==='TellSpam'?(v.Player?require('../../model/chat/delivery/chat-output').name(v.Player):''):'';if(n==='TellSpam'&&on===true&&!player)throw fail('Enter a player MCID');if(on===false&&w?.bot.chatQueue)w.bot.chatQueue.pending=w.bot.chatQueue.pending.filter(x=>x.tag!==tag);s[key]={enabled:on===null?!!s[key]?.enabled:on,player,messages:rows,interval:v.Interval,random:v['Random Text'],randomLength:Math.round(v['Random Length']),randomOnly:v['Random Only'],randomInterval:v['Random Interval'],maxInterval:Math.max(v.Interval,v['Max Interval']),cycle:v.Interval,groupIndex:0,groupDelay:0,startedAt:Date.now()};if(w?.runtime)w.runtime[key+'Next']=on===false?Date.now()+v.Interval*1000:0;lines.push(n+' updated');}
  if(n==='ChatQueue'){s.desktopChatQueue={interval:v['Send Interval'],maximum:Math.round(v.Maximum)};if(w?.bot){w.bot.desktopChatQueue=s.desktopChatQueue;if(w.bot.chatQueue)w.bot.chatQueue.pump();}lines.push('ChatQueue updated');}
 
+ if(require('../../model/combat/block-tactics').modules.includes(n)){
+  (s.desktopSettings??={})[n]={...v,enabled:on===null?!!s.desktopSettings?.[n]?.enabled:on};
+  if(on!==null&&w?.runtime){w.runtime.targetCache=null;if(on)w.runtime.wakeCombat();else w.runtime.combatAbort?.abort();}
+ }
  if(n==='Offhand'){const cfg=s.runtime??={};Object.assign(cfg,{offhandPacket:v.Packet,offhandSpam:v.Spam,offhandInterval:v.Interval});}
  if(n==='AntiCrystal'&&on===false){
   (s.runtime??={}).anticrystal=false;
@@ -138,7 +163,7 @@ async function apply(web,session,d){
  if(n==='SkinStealer'&&(on!==null||s.cosmetic?.target))lines.push(await cmd(id,'skinstealer '+(on===false?'off':v.Player)));
  if(n==='Greeter'||n==='AutoReply'){const section=n==='Greeter'?'greeting':'replies',old=require('../../model/chat/greetings/messaging').config(m,id,section,w?.bot),enabled=on===null?old.enabled:on;require('../../model/chat/greetings/messaging').configure(m,[id],section,n==='Greeter'?{enabled,targets:v.Players,join:v.Join,leave:v.Leave,chat:v.Chat,delivery:v.Delivery}:{enabled,targets:v.Players,messages:v.Messages});lines.push('Chat settings saved');}
  if(n==='CustomCommand'){if(on===true){require('../../model/server/actions/fleet-teleport').send(m.worker(id).bot,v.Command);lines.push('Command queued');}}
- (s.desktopSettings??={})[n]=v;results.push({id,ok:true,result:lines.join(' / ')||'Settings saved'});m.changed?.(id,'desktop');
+ if(!require('../../model/combat/block-tactics').modules.includes(n))(s.desktopSettings??={})[n]=v;results.push({id,ok:true,result:lines.join(' / ')||'Settings saved'});m.changed?.(id,'desktop');
  }catch(e){results.push({id,ok:false,result:e.message});}}
  m.store.save();return {ok:results.every(r=>r.ok),results,result:results.map(r=>'Bot'+r.id+': '+r.result).join('\n')};
 }

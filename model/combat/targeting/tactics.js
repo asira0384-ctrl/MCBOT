@@ -12,7 +12,7 @@ function eligible(runtime,actor){
 }
 function target(runtime,range){
  const b=runtime.bot;if(!b.entity)return null;let nearest=null,nearestDistance=Number(range)||0;
- for(const a of b.actors?.values()||[]){if(!a?.player||a.dimension!==b.dimensionId)continue;require('../../../src/bedrock/actors').refreshPlayer(b,a);if(!eligible(runtime,a))continue;const distance=a.position.distanceTo(b.entity.position);if(distance<=nearestDistance){nearest=a;nearestDistance=distance;}}
+ for(const a of b.actors?.values()||[]){if(!a?.player||!a.position||a.dimension!==b.dimensionId)continue;const distance=a.position.distanceTo(b.entity.position);if(distance>nearestDistance)continue;require('../../../src/bedrock/actors').refreshPlayer(b,a);if(eligible(runtime,a)){nearest=a;nearestDistance=distance;}}
  return nearest;
 }
 function ray(bot,from,to){return require('../../../src/shared/geometry').rayClear(bot,from,to);}

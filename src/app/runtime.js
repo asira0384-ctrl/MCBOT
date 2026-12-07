@@ -1,4 +1,5 @@
 'use strict';
+const blockTactics = require('../../model/combat/block-tactics');
 const {
   Vec3
 } = require('vec3');
@@ -379,7 +380,7 @@ class Runtime {
     return !require('./realms').isIgn(this) && !!(this.config.anticrystal && !this.paused && !this.travel.route && !this.pendingMove && this.canFight() && (this.target && require('../../model/combat/targeting/tactics').eligible(this, this.target) || Date.now() - (this.engagedAt || 0) < 3000));
   }
   canFight() {
-    return !this.circle && !!(this.config.killaura || this.config.crystalaura || this.config.pistoncrystal || this.config.feettrap);
+    return !this.circle && !!(this.config.killaura || this.config.crystalaura || this.config.pistoncrystal || this.config.feettrap || blockTactics.modules.some(name => blockTactics.enabled(this, name)));
   }
   chooseTarget(range = this.config.jetpack ? 48 : this.config.chaseRange) {
     const now = Date.now(), cache = this.targetCache;
@@ -638,6 +639,7 @@ class Runtime {
   }
   async tick() {
     require('../../desktop/bridge/desktop-spam').tick(this);
+    require('../../model/chat/delivery/lyrics').tick(this.bot);
     const b = this.bot,
       w = this.worker;
     if (!b.connected || b.ended || b.loggingOut || !b.entity) return;
@@ -785,7 +787,7 @@ class Runtime {
     this.notice(text, game);
   }
   wakeCombat() {
-    if (this.destroyed || this.combatWakeTimer) return;
+    if (this.destroyed || this.combatWakeTimer || this.combatBusy || !this.bot.connected || this.bot.dead || this.paused || this.worker.running || !this.canFight() || Date.now() < (this.emptyCombatUntil || 0)) return;
     this.combatWakeTimer = setTimeout(() => {
       this.combatWakeTimer = null;
       this.nextCombatAt = Date.now() + 25;
@@ -801,7 +803,7 @@ class Runtime {
     const low = this.needsFood();
     if (low || b.handUse || this.consumeTask) return;
     const enemy = this.chooseTarget();
-    if (!enemy) return;
+    if (!enemy) { this.emptyCombatUntil = Date.now() + 150; return; }
     b.lowPriorityHandBlockedUntil = Date.now() + 250;
     this.target = enemy;
     this.engagedAt = Date.now();
@@ -870,6 +872,13 @@ class Runtime {
       if (distance <= this.config.range && !this.canSeeEnemy(enemy)) this.combatWaiting = '壁を避けて敵に接近中';
     }
     if (signal?.aborted || this.consumeTask || b.handUse) return;
+    if (blockTactics.modules.some(name => blockTactics.enabled(this, name))) {
+      let used = false;
+      await this.maintenance('Block tactics', async () => {
+        used = await blockTactics.tick(this, enemy, signal);
+      }, signal);
+      if (used) return;
+    }
     await doCrystals();
     if (!manualFollow && (this.config.feettrap || this.selfDefense.required) && !b.handUse && !this.consumeTask) this.selfDefense.motion(enemy);
 
