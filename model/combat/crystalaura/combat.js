@@ -124,7 +124,8 @@ class CrystalCombat{
   const plan=options.sort((a,c)=>a.score-c.score)[0];if(!plan){this.state='Jetpack: 隣接した設置面がありません';return false;}
   if(!plan.existing)await b.place(plan.q,b.find('obsidian'),signal,{timeout:1500});
   if(signal?.aborted)return false;
-  const center=plan.q.offset(.5,1,.5);await this.placeCrystal(b.blockAt(plan.q),signal);
+  const center=plan.q.offset(.5,1,.5),base=b.blockAt(plan.q);
+  if(!base||!['obsidian','bedrock'].includes(base.name)||!await this.placeCrystal(base,signal))return false;
   this.boost=boost={at:Date.now(),position:center,crystalId:null};
   // Actor and knockback events continue the sequence on the next pulse.
   // Waiting here used to block melee and other crystal actions for a second.
@@ -144,7 +145,7 @@ class CrystalCombat{
    // A piston between us and the base makes the next crystal click impossible.
    // Validate sight lines with the future piston in place, before spending one.
    if(!rayClear(b,eye,facePoint(base,1),{ignore:[base.position],blocks:[pistonPos]}))continue;
-   for(const side of [1,-1]){const powerPos=pistonPos.offset(z*side,0,-x*side);
+   for(const powerPos of [pistonPos.offset(x,0,z),pistonPos.offset(z,0,-x),pistonPos.offset(-z,0,x)]){
     if(!air(b.blockAt(powerPos))||!b.reach({position:powerPos})||!placementSupport(b,powerPos,[pistonPos])||!rayClear(b,eye,p.offset(.5,1.5,.5),{blocks:[pistonPos,powerPos]}))continue;
     return {base,pistonPos,powerPos,pedestal,facing,enemyId:String(enemy.id)};
    }
@@ -232,7 +233,7 @@ class CrystalCombat{
  }
  async prepareCrystal(item,signal){const b=this.bot;if(signal?.aborted)throw Error('停止しました');this.crystalLease=require('../../inventory/items/hand').claim(b);try{await b.equip(item.slot,signal);if(signal?.aborted||b.dead||b.handUse)throw Error('Crystal設置を停止');if(b.name(b.items[b.quickBarSlot])!=='end_crystal')throw Error('手に持ったCrystalを確認できません');}catch(e){this.releaseCrystalHand();throw e;}}
  releaseCrystalHand(){require('../../inventory/items/hand').release(this.bot,this.crystalLease);this.crystalLease=null;}
- async placeCrystal(base,signal){const b=this.bot,item=b.find('end_crystal');if(!item)throw Error('Crystal不足');await this.prepareCrystal(item,signal);try{await this.rotate(b,base.position.offset(.5,1,.5),false,false,signal);b.client.queue('inventory_transaction',useItem(b,'click_block',base.position,1,base.stateId));require('../../inventory/items/hand').flush(b);}finally{this.releaseCrystalHand();}}
+ async placeCrystal(base,signal){const b=this.bot,item=b.find('end_crystal');if(!item)throw Error('Crystal不足');await this.prepareCrystal(item,signal);try{await this.rotate(b,base.position.offset(.5,1,.5),false,false,signal);if(signal?.aborted||b.blockAt(base.position)?.stateId!==base.stateId)return false;b.client.queue('inventory_transaction',useItem(b,'click_block',base.position,1,base.stateId));require('../../inventory/items/hand').flush(b);return true;}finally{this.releaseCrystalHand();}}
  async feetTrap(enemy){return this.runtime.selfDefense.motion(enemy);}
  async cleanup(signal){const p=this.piston;if(!p)return;this.state='PA: ホール・しゃがみ条件が変わったため停止';this.record('pa_stopped',{stage:p.stage||null,enemy:p.enemyId});if(p.power){const block=this.bot.blockAt(p.powerPos);if(block?.name==='redstone_block'&&this.bot.tool()&&this.bot.reach(block))await this.bot.dig(block,signal,undefined,{timeout:2500});}this.piston=null;}
  destroy(){this.trapAbort?.abort();this.bot.client?.removeListener?.('set_entity_motion',this.onMotion);}

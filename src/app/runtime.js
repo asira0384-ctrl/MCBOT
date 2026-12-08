@@ -307,7 +307,14 @@ class Runtime {
   }
   startUse(kind, item) {
     if (this.bot.manualInventoryBusy || this.bot.urgentOffhandPending && kind !== '体力回復') return null;
-    if (this.consumeTask || this.bot.handUse) return this.consumeTask;
+    if (this.consumeTask || this.bot.handUse || this.pearlEscapeTask) return this.consumeTask;
+    if (kind === '体力回復' && this.bot.urgentOffhandPending) {
+      this.offhandBeforeFoodAt ??= Date.now();
+      if (Date.now() - this.offhandBeforeFoodAt < 650) {
+        this.pendingFood = true;
+        return null;
+      }
+    } else if (kind === '体力回復') this.offhandBeforeFoodAt = null;
     if (kind === '体力回復' && this.healLatch && !this.needsFood()) return null;
     if (kind === '力のポーション' && (this.bot.actionHandBusy || this.bot.pendingStackRequest)) return null;
     const error = this.featureErrors?.[kind];
@@ -683,6 +690,12 @@ class Runtime {
       this.resumeMining = true;
       w.stop();
     }
+    if (low && !this.paused && !this.travel.route && !w.running && !this.pearlEscapeTask && !this.consumeTask && w.state.desktopSettings?.PearlEscape?.enabled) {
+      this.pearlEscapeTask = require('../../model/combat/defense/pearl-escape').escape(this, this.chooseTarget(12));
+      try { await this.pearlEscapeTask; }
+      catch (e) { this.noticeOnce('PearlEscape: ' + e.message, false); }
+      finally { this.pearlEscapeTask = null; }
+    }
     if (low && !this.paused && b.find('enchanted_golden_apple')) this.startUse('体力回復', b.find('enchanted_golden_apple'));
     if (!low && !this.paused && !this.travel.route && !this.pendingMove) await this.combatPulse();
     if (w.running || w.cleanupRequested && !low && !this.travel.route && !this.travel.flight) return;
@@ -808,7 +821,8 @@ class Runtime {
     const low = this.needsFood();
     if (low || b.handUse || this.consumeTask) return;
     const enemy = this.chooseTarget();
-    if (!enemy && !(this.fillHole && blockTactics.enabled(this,'AutoFill'))) {
+    const cleanupAnvil = this.anvilSupport?.length && Date.now() > (this.nextAnvilCleanup || 0);
+    if (!enemy && !cleanupAnvil && !(this.fillHole && blockTactics.enabled(this,'AutoFill'))) {
       this.emptyCombatUntil = Date.now() + 150;
       return;
     }
@@ -823,7 +837,10 @@ class Runtime {
     const controller = this.combatAbort = new AbortController();
     try {
       if (enemy) await this.combat(enemy, controller.signal);
-      else await this.maintenance('AutoFill', () => blockTactics.fill(this, null, controller.signal), controller.signal);
+      else if (cleanupAnvil) {
+        this.nextAnvilCleanup = Date.now() + 1000;
+        await blockTactics.cleanupAnvilSupport(this, controller.signal);
+      } else await this.maintenance('AutoFill', () => blockTactics.fill(this, null, controller.signal), controller.signal);
     } catch (e) {
       if (!controller.signal.aborted) throw e;
     } finally {
@@ -849,7 +866,7 @@ class Runtime {
       if (this.travel.flight?.jetpack) return;
     }
     if (!manualFollow && this.selfDefense.required && !this.crystals.piston) this.selfDefense.motion(enemy);
-    if (!manualFollow && (!this.selfDefense.required || require('../../model/combat/defense/self-defense').protectedHole(b, this.selfDefense.pose().floored())) && this.crystals.pistonReady() && (this.crystals.piston || this.crystals.canPiston(enemy))) {
+    if (!manualFollow && (!this.selfDefense.required || require('../../model/combat/defense/self-defense').protectedHole(b, this.selfDefense.pose().floored(), {anvil:true})) && this.crystals.pistonReady() && (this.crystals.piston || this.crystals.canPiston(enemy))) {
       this.pistonExclusive = true;
       this.crystals.trapAbort?.abort();
       this.travel.stopFollowing();

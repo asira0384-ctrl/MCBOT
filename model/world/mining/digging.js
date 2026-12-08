@@ -57,12 +57,12 @@ async function dig(bot,block,signal,preferredTool,options={}){
     if(signal?.aborted||bot.dead||!bot.connected||bot.worldGeneration!==generation||bot.dimensionId!==dimension)throw Error('停止・切断・世界が変わりました');
     if(bot.handUse||bot.name(bot.items[bot.quickBarSlot])!==tool.name)throw Error('採掘中に手のアイテムが変わりました');
     if(!bot.reach(block,options.range))throw Error('採掘中にブロックから離れました');
+    options.whileBreaking?.();
     if(air(bot.blockAt(block.position)))return;
     const elapsed=Date.now()-begin;
     state.elapsedMs=elapsed;state.remainingMs=Math.max(0,breakMs-elapsed);
     if(!predicted&&elapsed>=breakMs){
      guard();
-     options.whileBreaking?.();
      const currentHeld=bot.items[bot.quickBarSlot];state.completion=completion(bot,currentHeld);predicted=true;state.phase='confirming';state.predictedAt=Date.now();
      // Stack-authoritative peers require the prediction and durability request
      // in one input frame. Legacy-inventory peers process block prediction only.

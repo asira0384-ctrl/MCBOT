@@ -43,7 +43,7 @@ async function openInventory(bot,signal){signal??=bot.operationSignal;
   bot.on('inventoryContents',contents);
   // Request the screen, then ask legacy peers for actual contents if no open echo arrives.
   timer=setTimeout(()=>fail(Error('インベントリを開くサーバー応答がありません')),bot.inventoryTimeoutMs||5000);
-  if(bot.serverAuthoritativeInventory===false||bot.inventoryMode==='legacy')syncTimer=setTimeout(()=>{try{requestSync(bot);}catch(e){fail(e);}},0);
+  if(bot.serverAuthoritativeInventory===false||bot.inventoryMode==='legacy')syncTimer=setTimeout(()=>{try{requestSync(bot);bot.client._tick?.();}catch(e){fail(e);}},Math.min(150,Math.max(45,(bot.rttMs||100)/2)));
   try{const send=()=>{bot.client.queue('interact',{action_id:'open_inventory',target_entity_id:0n,has_position:false});bot.client._tick?.();};send();retryTimer=setTimeout(()=>{if(bot.inventoryOpenState.phase==='opening'&&!signal?.aborted&&bot.connected){try{send();requestSync(bot);}catch(e){fail(e);}}},Math.max(200,Math.min(600,(bot.rttMs||100)*2)));}catch(e){fail(e);}
  });
  try{await bot.inventoryOpening;}finally{bot.inventoryOpening=null;}
@@ -164,16 +164,16 @@ async function transact(bot,action,changes,signal,force){signal??=bot.operationS
 // a move that already happened would undo it. Only if both slots are provably untouched,
 // try the item-stack request path once (some servers misreport server_authoritative_inventory).
 async function stackFallback(bot,action,list,before,signal){
- await new Promise(resolve=>{
-  const wait=setTimeout(finish,Math.min(1200,(bot.inventoryTimeoutMs||7000)*2));
-  function finish(){clearTimeout(wait);bot.removeListener('inventoryContents',onContents);resolve();}
-  const onContents=wid=>{if(playerInventory(wid))finish();};
+ const refreshed=await new Promise(resolve=>{
+  const wait=setTimeout(()=>finish(false),Math.min(1200,(bot.inventoryTimeoutMs||7000)*2));
+  function finish(ok){clearTimeout(wait);bot.removeListener('inventoryContents',onContents);resolve(ok);}
+  const onContents=wid=>{if(playerInventory(wid))finish(true);};
   bot.on('inventoryContents',onContents);
   try{requestSync(bot);bot.client._tick?.();}catch{finish();}
  });
  if(!bot.connected||bot.ended||signal?.aborted)return null;
  if(looseMatches(bot,list)){trace(bot,'late-confirmed',{state:describe(bot,list)});return {status:'ok',request_id:0,containers:[],verifiedSnapshot:true};}
- if(!list.every((c,i)=>looseSame(current(bot,c),before[i]))){trace(bot,'fallback-skipped',{reason:'slots changed unexpectedly',state:describe(bot,list)});return null;}
+ if(!refreshed||!list.every((c,i)=>looseSame(current(bot,c),before[i]))){trace(bot,'fallback-skipped',{reason:'slots changed unexpectedly',state:describe(bot,list)});return null;}
  trace(bot,'fallback-stack',{state:describe(bot,list)});
  const response=await transact(bot,action,list.map(c=>({type:c.type,slot:c.slot,item:c.item})),signal,'stack');
  bot.inventoryFallbackStack=true;

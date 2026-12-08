@@ -9,7 +9,7 @@ class Worker {
   bot.on('forcedMove',()=>{if(!this.running&&!this.cleanupRequested)return;const now=Date.now();this.corrections=this.corrections.filter(t=>now-t<10000);this.corrections.push(now);this.abort?.abort();this.bot.halt();this.runtime?.travel.stopFollowing();this.miningRetryAt=now+Math.min(3500,120+Math.max(0,this.corrections.length-1)*250);this.miningPhase='repath';this.missing='サーバーの補正位置から経路を再確認中';if(this.corrections.length>=5&&now-(this.lastCorrectionNotice||0)>10000){this.lastCorrectionNotice=now;this.notice('位置補正が続いたため少し待って経路を再探索します');}});
   bot.on('respawned',()=>{if(this.mode==='dead'||this.resumeDig){this.mode='stopped';if(this.resumeDig)this.startRequested=true;this.resumeDig=false;}});
   const killLog=require('../diagnostics/kill-log');
-  bot.on('chat',p=>killLog.message(this,p));
+  bot.on('chat',p=>{killLog.message(this,p);require('../../model/chat/delivery/auto-gg').message(this,p);});
   bot.client?.on('death_info',p=>killLog.message(this,{type:'translation',message:p.cause,parameters:p.messages}));
   bot.on('death',()=>{killLog.death(this);this.resumeDig=!!(this.running||this.startRequested||this.resumeDig);this.mode='dead';this.running=false;this.notice('死亡しました。装備の補給待ちです');});
   bot.on('respawnReady',()=>{if(this.state.respawn){try{bot.respawn();this.mode='waiting';this.missing='死亡後の装備';}catch(e){this.notice(e.message);}}});
