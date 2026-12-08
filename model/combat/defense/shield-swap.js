@@ -13,24 +13,31 @@ class ShieldSwap{
   const antiPiston=cfg.AntiPiston!==false,antiAnchor=cfg.AntiAnchor!==false,antiCrystal=cfg.AntiCrystal!==false;
   if(antiPiston)for(let x=-3;x<=3&&!found;x++)for(let z=-3;z<=3&&!found;z++)for(let y=-1;y<=2&&!found;y++){
    const name=b.blockAt(p.offset(x,y,z))?.name;
-   if(name==='piston'||name==='sticky_piston'||name==='redstone_block')found=true;
+   if(name==='piston'||name==='sticky_piston')found=true;
   }
-  if(!found&&antiAnchor)for(let x=-1;x<=1&&!found;x++)for(let z=-1;z<=1&&!found;z++)for(let y=2;y<=5&&!found;y++)if(b.blockAt(p.offset(x,y,z))?.name==='respawn_anchor')found=true;
+  if(!found&&antiAnchor)for(let y=2;y<=3&&!found;y++){const block=b.blockAt(p.offset(0,y,0));if(block?.name==='respawn_anchor'&&Number(block.properties?.respawn_anchor_charge??block.properties?.charges??1)>0)found=true;}
   if(!found&&antiCrystal)for(const actor of b.actors.values())if(/crystal/i.test(`${actor.name||''} ${actor.type||''}`)&&actor.dimension===b.dimensionId&&Math.abs(actor.position.x-p.x)<1.5&&Math.abs(actor.position.z-p.z)<1.5&&actor.position.y>=p.y-1&&actor.position.y<=p.y+2){found=true;this.crystalTarget=actor.position;break;}
   if(found)this.lastThreatUntil=now+1000;
   return now<this.lastThreatUntil;
  }
  desired(){
-  if(!this.enabled)return null;
+  if(!this.enabled||!this.bot.entity||!this.bot.connected||this.bot.dead)return null;
   const b=this.bot,cfg=this.settings,low=(Number(b.health||0)+Number(b.absorption||0))/2<=(cfg.Heart??8);
   if(low||this.threat())return 'totem';
-  const inHole=cfg.InHole!==false&&protectedHole(b,b.entity.position.floored());
+  const inHole=cfg.InHole===false||protectedHole(b,this.runtime.selfDefense.pose().floored());
   return inHole&&(!cfg.AntiBreak||this.usableShield())?'shield':'totem';
  }
  shouldUseTotem(){return !this.enabled||this.desired()==='totem';}
  tick(){
   const desired=this.desired();
-  if(this.crystalTarget&&!this.bot.handUse&&!this.bot.actionHandBusy)this.bot.lookAt(this.crystalTarget,false);
+  const b=this.bot, r=this.runtime;
+  const shield=b.name(b.offhand?.[0])==='shield';
+  const wasSneaking=b.shieldSneaking;
+  b.shieldSneaking=!!(r.worker.state.desktopSettings?.AutoSneak?.enabled&&shield&&b.connected&&!b.dead&&!b.pilotApply);
+  if(b.shieldSneaking||wasSneaking)b.setControlState('sneak',b.shieldSneaking);
+  const target=b.shieldSneaking&&(b.handUse||!b.actionHandBusy&&!r.combatBusy)?r.chooseTarget(8):null;
+  if(target)
+   b.lookAt(target.position.offset(0,1.4,0),false);
   if(desired!==this.lastDesired){this.lastDesired=desired;this.runtime.wakeEquipment?.();}
  }
  snapshot(){return {enabled:this.enabled,desired:this.desired(),threatUntil:this.lastThreatUntil};}

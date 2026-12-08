@@ -367,6 +367,7 @@ function _getPacketOptions(bot) {
 }
 
 function _sendPositionPacket(bot, inputX, inputZ) {
+    if (bot.shieldSneaking) bot.controlState.sneak = true
     if (!bot.entity || !bot.client) return
 
     const entity = bot.entity

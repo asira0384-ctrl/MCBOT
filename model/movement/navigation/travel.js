@@ -283,7 +283,7 @@ class Travel{
   const airSpeed=f.miningAir?(this.runtime.worker.state.desktopSettings?.[f.miningAir]?.Speed??.1):null;
   const flightSettings=this.runtime.worker.state.desktopSettings?.Flight;
   const glideSpeed=f.miningAir==='Flight'&&delta.y<0&&flightSettings?.Glide!==false?(flightSettings?.['Glide Speed']??.05):airSpeed;
-  const hs=Math.min(airSpeed??(f.gap?.17:f.jetpack?1.4:this.runtime.config.flyHorizontal*slow),horizontal),vs=Math.min(glideSpeed??(f.gap?.06:f.landing?.15:f.jetpack?.35:this.runtime.config.flyVertical*slow),Math.abs(delta.y));
+  const hs=Math.min(airSpeed??(f.gap?.17:f.jetpack?Math.min(f.speed??1.4,1.4):this.runtime.config.flyHorizontal*slow),horizontal),vs=Math.min(glideSpeed??(f.gap?.06:f.landing?.15:f.jetpack?.35:this.runtime.config.flyVertical*slow),Math.abs(delta.y));
   let next=p.offset(horizontal?delta.x/horizontal*hs:0,Math.sign(delta.y)*vs,horizontal?delta.z/horizontal*hs:0);
   // A path is followed one axis at a time near obstructions. Climb before crossing.
   if(!f.gap&&!f.landing&&Math.abs(delta.y)>.08&&horizontal>.05&&(!sweptClear(b,p,next,margin)||f.path?.length))next=p.offset(0,Math.sign(delta.y)*vs,0);
@@ -304,7 +304,7 @@ class Travel{
   const movement=next.minus(p),direction=Math.abs(movement.x)<.001&&Math.abs(movement.z)>.001?'z':Math.abs(movement.z)<.001&&Math.abs(movement.x)>.001?'x':null;
   const heading=direction?direction+Math.sign(movement[direction]):null;
   b.straightTimerActive=!!(heading&&heading===f.lastHeading&&Math.abs(movement.y)<.001&&!f.jetpack&&!f.gap&&!f.landing&&!b.handUse&&!b.usingItem&&!b.mining&&!b.controlState.left&&!b.controlState.right&&!b.controlState.back&&this.runtime.config.straightTimer>0&&now>=(this.flightSlowUntil||0));f.lastHeading=heading;
-  b.controlState.forward=Math.hypot(movement.x,movement.z)>.001;b.entity.velocity=movement;b.entity.position=next;b.entity.onGround=false;b.lookAt(next.offset(0,1.62,0),false);return true;
+  b.controlState.forward=Math.hypot(movement.x,movement.z)>.001;b.entity.velocity=movement;b.entity.position=next;b.entity.onGround=false;if(!f.jetpack||this.runtime.worker.state.desktopSettings?.Jetpack?.Rotate!==false)b.lookAt(next.offset(0,1.62,0),false);return true;
  }
 
  async tick(signal){const r=this.route,b=this.bot;if(!r)return;if(!b.terrainReady){this.waiting='足元の地形受信待ち';return;}

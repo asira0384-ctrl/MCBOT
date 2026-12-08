@@ -1,4 +1,8 @@
+#ifdef ASIRA_ADMIN
+1 ICON "assets/AsiraAdmin.ico"
+#else
 1 ICON "assets/Asira.ico"
+#endif
 2 RCDATA "assets/items.png"
 3 RCDATA "assets/wallpaper.png"
 100 RCDATA "assets/bell_off.mp3"

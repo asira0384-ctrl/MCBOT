@@ -220,6 +220,7 @@ class Runtime {
       this.loopTiming.maxLagMs = Math.max(this.loopTiming.maxLagMs, lag);
       try {
         this.shieldSwap?.tick();
+        blockTactics.watchOwnHole(this);
         this.motionTick();
       } catch (e) {
         this.combatWaiting = '経路確認待ち: ' + e.message;
@@ -305,9 +306,10 @@ class Runtime {
     return (this.bot.effects.get(12)?.expires || 0) > Date.now() + 8000;
   }
   startUse(kind, item) {
-    if (this.bot.urgentOffhandPending || this.bot.manualInventoryBusy) return null;
+    if (this.bot.manualInventoryBusy || this.bot.urgentOffhandPending && kind !== '体力回復') return null;
     if (this.consumeTask || this.bot.handUse) return this.consumeTask;
     if (kind === '体力回復' && this.healLatch && !this.needsFood()) return null;
+    if (kind === '力のポーション' && (this.bot.actionHandBusy || this.bot.pendingStackRequest)) return null;
     const error = this.featureErrors?.[kind];
     if (error?.retryAt > Date.now()) return null;
     // Finish/cancel an in-flight placement before selecting food; two concurrent
@@ -806,10 +808,12 @@ class Runtime {
     const low = this.needsFood();
     if (low || b.handUse || this.consumeTask) return;
     const enemy = this.chooseTarget();
-    if (!enemy) { this.emptyCombatUntil = Date.now() + 150; return; }
+    if (!enemy && !(this.fillHole && blockTactics.enabled(this,'AutoFill'))) {
+      this.emptyCombatUntil = Date.now() + 150;
+      return;
+    }
     b.lowPriorityHandBlockedUntil = Date.now() + 250;
-    this.target = enemy;
-    this.engagedAt = Date.now();
+    if (enemy) { this.target = enemy; this.engagedAt = Date.now(); }
     if (this.worker.running) this.worker.stop();
     if (this.travel.flight && !this.travel.flight.combat) {
       if (!this.travel.flight.landing && !this.travel.flight.paused) this.travel.cancel();
@@ -818,7 +822,8 @@ class Runtime {
     this.combatBusy = true;
     const controller = this.combatAbort = new AbortController();
     try {
-      await this.combat(enemy, controller.signal);
+      if (enemy) await this.combat(enemy, controller.signal);
+      else await this.maintenance('AutoFill', () => blockTactics.fill(this, null, controller.signal), controller.signal);
     } catch (e) {
       if (!controller.signal.aborted) throw e;
     } finally {

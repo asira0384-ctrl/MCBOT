@@ -23,7 +23,7 @@ class SelfDefense{
   if(!clear(b,p)||!solid(b.blockAt(p.offset(0,-1,0)))){this.state='足元と頭上の空間・床の受信を待機';return false;}
   const item=b.find('obsidian');if(!item){this.state='ホール作成用の黒曜石がありません';return false;}
   r.travel.stopFollowing();if(this.task||b.actionHandBusy||b.pendingStackRequest)return true;
-  const delay=this.required?150:1500;if(now-this.lastBuild<delay)return true;
+  const delay=100;if(now-this.lastBuild<delay)return true;
   const candidates=[];for(const [x,z]of offsets){const wall=p.offset(x,0,z),existing=b.blockAt(wall);if(full(existing))continue;if(!air(existing)||this.occupied(wall))continue;const below=wall.offset(0,-1,0),floor=b.blockAt(below);if(!solid(floor)){if(!air(floor)||!placementSupport(b,below))continue;candidates.push({position:below,floor:true});}else if(placementSupport(b,wall))candidates.push({position:wall,floor:false});}
   const plan=candidates.find(v=>b.reach({position:v.position}));if(!plan){this.state='自分の囲いに置ける面がありません';return true;}
   this.state=plan.floor?'自分のホールの床を作成':'自分の足元の囲いを作成';this.lastBuild=now;this.controller=new AbortController();const signal=this.controller.signal;

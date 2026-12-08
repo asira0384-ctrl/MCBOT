@@ -6,7 +6,7 @@ const {useItem}=require('../../../src/bedrock/protocol');
 const {eligible,blastScore,sameRealm}=require('../targeting/tactics');
 const hand=require('../../inventory/items/hand');
 const sides=[[1,0],[-1,0],[0,1],[0,-1]];
-const modules=['AutoTrap','AnchorAura','AutoCity','SelfAnvil'];
+const modules=['AutoTrap','AnchorAura','AutoCity','SelfAnvil','AutoFill','HoleFill'];
 
 function enabled(runtime,name){
  return !!runtime.worker?.state.desktopSettings?.[name]?.enabled;
@@ -140,7 +140,7 @@ async function selfAnvil(r,enemy,signal){
  const p=target.position.floored();
  const range=r.worker.state.desktopSettings.SelfAnvil?.Range??5;
  if(!target.self&&b.entity.position.distanceTo(target.position)>range)return false;
- const q=p.offset(0,1,0),id=key(q),last=r.selfAnvilLast||{},settings=r.worker.state.desktopSettings.SelfAnvil||{};
+ const q=p.offset(0,2,0),id=key(q),last=r.selfAnvilLast||{},settings=r.worker.state.desktopSettings.SelfAnvil||{};
  if(last.id===id&&now-last.at<(settings['Retry Delay']??1000))return false;
  if([p.offset(0,-1,0),p,q].some(pos=>b.blockAt(pos)?.name==='anvil'))return false;
  if(!air(b.blockAt(q))||!b.reach({position:q}))return false;
@@ -149,23 +149,72 @@ async function selfAnvil(r,enemy,signal){
  let temporary=null;
  try{
   if(!placementSupport(b,q)){
-   const name=String(settings['Support Block']||'dirt').toLowerCase(),block=b.find(name);
+   const name='obsidian',block=b.find(name);
    if(!block)return false;
-   for(const [dx,dz] of sides){const pos=q.offset(dx,0,dz);if(!air(b.blockAt(pos))||occupied(b,pos)||!placementSupport(b,pos))continue;temporary={position:pos,name};await b.place(pos,block,signal,{timeout:Math.max(1000,(b.rttMs||150)*4),beforeSend:guard});break;}
+   for(const [dx,dz] of sides){
+    const upper=q.offset(dx,0,dz), lower=upper.offset(0,-1,0);
+    const steps=placementSupport(b,upper)?[upper]:[lower,upper];
+    if(!steps.every(pos=>air(b.blockAt(pos))&&!occupied(b,pos))||!placementSupport(b,steps[0]))continue;
+    temporary=[];
+    for(const position of steps){await b.place(position,b.find(name),signal,{timeout:1400,beforeSend:guard});temporary.push(position);}
+    break;
+   }
    if(!temporary||!placementSupport(b,q))return false;
   }
   r.selfAnvilLast={id,at:now,enemyId:target.id};
   await b.place(q,item,signal,{timeout:Math.max(1000,(b.rttMs||150)*4),beforeSend:guard});
   return true;
  }catch(error){if(!signal.aborted){r.featureErrors??={};r.featureErrors.SelfAnvil={message:error.message,at:Date.now(),retryAt:Date.now()+1000};}return false;}
- finally{if(temporary){const block=b.blockAt(temporary.position);if(block?.name===temporary.name)try{await b.dig(block,signal,b.miningTool(block));}catch{}}}
+ finally{for(const position of (temporary||[]).reverse()){if(signal.aborted||occupied(b,position))continue;const block=b.blockAt(position);if(block?.name==='obsidian')try{await b.dig(block,signal,b.miningTool(block));}catch{}}}
+}
+
+function watchOwnHole(r){
+ if(!enabled(r,'AutoFill')){r.fillHole=null;return;}
+ const b=r.bot;
+ if(!b.connected||b.dead||!b.entity)return;
+ const p=r.selfDefense.pose().floored();
+ if(r.fillHole?.generation!==b.worldGeneration||!r.fillHole?.center.equals(p))r.fillHole=null;
+ if(!r.fillHole&&require('../defense/self-defense').protectedHole(b,p)){
+  r.fillHole={generation:b.worldGeneration,center:p,walls:sides.map(([x,z])=>p.offset(x,0,z))};
+ }
+}
+
+async function fill(r,enemy,signal){
+ const b=r.bot, item=b.find('obsidian');
+ if(!item||signal.aborted||b.handUse||b.actionHandBusy||b.urgentOffhandPending||b.pendingStackRequest)return false;
+ const home=r.fillHole;
+ if(enabled(r,'AutoFill')&&home&&home.generation===b.worldGeneration&&home.center.equals(r.selfDefense.pose().floored())){
+  const range=r.worker.state.desktopSettings.AutoFill?.Range??5;
+  const wall=home.walls.find(q=>b.reach({position:q},range)&&canPlace(b,q));
+  if(wall){
+   await b.place(wall,item,signal,{timeout:1200,beforeSend:()=>{
+    if(!enabled(r,'AutoFill')||!home.center.equals(r.selfDefense.pose().floored())||!canPlace(b,wall))throw Error('AutoFill: 足場の状態が変わりました');
+   }});
+   return true;
+  }
+ }
+ if(!enabled(r,'HoleFill')||!eligible(r,enemy))return false;
+ const p=enemy.position.floored(), own=b.entity.position.floored();
+ const range=r.worker.state.desktopSettings.HoleFill?.Range??5;
+ const holes=sides.map(([x,z])=>p.offset(x,0,z)).filter(q=>
+  q.distanceTo(own)<=range&&q.distanceTo(own)>1&&canPlace(b,q)&&
+  require('../defense/self-defense').protectedHole(b,q));
+ const hole=holes[0];
+ if(!hole)return false;
+ await b.place(hole,item,signal,{timeout:1200,beforeSend:()=>{
+  const current=b.actors.get(String(enemy.id));
+  if(!enabled(r,'HoleFill')||!eligible(r,current)||current.position.floored().distanceTo(hole)>1||
+     occupied(b,hole)||!require('../defense/self-defense').protectedHole(b,hole))throw Error('HoleFill: 対象の状態が変わりました');
+ }});
+ return true;
 }
 
 async function tick(r,enemy,signal){
  const b=r.bot,now=Date.now();
  if(signal.aborted||b.handUse||b.actionHandBusy||b.urgentOffhandPending||now<(r.nextBlockTactic||0))return false;
  if(!modules.some(name=>enabled(r,name)))return false;
- r.nextBlockTactic=now+250;
+ r.nextBlockTactic=now+100;
+ if((enabled(r,'AutoFill')||enabled(r,'HoleFill'))&&await fill(r,enemy,signal))return true;
  const range=name=>r.worker.state.desktopSettings[name]?.Range??5;
  if(enabled(r,'AutoTrap')&&b.entity.position.distanceTo(enemy.position)<=range('AutoTrap')){
   const item=b.find('obsidian'),q=item&&trapPositions(b,enemy).find(point=>canPlace(b,point));
@@ -196,4 +245,4 @@ async function tick(r,enemy,signal){
  return false;
 }
 
-module.exports={modules,enabled,tick,trapPositions,anchorFace,trappedTarget,selfAnvil};
+module.exports={modules,enabled,tick,trapPositions,anchorFace,trappedTarget,selfAnvil,watchOwnHole,fill};

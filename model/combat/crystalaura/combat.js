@@ -105,6 +105,11 @@ class CrystalCombat{
   }
   if(now<(this.boostRetryAt||0)||b.handUse||b.health+(b.absorption||0)<(r.config.jetpackHealth??12)||!b.name(b.offhand?.[0]).includes('totem')){this.state='Jetpack: Totem・体力・クールダウン確認待ち';return false;}
   const item=b.find('end_crystal');if(!item){this.state='Jetpack: Crystal不足';return false;}
+  const from=r.selfDefense.pose(), toward=enemy.position.minus(from);
+  const horizontal=Math.hypot(toward.x,toward.z);
+  const {sweptClear}=require('../../movement/navigation/travel');
+  const exit=from.offset(horizontal?toward.x/horizontal*1.15:0,.45,horizontal?toward.z/horizontal*1.15:0);
+  if(!sweptClear(b,from,exit)){this.state='Jetpack: 発進方向が塞がっています';return false;}
   const p=b.entity.position.floored(),options=[];
   for(let x=-3;x<=3;x++)for(let z=-3;z<=3;z++)for(const y of [-1,0]){
    const q=p.offset(x,y,z),center=q.offset(.5,1,.5),distance=center.distanceTo(b.entity.position),block=b.blockAt(q);
@@ -227,7 +232,7 @@ class CrystalCombat{
  }
  async prepareCrystal(item,signal){const b=this.bot;if(signal?.aborted)throw Error('停止しました');this.crystalLease=require('../../inventory/items/hand').claim(b);try{await b.equip(item.slot,signal);if(signal?.aborted||b.dead||b.handUse)throw Error('Crystal設置を停止');if(b.name(b.items[b.quickBarSlot])!=='end_crystal')throw Error('手に持ったCrystalを確認できません');}catch(e){this.releaseCrystalHand();throw e;}}
  releaseCrystalHand(){require('../../inventory/items/hand').release(this.bot,this.crystalLease);this.crystalLease=null;}
- async placeCrystal(base,signal){const b=this.bot,item=b.find('end_crystal');if(!item)throw Error('Crystal不足');await this.prepareCrystal(item,signal);try{await this.rotate(b,base.position.offset(.5,1,.5),false,false,signal);b.client.queue('inventory_transaction',useItem(b,'click_block',base.position,1,base.stateId));}finally{this.releaseCrystalHand();}}
+ async placeCrystal(base,signal){const b=this.bot,item=b.find('end_crystal');if(!item)throw Error('Crystal不足');await this.prepareCrystal(item,signal);try{await this.rotate(b,base.position.offset(.5,1,.5),false,false,signal);b.client.queue('inventory_transaction',useItem(b,'click_block',base.position,1,base.stateId));require('../../inventory/items/hand').flush(b);}finally{this.releaseCrystalHand();}}
  async feetTrap(enemy){return this.runtime.selfDefense.motion(enemy);}
  async cleanup(signal){const p=this.piston;if(!p)return;this.state='PA: ホール・しゃがみ条件が変わったため停止';this.record('pa_stopped',{stage:p.stage||null,enemy:p.enemyId});if(p.power){const block=this.bot.blockAt(p.powerPos);if(block?.name==='redstone_block'&&this.bot.tool()&&this.bot.reach(block))await this.bot.dig(block,signal,undefined,{timeout:2500});}this.piston=null;}
  destroy(){this.trapAbort?.abort();this.bot.client?.removeListener?.('set_entity_motion',this.onMotion);}

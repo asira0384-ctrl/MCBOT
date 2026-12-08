@@ -64,7 +64,7 @@ function controlsPlugin(bot) {
         if (bot.controlState[control] === undefined) {
             throw new Error(`Unknown control: ${control}`)
         }
-        bot.controlState[control] = !!state
+        bot.controlState[control] = !!state || (control === 'sneak' && !!bot.shieldSneaking)
     }
 
     /**
@@ -72,7 +72,7 @@ function controlsPlugin(bot) {
      */
     bot.clearControlStates = function () {
         for (const key in bot.controlState) {
-            bot.controlState[key] = false
+            bot.controlState[key] = key === 'sneak' && !!bot.shieldSneaking
         }
     }
 
