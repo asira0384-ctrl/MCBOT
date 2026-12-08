@@ -51,6 +51,16 @@ function safeBlast(r,q,enemy){
  return score;
 }
 
+function anchorFace(bot,block,eye){
+ const normals=[[0,-1,0],[0,1,0],[0,0,-1],[0,0,1],[-1,0,0],[1,0,0]];
+ return normals.map(([x,y,z],face)=>{
+  const point=facePoint(block,face),delta=eye.minus(point);
+  return {face,point,visible:x*delta.x+y*delta.y+z*delta.z>0,distance:delta.norm()};
+ }).filter(row=>row.visible)
+  .sort((a,b)=>a.distance-b.distance)
+  .find(row=>rayClear(bot,eye,row.point,{ignore:[block.position]}));
+}
+
 async function useAnchor(r,q,item,action,signal,enemyId){
  const b=r.bot,lease=hand.claim(b,'anchor');
  try{
@@ -60,13 +70,15 @@ async function useAnchor(r,q,item,action,signal,enemyId){
   const old=anchorCharges(block);
   if((action==='charge'&&old!==0)||(action==='detonate'&&old<=0)||b.name(b.items[b.quickBarSlot])!==item.name)return false;
   const eye=b.entity.position.offset(0,1.62,0);
-  const face=[1,2,3,4,5].find(side=>rayClear(b,eye,facePoint(block,side),{ignore:[q]}));
-  if(face===undefined)return false;
-  b.lookAt(facePoint(block,face),false);
+  const aim=anchorFace(b,block,eye);
+  if(!aim)return false;
+  b.lookAt(aim.point,false);
   await hand.settled(b,signal,'combat');
   const current=b.actors.get(enemyId);
   if(signal.aborted||!enabled(r,'AnchorAura')||![0,2].includes(b.dimensionId)||b.blockAt(q)?.stateId!==block.stateId||b.name(b.items[b.quickBarSlot])!==item.name||!eligible(r,current)||!b.reach(block)||!safeBlast(r,q,current))return false;
-  b.client.queue('inventory_transaction',useItem(b,'click_block',q,face,block.stateId));
+  const currentAim=anchorFace(b,block,b.entity.position.offset(0,1.62,0));
+  if(currentAim?.face!==aim.face)return false;
+  b.client.queue('inventory_transaction',useItem(b,'click_block',q,aim.face,block.stateId));
   hand.flush(b);
   await b.waitUntil(()=>{
    const current=b.blockAt(q);
@@ -147,4 +159,4 @@ async function tick(r,enemy,signal){
  return false;
 }
 
-module.exports={modules,enabled,tick,trapPositions};
+module.exports={modules,enabled,tick,trapPositions,anchorFace};

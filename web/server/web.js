@@ -97,7 +97,7 @@ class WebControl{
   if(!session||session.expires<=this.now()||!this.isAllowed(session.discordId||session.owner)){this.sessions.delete(key);return null;}return {...session,key};
  }
  token(req){const cookie=String(req.headers.cookie||'').split(';').map(p=>p.trim()).find(p=>p.startsWith(COOKIE+'='));return cookie?.slice(COOKIE.length+1)||null;}
- renew(req,res,session){if(session.expires-this.now()>this.sessionTTL*.75)return;const current=this.sessions.get(session.key);if(!current)return;current.expires=this.now()+this.sessionTTL;session.expires=current.expires;this.persistSessions();res.setHeader('Set-Cookie',this.cookie(req,this.token(req),this.sessionTTL/1000));}
+ renew(req,res,session){if(this.deviceAccess)return;if(session.expires-this.now()>this.sessionTTL*.75)return;const current=this.sessions.get(session.key);if(!current)return;current.expires=this.now()+this.sessionTTL;session.expires=current.expires;this.persistSessions();res.setHeader('Set-Cookie',this.cookie(req,this.token(req),this.sessionTTL/1000));}
 
  ip(req){return req.socket.remoteAddress||'local';}
  origin(req){return this.base||((req.socket.encrypted?'https':'http')+'://'+req.headers.host);}
@@ -108,7 +108,15 @@ class WebControl{
  }
  cookie(req,value,seconds){const secure=this.origin(req).startsWith('https:');return `${COOKIE}=${value}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${seconds}; Expires=${new Date(this.now()+seconds*1000).toUTCString()}${secure?'; Secure':''}`;}
  json(res,status,value){if(res.writableEnded)return;res.writeHead(status,{'Content-Type':'application/json; charset=utf-8'});res.end(JSON.stringify(value,(_,v)=>typeof v==='bigint'?String(v):v));}
- authenticate(req){const session=this.session(req);if(!session)throw fail(401,'Discordの /web からログインしてください');return session;}
+ authenticate(req){
+  if(this.deviceAccess){
+   const device=this.deviceAccess.session(req.headers.authorization);
+   if(!device)throw fail(401,'端末のログインが必要です');
+   const id=device.account.toLowerCase()==='asira'?this.owner:'device:'+device.deviceId;
+   return {...device, discordId:id, owner:id, label:device.account,
+    profile:{id,name:device.account,username:device.account,avatar:null}};
+  }
+  const session=this.session(req);if(!session)throw fail(401,'Discordの /web からログインしてください');return session;}
  mutate(req,session){this.checkOrigin(req);if(!sameToken(req.headers['x-csrf-token'],session.csrf))throw Object.assign(fail(403,'画面の認証状態を更新しています。もう一度操作してください'),{code:'CSRF_STALE'});}
  async login(req,res){
   this.checkOrigin(req);const ip=this.ip(req),now=this.now(),previous=this.attempts.get(ip);
@@ -122,16 +130,31 @@ class WebControl{
   if(this.sessions.size>=60)this.sessions.delete(this.sessions.keys().next().value);
   const user=entry.profile||{id:entry.discordId||this.owner,name:entry.label,username:entry.label,avatar:null},session=this.createSession(req,res,user);this.json(res,200,{ok:true,csrf:session.csrf,owner:session.label,profile:this.publicProfile(session),isOwner:session.discordId===this.owner,expires:session.expires});
  }
- async once(req,session,run){
+ auditDeviceOperation(req,session,operation){
+   if(this.deviceAccess && session.account){
+    if(!this.deviceAccess.session(req.headers.authorization))throw fail(401,'端末のログインが必要です');
+    const route=new URL(req.url,'http://localhost').pathname.split('/').at(-1);
+    const field=value=>typeof value==='string'&&/^[A-Za-z0-9 _-]{1,48}$/.test(value)?value:'';
+    const action=[route,field(operation?.action||operation?.module)].filter(Boolean).join('/');
+    if(route!=='pilot-input'||!this.deviceAccess.data.audit.some(row=>row.actor===session.account&&row.action===action&&row.at>this.now()-5000)){
+     const detail=[session.deviceId,field(operation?.target)].filter(Boolean).join(' / ');
+     this.deviceAccess.change(data=>this.deviceAccess.event(data,session.account,action,detail));
+    }
+   }
+ }
+ async once(req,session,run,operation){
   const id=String(req.headers['x-request-id']||'');if(!/^[a-zA-Z0-9-]{8,80}$/.test(id))throw fail(400,'操作IDがありません。画面を再読み込みしてください');
   const key=session.key+':'+id,old=this.requests.get(key);if(old)return old.promise;
   if(this.requests.size>400)throw fail(429,'操作が多いため少し待ってください');
-  const promise=Promise.resolve().then(run);this.requests.set(key,{at:this.now(),promise});return promise;
+  const promise=Promise.resolve().then(()=>{
+   this.auditDeviceOperation(req,session,operation);
+   return run();
+  });this.requests.set(key,{at:this.now(),promise});return promise;
  }
  record(ids,action){this.audit.push({at:this.now(),ids,action:String(action).slice(0,60)});this.audit=this.audit.slice(-60);}
  async command(data){
   const ids=this.targets(data.target),command=String(data.command||'').trim();if(!command||command.length>1000||/[\x00-\x1f]/.test(command))throw fail(400,'コマンドの内容が不正です');
-  const name=command.split(/\s/)[0].toLowerCase();if(['admin','owner','web'].includes(name))throw fail(403,'管理者の登録はDiscordから行ってください');
+  const name=command.split(/\s/)[0].toLowerCase();if(['admin','owner','web'].includes(name))throw fail(403,this.deviceAccess?'権限管理は管理EXEから行ってください':'管理者の登録はDiscordから行ってください');
   if(!ids.length)throw fail(400,'先にWebでアカウントを追加してください');const results=await Promise.all(ids.map(async(id,index)=>{
    if(name==='connect'&&index)await new Promise(resolve=>setTimeout(resolve,index*100));
    if(this.closed)return {id,ok:false,result:'終了処理中のため操作を中止しました'};
@@ -155,6 +178,23 @@ class WebControl{
     this.json(res,ok?200:503,{ok,modules});return;
    }
    if(pathname==='/health'){const ready=!this.closed&&this.ready();this.json(res,ready?200:503,{ok:!!ready});return;}
+   if(this.deviceAccess){
+    const access=this.deviceAccess;
+    if(pathname.startsWith('/api/device/') && req.method==='POST'){
+     this.checkOrigin(req);
+     const data=await body(req,4096);
+     const route=pathname.slice('/api/device/'.length);
+     if(route==='enroll')return this.json(res,200,access.enroll(data.label));
+     if(route==='login')return this.json(res,200,access.access(data));
+     access.admin(data.adminKey);
+     if(route==='approve')return this.json(res,200,access.approve(data.id,data.account));
+     if(route==='invite')return this.json(res,200,access.issue(data.account,'owner-admin'));
+     if(route==='revoke')return this.json(res,200,access.revoke(data.id));
+     if(route==='audit')return this.json(res,200,{devices:access.devices(),audit:access.data.audit.slice(-150)});
+     throw fail(404,'端末操作がありません');
+    }
+    if(!pathname.startsWith('/api/desktop/'))throw fail(404,'このサービスはデスクトップ版専用です');
+   }
    if(!this.enabled)throw fail(404,'Web管理はOFFです');
    if(req.method==='GET'&&['/assets/items.png','/assets/items.json'].includes(pathname)){const file=path.join(__dirname,'..',pathname.endsWith('.png')?'items.png':'items.json');if(!fs.existsSync(file))throw fail(404,'アイテム画像が未配置です');res.writeHead(200,{'Content-Type':pathname.endsWith('.png')?'image/png':'application/json; charset=utf-8'});res.end(fs.readFileSync(file));return;}
    if(req.method==='GET'&&this.assets.has(pathname)){const asset=this.assets.get(pathname);res.writeHead(200,{'Content-Type':asset.type});res.end(asset.buffer);return;}
@@ -182,7 +222,7 @@ class WebControl{
     require('../../desktop/bridge/desktop-auth').lock(this,session);
     const route=pathname.slice('/api/desktop/'.length);
     if(route==='assistant'&&req.method==='POST'){this.mutate(req,session);const data=await body(req,32768);const result=await this.once(req,session,()=>require('../../desktop/bridge/desktop-assistant').chat(this,session,data));this.json(res,200,result);return;}
-    if(route==='control'&&req.method==='POST'){this.mutate(req,session);const d=await body(req,65536),r=await this.once(req,session,()=>require('../../desktop/bridge/desktop-extra').apply(this,session,d));this.json(res,200,{ok:true,...r});this.requestPump();return;}
+    if(route==='control'&&req.method==='POST'){this.mutate(req,session);const d=await body(req,65536),r=await this.once(req,session,()=>require('../../desktop/bridge/desktop-extra').apply(this,session,d),d);this.json(res,200,{ok:true,...r});this.requestPump();return;}
     if(route==='builder'&&req.method==='POST'){
      this.mutate(req,session);const d=await body(req,4096),ids=this.targets(d.target);
      if(ids.length!==1)throw fail(400,'Select one bot');
@@ -196,6 +236,7 @@ class WebControl{
      const bot=this.manager.workers.get(ids[0])?.bot;
      if(!bot?.connected)throw fail(409,'Bot disconnected');
      if(route==='pilot-action'){const result=await this.once(req,session,async()=>{const r=await require('../../desktop/bridge/pilot-scene').action(bot,d);return {ok:true,opened:r?.opened===true};});this.json(res,200,result);return;}
+     this.auditDeviceOperation(req,session,d);
      require('../../desktop/bridge/pilot-scene').input(bot,d);
      this.json(res,200,{ok:true,position:bot.entity.position});return;
     }
@@ -204,9 +245,13 @@ class WebControl{
      if(ids.length!==1)throw fail(400,'Select one bot');
      this.json(res,200,await require('../../desktop/bridge/pilot-scene').snapshot(this.manager,ids[0],url.searchParams.get('packed')==='1'));return;
     }
+    if(route==='logout'&&req.method==='POST'&&this.deviceAccess){
+     this.mutate(req,session);this.deviceAccess.sessions.delete(session.key);
+     this.json(res,200,{ok:true});return;
+    }
     if(route==='catalog'&&req.method==='GET'){this.json(res,200,{catalog:require('../../desktop/bridge/desktop-modules').catalog});return;}
     if(route==='state'&&req.method==='GET'){this.renew(req,res,session);this.json(res,200,{...this.snapshot(),combatCatalogReady:true,desktopModules:require('../../desktop/bridge/desktop-modules').snapshot(this.manager),xboxFriends:Object.fromEntries([...this.manager.names.keys()].map(id=>[id,this.manager.xboxFriends.snapshot(id)])),protocolSelections:Object.fromEntries([...this.manager.names.keys()].map(id=>[id,this.manager.store.bot(id).builderVersion||""])),builderStatus:Object.fromEntries([...this.manager.names.keys()].map(id=>[id,require('../../model/world/autobuilder/builder').status(id)])),csrf:session.csrf,profile:this.publicProfile(session),isOwner:(session.discordId||session.owner)===this.owner});return;}
-    if(route==='module'&&req.method==='POST'){this.mutate(req,session);const data=await body(req,65536);const result=await this.once(req,session,()=>require('../../desktop/bridge/desktop-modules').apply(this,session,data));this.json(res,200,{...result,desktopModules:require('../../desktop/bridge/desktop-modules').snapshot(this.manager)});this.requestPump();return;}
+    if(route==='module'&&req.method==='POST'){this.mutate(req,session);const data=await body(req,65536);const result=await this.once(req,session,()=>require('../../desktop/bridge/desktop-modules').apply(this,session,data),data);this.json(res,200,{...result,desktopModules:require('../../desktop/bridge/desktop-modules').snapshot(this.manager)});this.requestPump();return;}
     if(!['map','maps','circle','inventory','equip','command','auth','logout','game-ai','ai-debug','restock','chat','accounts','account'].includes(route))throw fail(404,'デスクトップ操作がありません');
     pathname='/api/'+route;
    }

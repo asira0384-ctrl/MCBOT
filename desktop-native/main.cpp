@@ -40,6 +40,13 @@ double number(const J&j,const std::string&k,double d=0){if(!j.is_object()||!j.co
 std::string str(const J&j,const std::string&k,const std::string&d=""){if(!j.is_object()||!j.contains(k)||!j[k].is_string())return d;return j[k].get<std::string>();}
 HWND hwnd,editWnd=nullptr;HFONT editFont=nullptr;HBRUSH editBrush=nullptr;COLORREF editBrushColor=CLR_INVALID;HINSTANCE instance;int cw=1480,ch=900;bool uiDirty=true;ULONGLONG lastAnim=0,noticeUntil=0;ULONG_PTR gdip;HINTERNET http=nullptr;std::atomic<bool>running{true},ready{false};std::atomic<int>stage{0};
 std::recursive_mutex dataMutex;std::mutex jobMutex,toastMutex,networkConfigMutex;J state=J::object(),catalog=J::object(),values=J::object(),prefs=J::object(),mapData=J::object();std::string target="all",csrf,sessionCookie,base="https://mcbot-asira.up.railway.app",flowId,flowSecret;std::wstring exePath,appDir,configDir;std::unique_ptr<Bitmap>wallpaper,atlas,blurred,mapTexture;long long mapVersion=-1;int blurredLevel=-1;Image*blurSource=nullptr;J atlasInfo=J::parse(ITEM_JSON),soundInfo=J::parse(SOUND_JSON);
+#include "device-credentials.h"
+std::string deviceBearer, deviceIdShown;
+bool deviceApproved=false;
+std::atomic<bool> autoDeviceLogin{true};
+std::string adminKey;
+J adminView=J::object();
+
 std::map<std::string,bool>localOn,optimistic;std::map<std::string,J>localDefs;std::deque<std::string>opened;std::vector<std::string>history;bool loginCodeMode=false;std::wstring fontName=L"Segoe UI";double guiScale=1,inputScale=1;std::unique_ptr<PrivateFontCollection> privateFonts;std::wstring customFontFamily;std::set<std::wstring>privateFontNames;std::map<std::string,std::string>moduleErrors;J aiMessages=J::array();bool aiBusy=false,aiAutoScroll=false,notificationsVisible=false;std::string aiModel="Lumis",loginName;float drawOpacity=1;ULONGLONG animationEpoch=0;
 const char* volatile uiPhase="startup";
 float loginPointerX=-1,loginPointerY=-1;struct LoginTap{float x=0,y=0,w=0,h=0,cx=0,cy=0;ULONGLONG at=0;}loginTap;
@@ -96,12 +103,15 @@ void playToggle(bool on){if(!localOn["ToggleSound"])return;std::string mode=sv("
 std::string request(std::string path,const J&d,bool post=true){std::string server;{std::lock_guard<std::mutex>n(networkConfigMutex);server=base;}std::wstring url=wide(server+path);URL_COMPONENTS u{};u.dwStructSize=sizeof(u);u.dwHostNameLength=u.dwUrlPathLength=u.dwExtraInfoLength=(DWORD)-1;if(!WinHttpCrackUrl(url.c_str(),0,0,&u))throw std::runtime_error("Invalid server URL");
 std::wstring host(u.lpszHostName,u.dwHostNameLength),route(u.lpszUrlPath,u.dwUrlPathLength);if(u.dwExtraInfoLength)route.append(u.lpszExtraInfo,u.dwExtraInfoLength);if(u.nScheme!=INTERNET_SCHEME_HTTPS&&host!=L"localhost"&&host!=L"127.0.0.1")throw std::runtime_error("HTTPS required");
 auto conn=WinHttpConnect(http,host.c_str(),u.nPort,0);if(!conn)throw std::runtime_error("Connect failed");auto r=WinHttpOpenRequest(conn,post?L"POST":L"GET",route.c_str(),0,WINHTTP_NO_REFERER,WINHTTP_DEFAULT_ACCEPT_TYPES,u.nScheme==INTERNET_SCHEME_HTTPS?WINHTTP_FLAG_SECURE:0);if(!r){WinHttpCloseHandle(conn);throw std::runtime_error("Request failed");}
-DWORD disabled=WINHTTP_DISABLE_COOKIES;WinHttpSetOption(r,WINHTTP_OPTION_DISABLE_FEATURE,&disabled,sizeof(disabled));std::wstring headers=L"Content-Type: application/json\r\nOrigin: "+wide(server)+L"\r\n";if(!sessionCookie.empty())headers+=L"Cookie: "+wide(sessionCookie)+L"\r\n";if(!csrf.empty())headers+=L"X-CSRF-Token: "+wide(csrf)+L"\r\n";headers+=L"X-Request-Id: native-"+std::to_wstring(GetTickCount64())+L"-"+std::to_wstring((ULONG_PTR)r)+L"\r\n";std::string payload=d.dump();bool ok=WinHttpSendRequest(r,headers.c_str(),-1,post?(void*)payload.data():nullptr,post?(DWORD)payload.size():0,post?(DWORD)payload.size():0,0)&&WinHttpReceiveResponse(r,0);std::string text;DWORD status=0,sz=sizeof(status);if(ok)WinHttpQueryHeaders(r,WINHTTP_QUERY_STATUS_CODE|WINHTTP_QUERY_FLAG_NUMBER,0,&status,&sz,0);
+DWORD disabled=WINHTTP_DISABLE_COOKIES|WINHTTP_DISABLE_REDIRECTS;WinHttpSetOption(r,WINHTTP_OPTION_DISABLE_FEATURE,&disabled,sizeof(disabled));std::wstring headers=L"Content-Type: application/json\r\nOrigin: "+wide(server)+L"\r\n";if(!deviceBearer.empty())headers+=L"Authorization: Bearer "+wide(deviceBearer)+L"\r\n";if(!sessionCookie.empty())headers+=L"Cookie: "+wide(sessionCookie)+L"\r\n";if(!csrf.empty())headers+=L"X-CSRF-Token: "+wide(csrf)+L"\r\n";headers+=L"X-Request-Id: native-"+std::to_wstring(GetTickCount64())+L"-"+std::to_wstring((ULONG_PTR)r)+L"\r\n";std::string payload=d.dump();bool ok=WinHttpSendRequest(r,headers.c_str(),-1,post?(void*)payload.data():nullptr,post?(DWORD)payload.size():0,post?(DWORD)payload.size():0,0)&&WinHttpReceiveResponse(r,0);std::string text;DWORD status=0,sz=sizeof(status);if(ok)WinHttpQueryHeaders(r,WINHTTP_QUERY_STATUS_CODE|WINHTTP_QUERY_FLAG_NUMBER,0,&status,&sz,0);
 if(ok){DWORD index=0;for(int tries=0;tries<20;tries++){DWORD bytes=0;WinHttpQueryHeaders(r,WINHTTP_QUERY_SET_COOKIE,WINHTTP_HEADER_NAME_BY_INDEX,nullptr,&bytes,&index);if(GetLastError()!=ERROR_INSUFFICIENT_BUFFER||bytes>16384)break;std::vector<wchar_t>buf(bytes/sizeof(wchar_t)+2);if(!WinHttpQueryHeaders(r,WINHTTP_QUERY_SET_COOKIE,WINHTTP_HEADER_NAME_BY_INDEX,buf.data(),&bytes,&index))break;std::wstring c(buf.data());if(c.rfind(L"asira_session=",0)==0)sessionCookie=utf(c.substr(0,c.find(L';')));}}
 if(ok){DWORD available=0;while(WinHttpQueryDataAvailable(r,&available)&&available){if(text.size()+available>16*1024*1024){ok=false;break;}std::string part(available,0);DWORD n=0;if(!WinHttpReadData(r,part.data(),available,&n)){ok=false;break;}text.append(part.data(),n);}}
 WinHttpCloseHandle(r);WinHttpCloseHandle(conn);if(!ok)throw std::runtime_error("Network error / timeout");if(status>=400){std::string reason;try{auto obj=J::parse(text);reason=obj.value("error",obj.value("message",std::string()));}catch(...){}if(reason.empty())reason=text.empty()?"Empty server response":text.substr(0,220);throw std::runtime_error("HTTP "+std::to_string(status)+": "+reason);}return text;}
 J api(std::string path,J d=J::object(),bool post=true){return J::parse(request(path,d,post));}
-void enqueue(std::string path,J d,std::string kind="",std::string module=""){std::lock_guard<std::mutex>l(jobMutex);if(!module.empty()){for(auto it=jobs.begin();it!=jobs.end();){if(it->module==module&&it->data.value("target","")==d.value("target",""))it=jobs.erase(it);else++it;}}if(kind=="pilot-input")jobs.push_front({path,d,kind,module});else jobs.push_back({path,d,kind,module});}
+void enqueue(std::string path,J d,std::string kind="",std::string module=""){std::lock_guard<std::mutex>l(jobMutex);if(!module.empty()){for(auto it=jobs.begin();it!=jobs.end();){const bool sameModule=it->module==module&&it->data.value("target","")==d.value("target","");
+ const bool preserveLyrics=module=="Lyrics"&&d.contains("enabled")&&d["enabled"].is_null()
+  &&it->data.contains("enabled")&&it->data["enabled"].is_boolean();
+ if(sameModule&&!preserveLyrics)it=jobs.erase(it);else++it;}}if(kind=="pilot-input")jobs.push_front({path,d,kind,module});else jobs.push_back({path,d,kind,module});}
 void setToastError(std::exception&e){toast(e.what(),true);}
 void loadValues(){themeCache.clear();if(!state.contains("desktopModules"))return;for(auto&r:state["desktopModules"]){int id=r.value("id",0);bool selected=target=="all"||target==std::to_string(id);if(!selected&&state.contains("bots"))for(auto&b:state["bots"])if(b.value("id",0)==id&&b.value("server","")==target)selected=true;if(selected){for(auto it=r["values"].begin();it!=r["values"].end();++it)if(!localDefs.count(it.key()))values[it.key()]=it.value();break;}}}
 std::set<int>groupDraft;
@@ -134,6 +144,16 @@ localOn={{"ClickGUI",true},{"Notification",true},{"Weather",true},{"ToggleSound"
 std::atomic<bool> pilotView{false}; unsigned pilotRevision=0;int pilotHeld=0,pilotRebind=-1;const char* pilotNames[]={"Forward","Back","Left","Right","Jump","Sprint","Sneak"};const int pilotDefaults[]={'W','S','A','D',VK_SPACE,VK_CONTROL,VK_SHIFT};
 int pilotSlot=-1;bool pilotInventory=false;bool pilotMouse=false;bool pilotMenu=false,pilotThird=false;int pilotCamera=0;double pilotYaw=0,pilotPitch=0;J pilotScene=J::object();std::string pilotCapture;
 std::atomic<bool> offlogView{false}; J offlineAccounts=J::array(); std::vector<std::string> offPages; std::map<std::string,std::pair<std::string,std::string>> offSubmitted; unsigned offPageSerial=0; std::string offlineRealm="2b2e",offlineId;
+const std::array<std::string,2> offRealms={"2b2e","IGN"};
+std::string offCreateName(const std::string& realm){return realm+" Create Account";}
+std::string offCreateRealm(const std::string& page){
+ for(const auto& realm:offRealms){
+  const auto base=offCreateName(realm);
+  if(page==base||page.rfind(base+" ",0)==0)return realm;
+ }
+ return {};
+}
+
 void buildPanels(){panels.clear();if(prefs.contains("positions")&&!prefs["positions"].contains("Control")&&prefs["positions"].contains("Console"))prefs["positions"]["Control"]=prefs["positions"]["Console"];std::map<std::string,std::vector<std::string>>g;for(auto it=catalog.begin();it!=catalog.end();++it)g[it.value().value("group","Misc")].push_back(it.key());
 for(auto&[name,list]:g)for(auto it=list.begin();it!=list.end();)if(std::set<std::string>{"AutoTPA","Scaffold","CustomCommand","ChatQueue","Gemini","Greeter","AutoReply","ChatSuffix","Spam","TellSpam","ChatLog"}.count(*it))it=list.erase(it);else++it;
 g["Combat"].insert(g["Combat"].end(),{"AnchorAura","AutoCity","AutoTrap"});
@@ -147,13 +167,38 @@ auto&exp=g["Exploit"];for(auto&m:exp)if(m!="AutoTPA"&&m!="CustomCommand")g["Move
 if(offlogView){
  g["Control"]={"Connect","Disconnect","Stop","Offline Debug","Remove Account"};
  g["Misc"]={"AutoRespawn","SkinStealer","ToggleSound","Notification"};g["Chat"]={"PublicChat","PrivateChat","Greeter","ChatSuffix","CustomCommand"};
- localDefs["ChatSuffix"]=J::array({T("Suffix")});localDefs["Create Account"]=J::array({T("Username"),T("Password"),T("Count","1")});
+ localDefs["ChatSuffix"]=J::array({T("Suffix")});for(const auto& realm:offRealms)localDefs[offCreateName(realm)]=J::array({T("Username"),T("Password"),T("Count","1")});
 }
 int i=0;for(auto name:{"Account","Control","Combat","Movement","Player","HUD","GUI","World","Chat","Misc"}){if(offlogView && !std::set<std::string>{"Account","Control","GUI","Misc","Chat"}.count(name))continue;Panel p;p.title=name;p.x=(offlogView?32:12)+(i%8)*163;p.y=(offlogView?112:64)+(i>=8?350:0);p.mods=g[name];{std::set<std::string>seen;p.mods.erase(std::remove_if(p.mods.begin(),p.mods.end(),[&](auto&m){return !seen.insert(m).second||(m=="TellSpam"&&!catalog.contains(m));}),p.mods.end());}if(prefs.contains("positions")&&prefs["positions"].contains(name)){auto xy=prefs["positions"][name];if(xy.is_array()&&xy.size()==2&&xy[0].is_number()&&xy[1].is_number()){p.x=std::clamp(xy[0].get<float>(),0.f,2000.f);p.y=std::clamp(xy[1].get<float>(),45.f,1800.f);}}panels.push_back(p);i++;}}
-void persist(){try{if(panels.empty())return;prefs["values"]=values;prefs["values"].erase("Login");prefs["values"].erase("Pilot");prefs["values"].erase("Create Account");for(auto& page:offPages)prefs["values"].erase(page);J pos=J::object();for(auto&p:panels)pos[p.title]=J::array({p.x,p.y});prefs["positions"]=pos;J hp=J::object();for(auto&[k,p]:huds)hp[k]=J::array({p.x,p.y});prefs["hud"]=hp;prefs["localEnabled"]=localOn;prefs["format"]="asira-nocturne-config";prefs["version"]=1;auto dest=fs::path(configDir)/(offlogView?L"Offlog.json":L"Last.json");auto tmp=dest.wstring()+L"."+std::to_wstring(GetCurrentProcessId())+L".tmp";std::ofstream f(fs::path(tmp),std::ios::binary);f<<prefs.dump(2);f.close();if(f)MoveFileExW(tmp.c_str(),dest.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH);}catch(...){}}
+void persist(){try{if(panels.empty())return;prefs["values"]=values;prefs["values"].erase("Login");prefs["values"].erase("Pilot");prefs["values"].erase("Create Account");for(const auto& realm:offRealms)prefs["values"].erase(offCreateName(realm));for(auto& page:offPages)prefs["values"].erase(page);J pos=J::object();for(auto&p:panels)pos[p.title]=J::array({p.x,p.y});prefs["positions"]=pos;J hp=J::object();for(auto&[k,p]:huds)hp[k]=J::array({p.x,p.y});prefs["hud"]=hp;prefs["localEnabled"]=localOn;prefs["format"]="asira-nocturne-config";prefs["version"]=1;auto dest=fs::path(configDir)/(offlogView?L"Offlog.json":L"Last.json");auto tmp=dest.wstring()+L"."+std::to_wstring(GetCurrentProcessId())+L".tmp";std::ofstream f(fs::path(tmp),std::ios::binary);f<<prefs.dump(2);f.close();if(f)MoveFileExW(tmp.c_str(),dest.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH);}catch(...){}}
 std::string applyAssistantResult(const J&);
 #include "microsoft-browser.h"
-void finishDiscordLogin(const J&access){if(!access.value("unlocked",false))throw std::runtime_error("Update the server to v6.9 to use Discord-only sign-in.");csrf=access.value("csrf",csrf);auto c=api("/api/desktop/catalog",{},false);auto st=api("/api/desktop/state",{},false);{std::lock_guard<std::recursive_mutex>l(dataMutex);catalog=c["catalog"];state=st;values.erase("Login");}ready=true;stage=2;PostMessage(hwnd,WM_APP+1,0,0);toast("Connected to bots");}
+void finishDeviceLogin(const J& access){
+ csrf=access.at("csrf");deviceBearer=access.at("bearer");
+ if(ready)return;
+ auto c=api("/api/desktop/catalog",{},false), st=api("/api/desktop/state",{},false);
+ {std::lock_guard<std::recursive_mutex> lock(dataMutex);catalog=c["catalog"];state=st;values.erase("Login");}
+ SetWindowTextW(hwnd,wide("Asira — "+access.at("account").get<std::string>()).c_str());ready=true;stage=2;PostMessage(hwnd,WM_APP+1,0,0);toast("Connected to bots");
+}
+bool signInDevice(const J& draft){
+ auto record=loadDeviceCredentials();
+ if(record.value("server","")!=base)record=J::object();
+ if(record.empty()){
+  if(draft.is_null()||!draft.value("enroll",false))return false;
+  record=api("/api/device/enroll",{{"label",draft.value("label","")}});
+  record["server"]=base;
+  saveDeviceCredentials(record);
+ }
+ const auto id=record.at("id").get<std::string>();
+ {std::lock_guard<std::recursive_mutex> lock(dataMutex);deviceIdShown=id;}
+ J data={{"id",id},{"secret",record.at("secret")}};
+ if(draft.is_object()&&!draft.value("code","").empty())data["code"]=draft["code"];
+ auto reply=api("/api/device/login",data);
+ {std::lock_guard<std::recursive_mutex> lock(dataMutex);deviceApproved=reply.value("approved",false);}
+ if(reply.value("active",false)){finishDeviceLogin(reply);return true;}
+ return false;
+}
+
 // The fallback uses the same endpoint as PublicChat and pins playback to one Bot.
 void tickLocalLyrics(){
  J payload;
@@ -190,8 +235,18 @@ void tickLocalLyrics(){
  }
 }
 std::set<std::string>formSent;
-void worker(){ULONGLONG lastPoll=0,lastMap=0,flowPoll=0;while(running){Job job;bool has=false,changed=false;{std::lock_guard<std::mutex>l(jobMutex);if(!jobs.empty()){job=jobs.front();jobs.pop_front();has=true;}}
-try{if(has){changed=true;if(job.kind=="oauth"){sessionCookie.clear();csrf.clear();flowId.clear();flowSecret.clear();auto r=api("/api/native/start",J::object());flowId=r["id"];flowSecret=r["secret"];ShellExecuteW(hwnd,L"open",wide(r["url"].get<std::string>()).c_str(),0,0,SW_SHOWNORMAL);toast("Confirm Discord sign-in in your browser");}
+void worker(){ULONGLONG lastPoll=0,lastMap=0,devicePoll=0;while(running){Job job;bool has=false,changed=false;{std::lock_guard<std::mutex>l(jobMutex);if(!jobs.empty()){job=jobs.front();jobs.pop_front();has=true;}}
+try{if(has){changed=true;if(job.kind=="device-login"){if(!signInDevice(job.data))toast("Waiting for approval or a renewal code");devicePoll=GetTickCount64();}
+else if(job.kind=="device-logout"){try{api("/api/desktop/logout",J::object());}catch(...){}deviceBearer.clear();csrf.clear();}
+else if(job.kind=="admin"){
+ auto data=job.data;
+ adminKey=data.value("adminKey","");
+ auto reply=api(job.path,data);
+ if(reply.contains("code"))MessageBoxW(hwnd,wide(reply.at("code")).c_str(),L"Single-use invite",MB_OK);
+ auto view=api("/api/device/audit",{{"adminKey",adminKey}});
+ {std::lock_guard<std::recursive_mutex> lock(dataMutex);adminView=std::move(view);}
+ devicePoll=GetTickCount64();
+}
 else if(job.kind=="off-list"||job.kind=="off-create"){if(job.kind=="off-create")api(job.path,job.data);auto reply=api(job.path,{{"action","offlog"},{"op","list"}});std::lock_guard<std::recursive_mutex> lock(dataMutex);offlineAccounts=reply.at("accounts");
  for(auto it=offPages.begin();it!=offPages.end();){
   auto pending=offSubmitted.find(*it);bool done=false;
@@ -227,7 +282,16 @@ else if(job.kind=="assistant"){auto r=api("/api/desktop/assistant",job.data);{st
 
 else{auto r=api(job.path,job.data);{std::lock_guard<std::recursive_mutex>l(dataMutex);if(r.contains("desktopModules"))state["desktopModules"]=r["desktopModules"];bool newer=false;{std::lock_guard<std::mutex>q(jobMutex);for(auto&j:jobs)if(j.module==job.module)newer=true;}if(!newer&&!job.module.empty()){optimistic.erase(job.module);if(!r.value("ok",true))moduleErrors[job.module]=r.value("result","Action failed").substr(0,300);else moduleErrors.erase(job.module);}}
 toast(r.value("ok",true)&&!job.module.empty()?job.module+(job.data.contains("enabled")&&job.data["enabled"].is_boolean()?(job.data["enabled"].get<bool>()?" was enabled":" was disabled"):" was updated"):r.value("result",r.value("ok",true)?"Updated":"Action failed"),!r.value("ok",true));if(job.kind=="inventory-drop"||job.kind=="account"||job.kind=="auth"||job.kind=="form")lastPoll=0;}}
-if(!flowId.empty()&&!ready&&GetTickCount64()-flowPoll>800){flowPoll=GetTickCount64();auto r=api("/api/native/poll",{{"id",flowId},{"secret",flowSecret}});if(!r.value("pending",true)){csrf=r.value("csrf",csrf);auto a=r.contains("unlocked")?r:api("/api/desktop/access",{},false);finishDiscordLogin(a);flowId.clear();flowSecret.clear();}}
+#ifdef ASIRA_ADMIN
+if(!adminKey.empty()&&GetTickCount64()-devicePoll>=5000){
+ devicePoll=GetTickCount64();auto view=api("/api/device/audit",{{"adminKey",adminKey}});
+ std::lock_guard<std::recursive_mutex> lock(dataMutex);adminView=std::move(view);changed=true;
+}
+#else
+if(autoDeviceLogin&&GetTickCount64()-devicePoll>=(ready?600000:5000)){
+ devicePoll=GetTickCount64();changed=true;signInDevice(nullptr);
+}
+#endif
 
 if(ready&&GetTickCount64()-lastPoll>2000){
  changed=true;lastPoll=GetTickCount64();auto r=api("/api/desktop/state",{},false);
@@ -251,7 +315,7 @@ if(ready&&pilotView&&job.kind!="pilot-input"&&GetTickCount64()-lastMap>500){
  std::lock_guard<std::recursive_mutex> lock(dataMutex);if(pilotView&&target==id){pilotScene=std::move(scene);++pilotRevision;changed=true;}
 }
 if(ready&&!pilotView&&GetTickCount64()-lastMap>2200){lastMap=GetTickCount64();bool need=false;J bot;double size=128,y=127;{std::lock_guard<std::recursive_mutex>l(dataMutex);need=pilotView||localOn["HUDMap"];for(auto&b:arrayMember(state,"bots"))if(selectedBot(b)&&b.value("connected",false)){bot=b;break;}size=nv("HUDMap","Range",128);y=pilotView&&!bot.is_null()?std::floor(number(bot["position"],"y"))-1:nv("HUDMap","Y",127);}if(need&&!bot.is_null()){auto ws=api("/api/desktop/maps",{},false);std::string world;for(auto&w:ws["worlds"])if(w.value("host","")==bot["endpoint"].value("host",""))world=w["key"];if(!world.empty()){int x=(int)number(bot["position"],"x")-(int)size/2,z=(int)number(bot["position"],"z")-(int)size/2;auto r=api("/api/desktop/map?world="+world+"&dimension="+std::to_string(bot.value("dimension",0))+"&size="+std::to_string((int)size)+"&step=1&x="+std::to_string(x)+"&z="+std::to_string(z)+"&y="+std::to_string((int)y),{},false);std::lock_guard<std::recursive_mutex>l(dataMutex);mapData=r;changed=true;}}}
-}catch(std::exception&e){if(job.kind=="form"){std::lock_guard<std::recursive_mutex>l(dataMutex);formSent.erase(job.data.value("token",""));}if(job.kind=="assistant"){std::lock_guard<std::recursive_mutex>l(dataMutex);aiBusy=false;aiAutoScroll=true;aiMessages.push_back({{"role","assistant"},{"text",e.what()}});}toast(e.what(),true);if(!job.module.empty()){std::lock_guard<std::recursive_mutex>l(dataMutex);optimistic.erase(job.module);moduleErrors[job.module]=e.what();}if(std::string(e.what()).find("DESKTOP_LOCKED")!=std::string::npos){ready=false;stage=0;PostMessage(hwnd,WM_APP+1,0,0);}}
+}catch(std::exception&e){if(job.kind=="form"){std::lock_guard<std::recursive_mutex>l(dataMutex);formSent.erase(job.data.value("token",""));}if(job.kind=="assistant"){std::lock_guard<std::recursive_mutex>l(dataMutex);aiBusy=false;aiAutoScroll=true;aiMessages.push_back({{"role","assistant"},{"text",e.what()}});}toast(e.what(),true);if(!job.module.empty()){std::lock_guard<std::recursive_mutex>l(dataMutex);optimistic.erase(job.module);moduleErrors[job.module]=e.what();}if(std::string(e.what()).rfind("HTTP 401",0)==0||std::string(e.what()).find("DESKTOP_LOCKED")!=std::string::npos){ready=false;stage=0;PostMessage(hwnd,WM_APP+1,0,0);}}
 if(changed)PostMessage(hwnd,WM_APP+2,0,0);std::this_thread::sleep_for(std::chrono::milliseconds(60));}}
 float clipTop=-10000,clipBottom=10000;
 void box(Graphics&g,float x,float y,float w,float h,Color c,float radius=4){if(w<=0||h<=0||y+h<clipTop||y>clipBottom)return;radius=std::min(radius,std::min(w,h)/2);if(drawOpacity<1)c=Color((BYTE)(c.GetAlpha()*drawOpacity),c.GetRed(),c.GetGreen(),c.GetBlue());SolidBrush b(c);if(radius<=0){g.FillRectangle(&b,x,y,w,h);return;}GraphicsPath p;p.AddArc(x,y,radius*2,radius*2,180,90);p.AddArc(x+w-radius*2,y,radius*2,radius*2,270,90);p.AddArc(x+w-radius*2,y+h-radius*2,radius*2,radius*2,0,90);p.AddArc(x,y+h-radius*2,radius*2,radius*2,90,90);p.CloseFigure();g.FillPath(&b,&p);}
@@ -275,7 +339,7 @@ if(type=="checkbox"){bool enabled=v.is_boolean()&&v.get<bool>();if(enabled)box(g
 else if(type=="range"){double lo=d[3],hi=d[4],n=v.is_number()?v.get<double>():lo;std::string ntext=std::to_string(n);while(ntext.size()&&ntext.back()=='0')ntext.pop_back();if(ntext.size()&&ntext.back()=='.')ntext.pop_back();txtRight(g,ntext,x+w-34,y,34,18,theme("Accent"),9);box(g,x,y+22,w,3,theme("Field",180),0);float t=(float)((n-lo)/(hi-lo));box(g,x+std::clamp(t,0.f,1.f)*(w-8),y+18,8,10,theme("Accent"),2);hit(x,y+13,w,20,"range",m,name,d);}
 else if(type=="select"){box(g,x,y+15,w,16,theme("Field",(int)(nv("ClickGUI","Field Alpha",20)*2.55)),2);txt(g,v.is_string()?v.get<std::string>():v.dump(),x+3,y+16,w-14,16,theme("Text"),10.5);txt(g,"›",x+w-12,y+14,10,18,theme("Accent"),12);hit(x,y+13,w,20,"select",m,name,d[3]);}
 else if(type=="color"){box(g,x+w-23,y,20,15,color(v.is_string()?v.get<std::string>():"#ffffff"),2);hit(x,y,w,h,"color",m,name);}
-else{box(g,x,y+17,w,multi?56:21,theme("Field",(int)(nv("ClickGUI","Field Alpha",20)*2.55)),2);std::string text=v.is_string()?v.get<std::string>():v.dump();if((m.rfind("Create Account",0)==0||m=="Login")&&(name=="Password"||name=="Confirm"))text=std::string(text.size(),'*');if(!(editWnd&&editing.m==m&&editing.k==name))txt(g,text,x+4,y+19,w-8,multi?52:19,theme("Text"),11);hit(x,y+17,w,multi?56:22,"text",m,name);}
+else{box(g,x,y+17,w,multi?56:21,theme("Field",(int)(nv("ClickGUI","Field Alpha",20)*2.55)),2);std::string text=v.is_string()?v.get<std::string>():v.dump();if((!offCreateRealm(m).empty()||m=="Login")&&(name=="Password"||name=="Confirm"||name=="Admin Key"||name=="Invite or renewal code"))text=std::string(text.size(),'*');if(!(editWnd&&editing.m==m&&editing.k==name))txt(g,text,x+4,y+19,w-8,multi?52:19,theme("Text"),11);hit(x,y+17,w,multi?56:22,"text",m,name);}
 return y+h+4;}
 std::vector<J*> bots(){std::vector<J*>a;for(auto&b:state["bots"])if(selectedBot(b))a.push_back(&b);return a;}
 void drawItem(Graphics&g,const J&item,float x,float y,float size){std::string n=str(item,"name");if(n.rfind("minecraft:",0)==0)n=n.substr(10);auto&items=atlasInfo["items"];if(atlas&&items.contains(n)){int sx=items[n].value("x",0),sy=items[n].value("y",0);g.DrawImage(atlas.get(),RectF(x,y,size,size),(REAL)sx,(REAL)sy,32,32,UnitPixel);}else if(!n.empty())txt(g,n.substr(0,3),x,y,size,size,theme("Off Text"),8);double count=number(item,"count");if(count>1)txt(g,std::to_string((int)count),x+size-13,y+size-11,18,14,Color(255,255,255),9);}
@@ -292,11 +356,11 @@ if(m!="Lyrics"&&combatCatalogMissing(m)){
  return y+94;
 }
 if(m=="ServerForms")return y+drawServerForms(&g,x,y,w);uiPhase="module-settings";const J& ds=settingsFor(m);for(auto&d:ds){std::string k=d[0];if(m=="ClickGUI"&&hiddenShaderSetting(k))continue;y=drawField(g,m,d,x,y,w);}
-if(m.rfind("Create Account",0)==0){
+if(!offCreateRealm(m).empty()){
  inlineButton(g,"Create",x,y,w,"off-submit",m);y+=29;
- if(m=="Create Account"){inlineButton(g,"Save Numbered IDs",x,y,w,"off-profiles");y+=29;}
+ if(m==offCreateName(offCreateRealm(m))){inlineButton(g,"Save Numbered IDs",x,y,w,"off-profiles",m);y+=29;}
  else{inlineButton(g,"Close Page",x,y,w,"off-close",m);y+=29;}
- std::string status="入力待ち";for(auto& a:offlineAccounts)if(str(a,"server")==offlineRealm&&str(a,"id")==sv(m,"Username"))status=str(a,"stage","待機中");
+ std::string status="入力待ち";for(auto& a:offlineAccounts)if(str(a,"server")==offCreateRealm(m)&&str(a,"id")==sv(m,"Username"))status=str(a,"stage","待機中");
  txt(g,status,x,y,w,48,theme("Text"),10);y+=50;
 }
 if(m=="NukerPlus"||m=="StairsNuker"){for(auto op:{"Start","Stop","Stats"}){inlineButton(g,op,x,y,w,"mining-job",m+"|"+op);y+=28;}}
@@ -357,7 +421,7 @@ if(m=="AutoBuilder"){if(state.contains("builderStatus")){txt(g,str(state["builde
 if(m=="Inventory"){inlineButton(g,"Open Inventory",x,y,w,"inventory-page");y+=29;y=drawInventory(g,x,y,w);}
 if(m=="Wallpaper")btn("Choose image","wallpaper");if(moduleErrors.count(m)){txt(g,moduleErrors[m],x,y,w,58,Color(255,236,150,156),10);y+=62;}
 return y;}
-float settingsHeight(std::string m,float w){if(m!="Lyrics"&&combatCatalogMissing(m))return 100;if(m=="ServerForms")return drawServerForms(nullptr,0,0,w)+6;float h=m.rfind("Create Account",0)==0?108:(m=="Nuke"||m=="NukerPlus"||m=="StairsNuker")?(m=="Nuke"?0:84)+56+drawNukeStatus(nullptr,0,0,w)+(localOn["TeamMode"]?settingsHeight("TeamMode",w):0):0;const J& ds=settingsFor(m);for(auto&d:ds){std::string k=d[0];if(m=="ClickGUI"&&hiddenShaderSetting(k))continue;h+=(d[1]=="text"?(d[0]=="Messages"||d[0]=="Join"||d[0]=="Leave"||d[0]=="Chat"||d[0]=="Allowed Players"?78:43):33)+4;}
+float settingsHeight(std::string m,float w){if(m!="Lyrics"&&combatCatalogMissing(m))return 100;if(m=="ServerForms")return drawServerForms(nullptr,0,0,w)+6;float h=!offCreateRealm(m).empty()?108:(m=="Nuke"||m=="NukerPlus"||m=="StairsNuker")?(m=="Nuke"?0:84)+56+drawNukeStatus(nullptr,0,0,w)+(localOn["TeamMode"]?settingsHeight("TeamMode",w):0):0;const J& ds=settingsFor(m);for(auto&d:ds){std::string k=d[0];if(m=="ClickGUI"&&hiddenShaderSetting(k))continue;h+=(d[1]=="text"?(d[0]=="Messages"||d[0]=="Join"||d[0]=="Leave"||d[0]=="Chat"||d[0]=="Allowed Players"?78:43):33)+4;}
 if(m=="Friendlist"||m=="EnemyList")h+=28+arrayMember(state,m=="Friendlist"?"friends":"enemies").size()*26;
 if(m=="TeamMode")h+=28*(1+arrayMember(state,"miningTeams").size());
 if(m=="RecoveryLog"||m=="KillLog")h+=28*(m=="RecoveryLog"?2:1)+std::max(25.f,55.f*(float)std::min<size_t>(35,arrayMember(logReports.value(m,J::object()),"rows").size()));
@@ -395,14 +459,15 @@ void panelBackground(Graphics&g,const Panel&p){
 
 
 bool moduleVisible(std::string m){std::string q=sv("Search","Query"),name=label(m);std::transform(q.begin(),q.end(),q.begin(),::tolower);std::transform(name.begin(),name.end(),name.begin(),::tolower);return q.empty()||name.find(q)!=std::string::npos;}
-void drawPanel(Graphics&g,int index){uiPhase="panel-layout";auto&p=panels[index];p.x=std::clamp(p.x,0.f,std::max(0.f,cw/(float)guiScale-p.w));p.y=std::clamp(p.y,45.f,std::max(45.f,ch/(float)guiScale-65));float row=nv("ClickGUI","Row Height",26),cap=28,total=0;if(offlogView&&p.title=="Account"){total=(4+offlineAccounts.size()+offPages.size())*row+expandedHeight("Create Account",p.w-16);for(auto& page:offPages)total+=expandedHeight(page,p.w-16);}else if(p.title=="Account"){total=(3+arrayMember(state,"botGroups").size()+arrayMember(state,"bots").size())*row;if(reveal("AccountAdd")>0)total+=expandedHeight("AccountAdd",p.w-16);if(reveal("AccountEdit")>0)total+=expandedHeight("AccountEdit",p.w-16);}else for(auto&m:p.mods)if(moduleVisible(m))total+=row+expandedHeight(m,p.w-16);
+void drawPanel(Graphics&g,int index){uiPhase="panel-layout";auto&p=panels[index];p.x=std::clamp(p.x,0.f,std::max(0.f,cw/(float)guiScale-p.w));p.y=std::clamp(p.y,45.f,std::max(45.f,ch/(float)guiScale-65));float row=nv("ClickGUI","Row Height",26),cap=28,total=0;if(offlogView&&p.title=="Account"){total=(6+offlineAccounts.size()+offPages.size())*row;for(const auto& realm:offRealms)total+=expandedHeight(offCreateName(realm),p.w-16);for(auto& page:offPages)total+=expandedHeight(page,p.w-16);}else if(p.title=="Account"){total=(3+arrayMember(state,"botGroups").size()+arrayMember(state,"bots").size())*row;if(reveal("AccountAdd")>0)total+=expandedHeight("AccountAdd",p.w-16);if(reveal("AccountEdit")>0)total+=expandedHeight("AccountEdit",p.w-16);}else for(auto&m:p.mods)if(moduleVisible(m))total+=row+expandedHeight(m,p.w-16);
 
 float maxh=std::max(80.f,(float)ch/(float)guiScale-p.y-12);p.h=std::min(maxh,cap+total+6);p.scroll=std::clamp(p.scroll,0.f,std::max(0.f,total-p.h+cap+6));panelBackground(g,p);hit(p.x,p.y,p.w,p.h,"block");box(g,p.x,p.y,p.w,cap,theme("Accent",20),3);txt(g,p.title,p.x+9,p.y+6,p.w-18,22,theme("Text"),13);hit(p.x,p.y,p.w,cap,"panel",p.title,"",index);
 auto save=g.Save();g.SetClip(RectF(p.x,p.y+cap,p.w,p.h-cap));clipTop=p.y+cap;clipBottom=p.y+p.h;float y=p.y+cap-p.scroll;
 auto mod=[&](std::string m){bool enabled=on(m)||(pressedUntil.count(m)&&GetTickCount64()<pressedUntil[m]);if(enabled){box(g,p.x,y,p.w,row,theme("On Fill",110),0);if(bv("ClickGUI","Enabled Marker",true)){auto marker=sv("ClickGUI","Marker","Bar");if(marker=="Bar")box(g,p.x,y,2,row,theme("Accent"),0);else txt(g,marker=="Check"?"✓":"•",p.x+p.w-(hasSettings(m)?28:15),y+5,12,row,theme("Accent"),11);}}txt(g,label(m),p.x+9,y+5,p.w-21,row-3,theme(enabled?"Text":"Off Text"),12);if(hasSettings(m))txt(g,isOpen(m)?"⌄":"›",p.x+p.w-13,y+3,12,row,theme("Accent"),12);if(bv("ClickGUI","Separators",true))box(g,p.x,y+row-1,p.w,1,theme("Accent",(int)(nv("ClickGUI","Separator Alpha",30)*2.55)),0);hit(p.x,y,p.w,row,"module",m);y+=row;float height=expandedHeight(m,p.w-16);if(height>0){auto st=g.Save();float oldBottom=clipBottom;clipBottom=std::min(clipBottom,y+height);g.SetClip(RectF(p.x,y,p.w,height),CombineModeIntersect);drawOpacity=sv("ClickGUI","Animation","Fade")=="Fade"?reveal(m):1;drawSettings(g,m,p.x+8,y+4,p.w-16);drawOpacity=1;g.Restore(st);clipBottom=oldBottom;y+=height;}};
 if(offlogView && p.title=="Account"){
- mod("Create Account");inlineButton(g,"+ Create Page",p.x,y,p.w,"off-add");y+=row;for(auto& page:offPages)mod(page);
- for(std::string realm:{"2b2e","IGN"}){
+ for(const auto& realm:offRealms){
+ mod(offCreateName(realm));inlineButton(g,"+ "+realm+" Create Page",p.x,y,p.w,"off-add",realm);y+=row;
+ for(const auto& page:offPages)if(offCreateRealm(page)==realm)mod(page);
  auto line=[&](std::string id){if(offlineRealm==realm&&offlineId==id)box(g,p.x,y,p.w,row,theme("On Fill",110),0);txt(g,id.empty()?realm:"  "+id,p.x+8,y+5,p.w-16,row,theme("Text"),12);hit(p.x,y,p.w,row,"off-select",realm,id);y+=row;};
  line("");for(auto& account:offlineAccounts)if(str(account,"server")==realm)line(str(account,"id"));
  }
@@ -469,7 +534,51 @@ uiPhase="paint-panels";if(ready){if(!pilotView)drawWeather(g);box(g,0,0,W,42,Col
   if(!version.empty())box(g,version=="latest"?651:569,31,78,2,theme("Accent"),0);
  }
 }if(pilotView)drawPilot(g,W,H);else for(int i=0;i<panels.size();i++)drawPanel(g,i);if(!offlogView&&!pilotView)for(auto m:{"HUDMap","HUDHealth","HUDBps","HUDHotbar","HUDPlayers","HUDIGNGPT"})drawHUD(g,m);}
-else{fontName=L"Segoe UI";LinearGradientBrush loginBg(PointF(0,0),PointF(W,H),Color(255,44,32,63),Color(255,16,17,26));g.FillRectangle(&loginBg,0.f,0.f,W,H);drawLoginSnow(g,W,H);box(g,0,0,W,62,Color(220,24,20,34),0);txt(g,"Asira.",16,18,100,30,Color(255,232,223,244),22);txt(g,"NATIVE  /  DISCORD ACCESS",120,26,240,20,Color(255,176,156,202),10);float x=W*.5f-210,y=std::max(92.f,H*.5f-195);box(g,x-24,y-24,468,390,Color(250,35,28,48),9);Pen border(Color(150,129,103,160),1);g.DrawRectangle(&border,x-24,y-24,468.f,390.f);txt(g,"Asira Native",x,y,420,42,Color(255,237,230,249),26);txt(g,"Connect with your Railway bot and Discord account.",x,y+55,420,30,Color(255,203,191,221),11);txt(g,"Railway Server",x,y+100,420,22,Color(255,185,159,220),12);localDefs["Login"]=J::array({T("Server",base)});drawField(g,"Login",localDefs["Login"][0],x,y+121,420);inlineButton(g,"Save server URL",x,y+170,150,"saveurl");box(g,x,y+210,420,1,Color(150,105,83,128),0);txt(g,"Discord Authentication",x,y+226,420,24,Color(255,185,159,220),12);inlineButton(g,"Sign in with Discord",x,y+258,420,"discord");txt(g,"Finish Discord sign-in, then approve this desktop app.\nNo password or transferable login code.",x,y+306,420,48,Color(255,203,191,221),11);drawLoginTap(g);}
+else{
+ fontName=L"Segoe UI";
+ g.Clear(Color(255,22,20,32));
+ float x=std::max(12.f,W*.5f-255), y=65, width=510;
+#ifdef ASIRA_ADMIN
+ txt(g,"Asira Access Administration",x,y,width,38,theme("Text"),24);y+=50;
+ y=drawField(g,"Login",T("Admin Key"),x,y,width);
+ y=drawField(g,"Login",T("Account ID"),x,y,width);
+ y=drawField(g,"Login",T("Device ID"),x,y,width);
+ for(auto op:{"audit","approve","invite","revoke"}){
+  inlineButton(g,op,x,y,width,"device-admin",op);y+=30;
+ }
+ for(const auto& entry:arrayMember(adminView,"devices")){
+  std::string status=entry.value("revoked",false)?"Revoked":entry.contains("account")?"Registered":entry.contains("approvedFor")?"Approved":"Pending";
+  auto seen=static_cast<__time64_t>(number(entry,"lastSeen")/1000);
+  char seenText[24]={};if(seen>0){if(auto local=_localtime64(&seen))strftime(seenText,sizeof(seenText),"%m-%d %H:%M",local);}
+  txt(g,str(entry,"label")+" | "+status+" | "+str(entry,"account",str(entry,"approvedFor"))+(seenText[0]?" | Last sign-in "+std::string(seenText):""),x,y,width,22,theme("Text"),11);y+=22;
+  txt(g,str(entry,"id"),x,y,width,19,theme("Off Text"),10);y+=20;
+  if(y>H-220)break;
+ }
+ const auto& entries=arrayMember(adminView,"audit");
+ const auto first=entries.size()>7?entries.size()-7:0;
+ for(size_t i=first;i<entries.size()&&y<H-25;i++){
+  auto stamp=static_cast<__time64_t>(number(entries[i],"at")/1000);
+  tm* local=_localtime64(&stamp);
+  char date[24]={};if(local)strftime(date,sizeof(date),"%m-%d %H:%M:%S",local);
+  txt(g,std::string(date)+"  "+str(entries[i],"actor")+"  "+str(entries[i],"action"),x,y,width,22,theme("Off Text"),11);y+=23;
+ }
+#else
+ txt(g,"Asira Device Access",x,y,width,38,theme("Text"),24);y+=55;
+ if(deviceIdShown.empty()){
+  y=drawField(g,"Login",T("PC Label (optional)"),x,y,width);
+  inlineButton(g,"Request device approval",x,y,width,"device-enroll");y+=34;
+  inlineButton(g,"Use this PC name and request approval",x,y,width,"device-enroll-named");
+ }else{
+  txt(g,"Device ID  "+deviceIdShown,x,y,width,28,theme("Text"),12);y+=35;
+  inlineButton(g,"Copy Device ID",x,y,width,"device-copy");y+=38;
+  if(deviceApproved){
+   y=drawField(g,"Login",T("Invite or renewal code"),x,y,width);
+   inlineButton(g,"Create account / Renew",x,y,width,"device-redeem");y+=34;
+  }else{txt(g,"Waiting for administrator approval",x,y,width,25,theme("Text"),13);y+=32;}
+  inlineButton(g,"Log in",x,y,width,"device-retry");
+ }
+#endif
+}
 
 
 if(editWnd&&!editSuggestions.empty()){float sx=editing.x,sy=editing.y+editing.h+2,sw=std::max(editing.w,180.f);for(auto&name:editSuggestions){box(g,sx,sy,sw,23,theme("Panel",250),0);txt(g,name,sx+5,sy+4,sw-10,19,theme("Text"),11);hit(sx,sy,sw,23,"suggest",editing.m,editing.k,name);sy+=23;}}
@@ -484,7 +593,7 @@ void shortcut(){IShellLinkW*l=0;if(FAILED(CoCreateInstance(CLSID_ShellLink,0,CLS
 void change(std::string m,std::string k,J v){if(m=="Xbox Friends"){xboxFriendDrafts[target][k]=v;return;}if(values.contains(m)&&values[m].contains(k)&&values[m][k]==v)return;values[m][k]=v;moduleErrors.erase(m);if(m=="ClickGUI"&&(k=="Panel"||k=="Text"||k=="Accent"||k=="On Fill"||k=="Off Text"||k=="Field"))themeCache.clear();if(!offlogView&&catalog.contains(m)&&(!catalog[m].value("action",false)||m=="ChatQueue"))dirty[m]=GetTickCount64()+120;}
 std::string applyAssistantResult(const J&r){int rejected=0,applied=0;for(const auto&a:arrayMember(r,"actions")){std::string m=a.value("module","");if(!localDefs.count(m)||m=="Login"||m=="Search"){rejected++;continue;}if(a.contains("enabled")&&a["enabled"].is_boolean()){localOn[m]=a["enabled"].get<bool>();applied++;}if(!a.contains("values")||!a["values"].is_object())continue;for(auto it=a["values"].begin();it!=a["values"].end();++it){bool valid=false;for(const auto&d:settingsFor(m)){if(d[0]!=it.key())continue;std::string t=d[1];const auto&v=it.value();valid=t=="range"?(v.is_number()&&v.get<double>()>=d[3].get<double>()&&v.get<double>()<=d[4].get<double>()):t=="checkbox"?v.is_boolean():t=="select"?std::find(d[3].begin(),d[3].end(),v)!=d[3].end():t=="color"?v.is_string()&&v.get<std::string>().size()==7&&v.get<std::string>()[0]=='#':v.is_string()&&v.get<std::string>().size()<2000;break;}if(valid){change(m,it.key(),it.value());applied++;}else rejected++;}}std::string reply=r.value("reply","");if(rejected)reply+="\nSkipped unsupported or out-of-range settings: "+std::to_string(rejected)+" settings.";if(applied)toast("IGNGPT: "+std::to_string(applied)+" settings applied");return reply;}
 void commitEdit(bool focusParent=true){if(!editWnd)return;int n=GetWindowTextLengthW(editWnd);std::wstring t(n+1,0);GetWindowTextW(editWnd,t.data(),n+1);t.resize(n);auto h=editWnd;editWnd=0;editSuggestions.clear();change(editing.m,editing.k,utf(t));DestroyWindow(h);if(editFont){DeleteObject(editFont);editFont=nullptr;}if(focusParent)SetFocus(hwnd);uiDirty=true;}
-void startEdit(Hit h){commitEdit();editing=h;DWORD s=WS_CHILD|WS_VISIBLE|WS_TABSTOP;if(h.h>30)s|=ES_MULTILINE|ES_AUTOVSCROLL|WS_VSCROLL;else s|=ES_AUTOHSCROLL;if((h.m.rfind("Create Account",0)==0||h.m=="Login")&&(h.k=="Password"||h.k=="Confirm"))s|=ES_PASSWORD;editWnd=CreateWindowExW(0,L"EDIT",wide(sv(h.m,h.k)).c_str(),s,h.x*guiScale,h.y*guiScale,h.w*guiScale,h.h*guiScale,hwnd,(HMENU)1000,instance,0);editFont=CreateFontW(-int(nv("ClickGUI","Font Size",12)*guiScale),0,0,0,FW_NORMAL,0,0,0,DEFAULT_CHARSET,0,0,CLEARTYPE_QUALITY,0,fontName.c_str());SendMessage(editWnd,WM_SETFONT,(WPARAM)editFont,TRUE);SetFocus(editWnd);SendMessage(editWnd,EM_SETSEL,0,-1);}
+void startEdit(Hit h){commitEdit();editing=h;DWORD s=WS_CHILD|WS_VISIBLE|WS_TABSTOP;if(h.h>30)s|=ES_MULTILINE|ES_AUTOVSCROLL|WS_VSCROLL;else s|=ES_AUTOHSCROLL;if((!offCreateRealm(h.m).empty()||h.m=="Login")&&(h.k=="Password"||h.k=="Confirm"||h.k=="Admin Key"||h.k=="Invite or renewal code"))s|=ES_PASSWORD;editWnd=CreateWindowExW(0,L"EDIT",wide(sv(h.m,h.k)).c_str(),s,h.x*guiScale,h.y*guiScale,h.w*guiScale,h.h*guiScale,hwnd,(HMENU)1000,instance,0);editFont=CreateFontW(-int(nv("ClickGUI","Font Size",12)*guiScale),0,0,0,FW_NORMAL,0,0,0,DEFAULT_CHARSET,0,0,CLEARTYPE_QUALITY,0,fontName.c_str());SendMessage(editWnd,WM_SETFONT,(WPARAM)editFont,TRUE);SetFocus(editWnd);SendMessage(editWnd,EM_SETSEL,0,-1);}
 Color hsv(float hue,float saturation,float v){float c=v*saturation,h=hue/60,x=c*(1-std::abs(std::fmod(h,2.f)-1)),m=v-c;float r=0,g=0,b=0;if(h<1){r=c;g=x;}else if(h<2){r=x;g=c;}else if(h<3){g=c;b=x;}else if(h<4){g=x;b=c;}else if(h<5){r=x;b=c;}else{r=c;b=x;}return Color(255,(BYTE)((r+m)*255),(BYTE)((g+m)*255),(BYTE)((b+m)*255));}
 void pickerFromColor(Color c){float r=c.GetRed()/255.f,g=c.GetGreen()/255.f,b=c.GetBlue()/255.f,mn=std::min({r,g,b}),mx=std::max({r,g,b}),d=mx-mn;picker.val=mx;picker.sat=mx?d/mx:0;picker.hue=d==0?0:mx==r?60*std::fmod((g-b)/d+6,6.f):mx==g?60*((b-r)/d+2):60*((r-g)/d+4);}
 void pickerPoint(float x,float y){if(pickerDrag=="sv"){picker.sat=std::clamp((x-picker.x-12)/196,0.f,1.f);picker.val=1-std::clamp((y-picker.y-30)/116,0.f,1.f);}else picker.hue=std::clamp((x-picker.x-12)/196,0.f,.9999f)*360;auto c=hsv(picker.hue,picker.sat,picker.val);char hex[8];snprintf(hex,8,"#%02x%02x%02x",c.GetRed(),c.GetGreen(),c.GetBlue());change(picker.m,picker.k,std::string(hex));}
@@ -514,7 +623,7 @@ if(h.type=="xbox-friends"){
 if(h.type=="mining-job"){auto pos=m.find('|');auto name=m.substr(0,pos),op=m.substr(pos+1);if(op=="Stats"){long long total=0,session=0;int running=0;for(auto*b:bots()){const auto counts=b->value("miningTotals",J::object());total+=(long long)number(counts,"total");session+=(long long)number(counts,"session");if(str(*b,"mode")=="running")running++;}MessageBoxW(hwnd,wide("Total: "+std::to_string(total)+"\nSession: "+std::to_string(session)+"\nRunning: "+std::to_string(running)).c_str(),L"Mining Stats",MB_OK);}else sendModule(name,op=="Start");return;}
 if(h.type=="refresh-catalog"){enqueue("/api/desktop/catalog",nullptr,"refresh-catalog");return;}
 if(h.type=="lyrics"){
- if(!localLyricsMode()&&!localLyrics.active){sendModule("Lyrics",m=="Start");return;}
+ if(!localLyricsMode()&&!localLyrics.active){dirty.erase("Lyrics");sendModule("Lyrics",m=="Start");return;}
  if(m=="Stop"){localLyrics.active=false;++localLyrics.generation;toast("Lyrics を停止しました");return;}
  auto lines=lyrics::parse(wide(sv("Lyrics","Messages")),nv("Lyrics","Default Delay",5));
  const auto chosen=bots();
@@ -547,12 +656,25 @@ if(offlogView&&h.type=="module"&&m=="AutoRespawn"){
  return;}
 if(offlogView&&h.type=="module"&&(m=="SkinStealer"||m=="Greeter")){
  enqueue("/api/desktop/control",{{"action","offlog"},{"op","appearance"},{"kind",m},{"id",offlineId},{"server",offlineRealm},{"player",sv(m,m=="Greeter"?"Players":"Player")},{"message",sv(m,"Join","Hello @player")}});return;}
-if(offlogView&&h.type=="off-profiles"){auto n=std::stoi(sv("Create Account","Count","1"));enqueue("/api/desktop/control",{{"action","offlog"},{"op","profiles"},{"count",n},{"server",offlineRealm},{"id",sv("Create Account","Username")},{"password",sv("Create Account","Password")}},"off-create");values["Create Account"].erase("Password");return;}
-if(offlogView&&h.type=="off-add"){auto page="Create Account "+std::to_string(++offPageSerial);offPages.push_back(page);localDefs[page]=J::array({T("Username"),T("Password")});toggleOpen(page);return;}
+if(offlogView&&h.type=="off-profiles"){
+ auto n=std::stoi(sv(m,"Count","1"));
+ enqueue("/api/desktop/control",{{"action","offlog"},{"op","profiles"},{"count",n},{"server",offCreateRealm(m)},{"id",sv(m,"Username")},{"password",sv(m,"Password")}},"off-create");
+ values[m].erase("Password");return;
+}
+if(offlogView&&h.type=="off-add"){
+ auto page=offCreateName(m)+" "+std::to_string(++offPageSerial);
+ offPages.push_back(page);localDefs[page]=J::array({T("Username"),T("Password")});toggleOpen(page);return;
+}
 if(offlogView&&h.type=="off-close"){offPages.erase(std::remove(offPages.begin(),offPages.end(),m),offPages.end());opened.erase(std::remove(opened.begin(),opened.end(),m),opened.end());localDefs.erase(m);values.erase(m);offSubmitted.erase(m);return;}
-if(offlogView&&h.type=="off-submit"){std::string name=sv(m,"Username");if(m!="Create Account")offSubmitted[m]={offlineRealm,name};enqueue("/api/desktop/control",{{"action","offlog"},{"op","create"},{"id",name},{"server",offlineRealm},{"password",sv(m,"Password")}},"off-create");offlineId=name;values[m].erase("Password");return;}
+if(offlogView&&h.type=="off-submit"){
+ auto realm=offCreateRealm(m),name=sv(m,"Username"),password=sv(m,"Password");
+ if(name.empty()||password.empty())throw std::runtime_error("Username and Password are required");
+ if(m!=offCreateName(realm))offSubmitted[m]={realm,name};
+ enqueue("/api/desktop/control",{{"action","offlog"},{"op","create"},{"id",name},{"server",realm},{"password",password}},"off-create");
+ offlineRealm=realm;offlineId=name;values[m].erase("Password");return;
+}
 if(offlogView&&h.type=="send"&&(m=="PublicChat"||m=="PrivateChat"||m=="CustomCommand")){enqueue("/api/desktop/control",{{"action","offlog"},{"op","send"},{"server",offlineRealm},{"id",offlineId},{"kind",m},{"message",sv(m,m=="CustomCommand"?"Command":"Message")},{"player",sv(m,"Player")},{"suffix",localOn["ChatSuffix"]?sv("ChatSuffix","Suffix"):""}});return;}
-if(offlogView&&h.type=="module"&&(m.rfind("Create Account",0)==0||m=="CustomCommand")){toggleOpen(m);return;}
+if(offlogView&&h.type=="module"&&(!offCreateRealm(m).empty()||m=="CustomCommand")){toggleOpen(m);return;}
 if(offlogView&&h.type=="module"&&m=="Remove Account"){if(offlineId.empty())throw std::runtime_error("Select an account");if(MessageBoxW(hwnd,wide(offlineRealm+" / "+offlineId+" - remove from this list?").c_str(),L"Confirm removal",MB_YESNO|MB_DEFBUTTON2)==IDYES){enqueue("/api/desktop/control",{{"action","offlog"},{"op","remove"},{"id",offlineId},{"server",offlineRealm}},"off-create");offlineId.clear();}return;}
 if(h.type=="off-select"){offlineRealm=m;offlineId=k;return;}
 if(h.type=="toggle-mode"){pilotView=false;if(!offlogView)enqueue("/api/desktop/control",{{"action","offlog"},{"op","list"}},"off-list");persist(); static J normalPrefs,normalValues; static decltype(localOn) normalOn;
@@ -589,8 +711,7 @@ if(m=="TeamMode"&&h.type=="module"){localOn[m]=!localOn[m];return;}
 if(m=="Offline Debug"||m=="DebugFile"||m=="NukeDebug"||h.type=="exportrecovery"){if(!ready)throw std::runtime_error("Sign in first");wchar_t f[32768]={};SYSTEMTIME now;GetLocalTime(&now);wsprintfW(f,L"Asira-Debug-%04d%02d%02d-%02d%02d%02d.json",now.wYear,now.wMonth,now.wDay,now.wHour,now.wMinute,now.wSecond);auto folder=fs::path(exePath).parent_path().wstring();OPENFILENAMEW o{};o.lStructSize=sizeof(o);o.hwndOwner=hwnd;o.lpstrFile=f;o.nMaxFile=32768;o.lpstrFilter=L"Debug JSON\0*.json\0";o.lpstrDefExt=L"json";o.lpstrInitialDir=folder.c_str();o.lpstrTitle=L"Save Asira debug report";o.Flags=OFN_OVERWRITEPROMPT|OFN_PATHMUSTEXIST|OFN_NOCHANGEDIR;if(GetSaveFileNameW(&o)){std::lock_guard<std::mutex>l(jobMutex);jobs.push_back({"/api/desktop/control",m=="Offline Debug"?J{{"action","offlog"},{"op","debug"}}:J{{"action",h.type=="exportrecovery"?"recovery-log":m=="NukeDebug"?"nuke-log":"debug-export"},{"target",target}},"debug","",f});}return;}
 if(offlogView&&(m=="Connect"||m=="Disconnect"||m=="Stop")){
  J data={{"action","offlog"},{"server",offlineRealm},{"id",offlineId},{"op",m=="Connect"?"connect":m=="Disconnect"?"disconnect":"stop"}};
- if(m=="Create Account"){data["id"]=sv(m,"Username");data["password"]=sv(m,"Password");if(sv(m,"Password").empty()){if(!isOpen(m))toggleOpen(m);return;}values[m].erase("Password");}
- enqueue("/api/desktop/control",data,m=="Create Account"?"off-create":"account");return;
+ enqueue("/api/desktop/control",data,"account");return;
 }
 if(m=="Connect"){if(target=="all"||target=="ign"||target=="2b2e")enqueue("/api/desktop/command",{{"target",target},{"command","connect"}});else enqueue("/api/desktop/control",{{"action","connect-route"},{"target",target},{"realm",sv("Connect","Server","ign")},{"custom",bv("Connect","Custom IP")},{"host",sv("Connect","IP")},{"port",(int)nv("Connect","Port",19132)}},"account");return;}
 if(m=="Disconnect"||m=="Stop"||m=="BackNow"){enqueue("/api/desktop/command",{{"target",target},{"command",m=="Disconnect"?"disconnect":m=="Stop"?"stop":m=="BackNow"?"back":"connect"}});return;}
@@ -604,10 +725,23 @@ if(catalog.contains(m)&&!catalog[m].value("action",false)){bool active=on(m);
  }
  sendModule(m,!active);return;}
 if(localDefs.count(m)){localOn[m]=!localOn[m];playToggle(localOn[m]);return;}toggleOpen(m);return;}
-if(h.type=="discord"||h.type=="saveurl"){auto url=sv("Login","Server",base);while(!url.empty()&&url.back()=='/')url.pop_back();if(url.rfind("https://",0)!=0||url.find_first_of("?#@ ")!=std::string::npos)throw std::runtime_error("Enter the public HTTPS root URL.");{std::lock_guard<std::mutex>net(networkConfigMutex);base=url;}prefs["server"]=url;persist();if(h.type=="discord"){enqueue("/api/native/start",J::object(),"oauth");toast("Finish Discord sign-in and approve this app in your browser");}else toast("Server URL saved");return;}
-
-
-if(h.type=="logout"){pilotView=false;enqueue("/api/desktop/logout",J::object());ready=false;stage=0;return;}
+if(h.type=="device-copy"){if(OpenClipboard(hwnd)){EmptyClipboard();auto text=wide(deviceIdShown);auto mem=GlobalAlloc(GMEM_MOVEABLE,(text.size()+1)*sizeof(wchar_t));if(mem){auto ptr=GlobalLock(mem);if(ptr){memcpy(ptr,text.c_str(),(text.size()+1)*sizeof(wchar_t));GlobalUnlock(mem);if(!SetClipboardData(CF_UNICODETEXT,mem))GlobalFree(mem);}else GlobalFree(mem);}CloseClipboard();}return;}
+if(h.type=="device-admin"){
+ enqueue("/api/device/"+m,{{"adminKey",sv("Login","Admin Key")},{"account",sv("Login","Account ID")},{"id",sv("Login","Device ID")}},"admin");return;
+}
+if(h.type=="device-enroll"||h.type=="device-enroll-named"||h.type=="device-retry"||h.type=="device-redeem"){
+ autoDeviceLogin=true;
+ auto label=sv("Login","PC Label (optional)");
+ if(h.type=="device-enroll-named"){
+  wchar_t pcName[MAX_COMPUTERNAME_LENGTH+1];DWORD chars=std::size(pcName);
+  if(!GetComputerNameW(pcName,&chars))throw std::runtime_error("Unable to read this PC name");
+  label=utf(std::wstring(pcName,chars));
+ }
+ const bool enroll=h.type=="device-enroll"||h.type=="device-enroll-named";
+ enqueue("/api/device/login",{{"enroll",enroll},{"label",label},{"code",h.type=="device-redeem"?sv("Login","Invite or renewal code"):""}},"device-login");
+ values["Login"].erase("Invite or renewal code");return;
+}
+if(h.type=="logout"){pilotView=false;autoDeviceLogin=false;enqueue("/api/desktop/logout",J::object(),"device-logout");ready=false;stage=0;return;}
 if(h.type=="relation"){enqueue("/api/desktop/control",{{"action","relation"},{"kind",m=="Friendlist"?"friend":"enemy"},{"operation",k},{"name",k=="remove"?h.data.get<std::string>():sv(m,"MCID")}});return;}
 if(h.type=="send"){if(m=="CustomCommand"){sendModule(m,true);return;}if(m=="KitNow"||m=="WorldNow"){enqueue("/api/desktop/control",{{"action","instant"},{"target",target},{"kind",m=="KitNow"?"kit":"world"},{"value",sv(m,m=="KitNow"?"Kit":"World")}});return;}if(m=="TPA"){auto a=sv(m,"Action");enqueue("/api/desktop/control",{{"action","tpa"},{"target",target},{"kind",a=="Request"?"request":a=="Accept"?"accept":"deny"},{"player",sv(m,"Player")}});return;}enqueue("/api/desktop/chat",{{"target",target},{"type",m=="PrivateChat"?"whisper":"public"},{"recipient",sv(m,"Player")},{"message",sv(m,"Message")}});return;}
 if(h.type=="server"){enqueue("/api/desktop/control",{{"action","endpoint"},{"target",target},{"realm",sv(m,"Server","ign")},{"custom",bv(m,"Custom IP")},{"host",sv(m,"IP")},{"port",(int)nv(m,"Port",19132)}});return;}
@@ -695,6 +829,6 @@ int WINAPI wWinMain(HINSTANCE inst,HINSTANCE,LPWSTR,int show){instance=inst;SetP
  }
 wcsncpy(crashPath,(configDir+L"\\crash.txt").c_str(),32767);SetUnhandledExceptionFilter(crashRecord);std::set_terminate([](){HANDLE f=CreateFileW(crashPath,GENERIC_WRITE,FILE_SHARE_READ,0,CREATE_ALWAYS,FILE_ATTRIBUTE_NORMAL,0);if(f!=INVALID_HANDLE_VALUE){const char* text="Asira Builder Inventory: C++ terminate\r\nPhase: ";DWORD n;WriteFile(f,text,(DWORD)strlen(text),&n,0);const char* phase=uiPhase;WriteFile(f,phase,(DWORD)strlen(phase),&n,0);CloseHandle(f);}ExitProcess(3);});localSchemas();try{std::ifstream f{fs::path(configDir+(offlogView?L"\\Offlog.json":L"\\Last.json"))};if(f){f>>prefs;values=prefs.value("values",J::object());values.erase("Login");if(!prefs.value("animation66",false)){values["ClickGUI"]["Animation"]="Slide";values["ClickGUI"]["Expand Duration"]=140;prefs["animation66"]=true;}if(prefs.contains("localEnabled")&&prefs["localEnabled"].is_object())for(auto it=prefs["localEnabled"].begin();it!=prefs["localEnabled"].end();++it)if(it.value().is_boolean()&&localDefs.count(it.key()))localOn[it.key()]=it.value().get<bool>();base=prefs.value("server",base);if(base.find("mcbot-production-b2fb.up.railway.app")!=std::string::npos||base.rfind("ttps://",0)==0)base="https://mcbot-asira.up.railway.app";}}catch(...){}auto savedFontFile=prefs.value("fontFile",std::string());loadFontFile(resourceFile(4,L"Mojangles.ttf"),false);if(!savedFontFile.empty())loadFontFile(wide(savedFontFile),false);for(auto drive:{L"C:",L"D:",L"E:"}){std::wstring f=std::wstring(drive)+L"\\XboxGames\\Minecraft for Windows\\Content\\data\\fonts\\Mojangles.ttf";if(fs::exists(f)){loadFontFile(f,false);break;}}if(prefs.contains("wallpaper"))wallpaper=readWallpaper(wide(prefs["wallpaper"].get<std::string>()));if(!wallpaper)wallpaper=readWallpaper(resourceFile(3,L"default.png"));atlas.reset(Bitmap::FromFile(resourceFile(2,L"items.png").c_str()));
 http=WinHttpOpen(L"Asira-Native/6",WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,WINHTTP_NO_PROXY_NAME,WINHTTP_NO_PROXY_BYPASS,0);WinHttpSetTimeouts(http,8000,8000,12000,12000);
-WNDCLASSEXW wc{};wc.cbSize=sizeof(wc);wc.hInstance=inst;wc.lpfnWndProc=wndproc;wc.lpszClassName=L"AsiraNative";wc.hCursor=LoadCursor(0,IDC_ARROW);wc.hIcon=wc.hIconSm=LoadIconW(inst,MAKEINTRESOURCEW(1));RegisterClassExW(&wc);hwnd=CreateWindowExW(WS_EX_ACCEPTFILES,wc.lpszClassName,L"Asira — Combat & Lyrics 2",WS_OVERLAPPEDWINDOW|WS_CLIPCHILDREN,CW_USEDEFAULT,CW_USEDEFAULT,1500,930,0,0,inst,0);ShowWindow(hwnd,show);UpdateWindow(hwnd);std::thread network(worker);MSG msg;while(GetMessageW(&msg,0,0,0)>0){if(editWnd&&msg.hwnd==editWnd&&msg.message==WM_KEYDOWN&&(msg.wParam==VK_ESCAPE||msg.wParam==VK_RETURN&&(!(GetWindowLongPtrW(editWnd,GWL_STYLE)&ES_MULTILINE)||(GetAsyncKeyState(VK_CONTROL)&0x8000)))){bool send=editing.m=="HUDIGNGPT"&&msg.wParam==VK_RETURN;commitEdit();if(send)invoke(Hit{0,0,0,0,"aisend"});InvalidateRect(hwnd,0,FALSE);continue;}TranslateMessage(&msg);DispatchMessageW(&msg);}running=false;WinHttpCloseHandle(http);if(network.joinable())network.join();return 0;}
+WNDCLASSEXW wc{};wc.cbSize=sizeof(wc);wc.hInstance=inst;wc.lpfnWndProc=wndproc;wc.lpszClassName=L"AsiraNative";wc.hCursor=LoadCursor(0,IDC_ARROW);wc.hIcon=wc.hIconSm=LoadIconW(inst,MAKEINTRESOURCEW(1));RegisterClassExW(&wc);hwnd=CreateWindowExW(WS_EX_ACCEPTFILES,wc.lpszClassName,L"Asira — Device Access",WS_OVERLAPPEDWINDOW|WS_CLIPCHILDREN,CW_USEDEFAULT,CW_USEDEFAULT,1500,930,0,0,inst,0);ShowWindow(hwnd,show);UpdateWindow(hwnd);std::thread network(worker);MSG msg;while(GetMessageW(&msg,0,0,0)>0){if(editWnd&&msg.hwnd==editWnd&&msg.message==WM_KEYDOWN&&(msg.wParam==VK_ESCAPE||msg.wParam==VK_RETURN&&(!(GetWindowLongPtrW(editWnd,GWL_STYLE)&ES_MULTILINE)||(GetAsyncKeyState(VK_CONTROL)&0x8000)))){bool send=editing.m=="HUDIGNGPT"&&msg.wParam==VK_RETURN;commitEdit();if(send)invoke(Hit{0,0,0,0,"aisend"});InvalidateRect(hwnd,0,FALSE);continue;}TranslateMessage(&msg);DispatchMessageW(&msg);}running=false;WinHttpCloseHandle(http);if(network.joinable())network.join();return 0;}
 
 
