@@ -101,7 +101,15 @@ class WebControl{
 
  ip(req){return req.socket.remoteAddress||'local';}
  origin(req){return this.base||((req.socket.encrypted?'https':'http')+'://'+req.headers.host);}
- checkOrigin(req){if(req.headers.origin&&req.headers.origin!==this.origin(req))throw fail(403,'別のサイトからの操作は受け付けません');}
+ checkOrigin(req){
+  const origin=req.headers.origin;
+  if(!origin)return;
+  if(this.deviceAccess){
+   const host=req.headers.host;
+   if(origin==='https://'+host||/^(localhost|127\.0\.0\.1)(:[0-9]+)?$/.test(host)&&origin==='http://'+host)return;
+  }else if(origin===this.origin(req))return;
+  throw fail(403,'別のサイトからの操作は受け付けません');
+ }
  headers(res){
   res.setHeader('Cache-Control','no-store');res.setHeader('X-Content-Type-Options','nosniff');res.setHeader('Referrer-Policy','no-referrer');res.setHeader('X-Frame-Options','DENY');
   res.setHeader('Content-Security-Policy',"default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: blob: https://cdn.discordapp.com; media-src 'self' blob: data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'");
@@ -178,6 +186,11 @@ class WebControl{
     this.json(res,ok?200:503,{ok,modules});return;
    }
    if(pathname==='/health'){const ready=!this.closed&&this.ready();this.json(res,ready?200:503,{ok:!!ready});return;}
+   if(pathname==='/health/device-access'){
+    const enabled=!!this.deviceAccess&&!this.closed;
+    return this.json(res,enabled?200:503,{ok:enabled,deviceAccess:2});
+   }
+   if(pathname.startsWith('/api/device/')&&!this.deviceAccess)throw fail(503,'Railwayに端末認証の更新を反映してください');
    if(this.deviceAccess){
     const access=this.deviceAccess;
     if(pathname.startsWith('/api/device/') && req.method==='POST'){
@@ -187,15 +200,17 @@ class WebControl{
      if(route==='enroll')return this.json(res,200,access.enroll(data.label));
      if(route==='login')return this.json(res,200,access.access(data));
      access.admin(data.adminKey);
+     if(route==='register')return this.json(res,200,access.approveAndIssue(data.id,data.account));
      if(route==='approve')return this.json(res,200,access.approve(data.id,data.account));
      if(route==='invite')return this.json(res,200,access.issue(data.account,'owner-admin'));
+     if(route==='renew')return this.json(res,200,access.renewCode(data.account));
      if(route==='revoke')return this.json(res,200,access.revoke(data.id));
      if(route==='audit')return this.json(res,200,{devices:access.devices(),audit:access.data.audit.slice(-150)});
      throw fail(404,'端末操作がありません');
     }
     if(!pathname.startsWith('/api/desktop/'))throw fail(404,'このサービスはデスクトップ版専用です');
    }
-   if(!this.enabled)throw fail(404,'Web管理はOFFです');
+   if(!this.deviceAccess&&!this.enabled)throw fail(404,'Web管理はOFFです');
    if(req.method==='GET'&&['/assets/items.png','/assets/items.json'].includes(pathname)){const file=path.join(__dirname,'..',pathname.endsWith('.png')?'items.png':'items.json');if(!fs.existsSync(file))throw fail(404,'アイテム画像が未配置です');res.writeHead(200,{'Content-Type':pathname.endsWith('.png')?'image/png':'application/json; charset=utf-8'});res.end(fs.readFileSync(file));return;}
    if(req.method==='GET'&&this.assets.has(pathname)){const asset=this.assets.get(pathname);res.writeHead(200,{'Content-Type':asset.type});res.end(asset.buffer);return;}
    if(this.closed)throw Object.assign(fail(503,'サーバー更新中です。保存したログインで再接続します'),{code:'RESTARTING'});

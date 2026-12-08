@@ -50,28 +50,53 @@ class DeviceAccess {
   if (!row || row.revoked || (!row.account && row.createdAt <= this.now() - DAY)) throw fail(403, '端末登録が無効です');
   return row;
  }
- issue(userId, actor) {
-  if (typeof userId !== 'string' || !/^[A-Za-z][A-Za-z0-9_]{0,23}$/.test(userId)) throw fail(400, 'ユーザーIDは英字で始まる24文字以内の半角英数字・_');
+ validateAccount(account) {
+  if (typeof account !== 'string' || !/^[A-Za-z][A-Za-z0-9_]{0,23}$/.test(account)) {
+   throw fail(400, 'ユーザーIDは半角英字で始め、半角英数字と _ で24文字以内にしてください');
+  }
+ }
+ makeCode(data, account, actor) {
   const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789!#$%&*+=?';
   let random;
   do { random = Array.from({ length: 30 }, () => alphabet[crypto.randomInt(alphabet.length)]).join(''); }
   while (!/[A-Z]/.test(random) || !/[a-z]/.test(random) || !/[0-9]/.test(random) || !/[^A-Za-z0-9]/.test(random));
-  const code = random + '-' + userId;
-  this.change(data => {
-   data.codes = data.codes.filter(row => row.expires > this.now() && row.account.toLowerCase() !== userId.toLowerCase());
-   data.codes.push({ hash: digest(code), account: userId, expires: this.now() + DAY });
-   this.event(data, actor, 'invite', userId);
-  });
+  const code = random + '-' + account;
+  data.codes = data.codes.filter(row => row.expires > this.now() && row.account.toLowerCase() !== account.toLowerCase());
+  data.codes.push({ hash: digest(code), account, expires: this.now() + DAY });
+  this.event(data, actor, 'invite', account);
   return { code };
  }
+ issue(account, actor) {
+  this.validateAccount(account);
+  const registered = this.data.devices.find(row => !row.revoked && row.account?.toLowerCase() === account.toLowerCase());
+  return this.change(data => this.makeCode(data, registered?.account || account, actor));
+ }
+ approvePending(data, id, account) {
+  const row = data.devices.find(d => d.id === id && !d.revoked && !d.account && d.createdAt > this.now() - DAY);
+  if (!row) throw fail(400, '有効な申請が見つかりません。利用者EXEの端末IDを確認してください');
+  if (data.devices.some(d => d.id !== id && !d.revoked && d.account?.toLowerCase() === account.toLowerCase())) {
+   throw fail(409, 'このユーザーIDには登録済み端末があります');
+  }
+  row.approvedFor = account;
+  this.event(data, 'owner', 'approve', account + ' / ' + id);
+ }
  approve(id, account) {
-  this.change(data => {
-   const row = data.devices.find(d => d.id === id && !d.revoked && !d.account && d.createdAt > this.now() - DAY);
-   if (!row || typeof account !== 'string' || !/^[A-Za-z][A-Za-z0-9_]{0,23}$/.test(account)) throw fail(400, '待機中の端末IDとユーザーIDを確認してください');
-   row.approvedFor = account;
-   this.event(data, 'owner', 'approve', account + ' / ' + id);
-  });
+  this.validateAccount(account);
+  this.change(data => this.approvePending(data, id, account));
   return { ok: true };
+ }
+ approveAndIssue(id, account) {
+  this.validateAccount(account);
+  return this.change(data => {
+   this.approvePending(data, id, account);
+   return this.makeCode(data, account, 'owner-admin');
+  });
+ }
+ renewCode(account) {
+  this.validateAccount(account);
+  const row = this.data.devices.find(d => !d.revoked && d.account?.toLowerCase() === account.toLowerCase());
+  if (!row) throw fail(404, 'このユーザーIDの登録済み端末がありません');
+  return this.change(data => this.makeCode(data, row.account, 'owner-admin'));
  }
  revoke(id) {
   this.change(data => {
@@ -100,7 +125,7 @@ class DeviceAccess {
    });
    row = this.device(this.data, id, secret);
   }
-  if (!row.account || row.expires <= this.now()) return { approved: !!row.approvedFor, active: false };
+  if (!row.account || row.expires <= this.now()) return { approved: !!row.approvedFor, active: false, account: row.account || row.approvedFor || null };
   const bearer = token(), csrf = token(), now = this.now();
   for (const [key, session] of this.sessions) if (session.expires <= now || session.deviceId === id) this.sessions.delete(key);
   this.sessions.set(digest(bearer), { csrf, deviceId: id, expires: Math.min(row.expires, now + 15 * 60000) });

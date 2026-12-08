@@ -6,7 +6,7 @@ const {useItem}=require('../../../src/bedrock/protocol');
 const {eligible,blastScore,sameRealm}=require('../targeting/tactics');
 const hand=require('../../inventory/items/hand');
 const sides=[[1,0],[-1,0],[0,1],[0,-1]];
-const modules=['AutoTrap','AnchorAura','AutoCity'];
+const modules=['AutoTrap','AnchorAura','AutoCity','SelfAnvil'];
 
 function enabled(runtime,name){
  return !!runtime.worker?.state.desktopSettings?.[name]?.enabled;
@@ -125,6 +125,42 @@ async function anchor(r,enemy,signal){
  return true;
 }
 
+function trappedTarget(bot,enemy){
+ const p=enemy.position.floored();
+ if(!solid(bot.blockAt(p.offset(0,-1,0)))||!air(bot.blockAt(p))||!air(bot.blockAt(p.offset(0,1,0))))return false;
+ return sides.every(([x,z])=>['obsidian','crying_obsidian'].includes(bot.blockAt(p.offset(x,0,z))?.name)||['obsidian','crying_obsidian'].includes(bot.blockAt(p.offset(x,1,z))?.name));
+}
+
+async function selfAnvil(r,enemy,signal){
+ const b=r.bot,now=Date.now();
+ if(!enabled(r,'SelfAnvil'))return false;
+ const selfDefense=require('../defense/self-defense'),selfPosition=b.entity.position.floored(),onSelf=!!r.config.feettrap&&selfDefense.protectedHole(b,selfPosition);
+ const target=onSelf?{position:b.entity.position,id:'self',self:true}:enabled(r,'AutoTrap')&&eligible(r,enemy)&&trappedTarget(b,enemy)?{position:enemy.position,id:String(enemy.id),self:false}:null;
+ if(!target)return false;
+ const p=target.position.floored();
+ const range=r.worker.state.desktopSettings.SelfAnvil?.Range??5;
+ if(!target.self&&b.entity.position.distanceTo(target.position)>range)return false;
+ const q=p.offset(0,1,0),id=key(q),last=r.selfAnvilLast||{},settings=r.worker.state.desktopSettings.SelfAnvil||{};
+ if(last.id===id&&now-last.at<(settings['Retry Delay']??1000))return false;
+ if([p.offset(0,-1,0),p,q].some(pos=>b.blockAt(pos)?.name==='anvil'))return false;
+ if(!air(b.blockAt(q))||!b.reach({position:q}))return false;
+ const item=b.find('anvil');if(!item)return false;
+ const guard=()=>{if(target.self){if(signal.aborted||!r.config.feettrap||!b.entity.position.floored().equals(p)||!selfDefense.protectedHole(b,p))throw Error('SelfAnvil: 自分のホールが変わりました');return;}const current=b.actors.get(String(target.id));if(signal.aborted||!eligible(r,current)||!current.position.floored().equals(p)||!trappedTarget(b,current))throw Error('SelfAnvil: 対象の位置かトラップが変わりました');};
+ let temporary=null;
+ try{
+  if(!placementSupport(b,q)){
+   const name=String(settings['Support Block']||'dirt').toLowerCase(),block=b.find(name);
+   if(!block)return false;
+   for(const [dx,dz] of sides){const pos=q.offset(dx,0,dz);if(!air(b.blockAt(pos))||occupied(b,pos)||!placementSupport(b,pos))continue;temporary={position:pos,name};await b.place(pos,block,signal,{timeout:Math.max(1000,(b.rttMs||150)*4),beforeSend:guard});break;}
+   if(!temporary||!placementSupport(b,q))return false;
+  }
+  r.selfAnvilLast={id,at:now,enemyId:target.id};
+  await b.place(q,item,signal,{timeout:Math.max(1000,(b.rttMs||150)*4),beforeSend:guard});
+  return true;
+ }catch(error){if(!signal.aborted){r.featureErrors??={};r.featureErrors.SelfAnvil={message:error.message,at:Date.now(),retryAt:Date.now()+1000};}return false;}
+ finally{if(temporary){const block=b.blockAt(temporary.position);if(block?.name===temporary.name)try{await b.dig(block,signal,b.miningTool(block));}catch{}}}
+}
+
 async function tick(r,enemy,signal){
  const b=r.bot,now=Date.now();
  if(signal.aborted||b.handUse||b.actionHandBusy||b.urgentOffhandPending||now<(r.nextBlockTactic||0))return false;
@@ -142,6 +178,7 @@ async function tick(r,enemy,signal){
   }
  }
  if(enabled(r,'AnchorAura')&&b.entity.position.distanceTo(enemy.position)<=range('AnchorAura')&&await anchor(r,enemy,signal))return true;
+ if(enabled(r,'SelfAnvil')&&await selfAnvil(r,enemy,signal))return true;
  if(enabled(r,'AutoCity')&&b.entity.position.distanceTo(enemy.position)<=range('AutoCity')&&b.tool()){
   const center=enemy.position.floored(),self=b.entity.position.floored(),aim=require('../../world/mining/mining-reach').aim;
   if(self.equals(center))return false;
@@ -159,4 +196,4 @@ async function tick(r,enemy,signal){
  return false;
 }
 
-module.exports={modules,enabled,tick,trapPositions,anchorFace};
+module.exports={modules,enabled,tick,trapPositions,anchorFace,trappedTarget,selfAnvil};

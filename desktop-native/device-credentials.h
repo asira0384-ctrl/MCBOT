@@ -17,7 +17,7 @@ void saveDeviceCredentials(const J& record) {
  auto bytes=record.dump();
  DATA_BLOB input{DWORD(bytes.size()), reinterpret_cast<BYTE*>(bytes.data())}, output{};
  if (!CryptProtectData(&input, L"Asira device registration", nullptr, nullptr, nullptr, CRYPTPROTECT_UI_FORBIDDEN, &output))
-  throw std::runtime_error("Could not protect the device credentials");
+  throw std::runtime_error("このPCの端末認証データを保護できませんでした。");
  auto dest=fs::path(configDir) / L"DeviceAccess.dat";
  auto temp=fs::path(configDir) / L"DeviceAccess.tmp";
  std::ofstream file(temp, std::ios::binary | std::ios::trunc);
@@ -25,5 +25,5 @@ void saveDeviceCredentials(const J& record) {
  file.close();
  LocalFree(output.pbData);
  if(!file || !MoveFileExW(temp.c_str(),dest.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH))
-  throw std::runtime_error("Could not save the device credentials");
+  throw std::runtime_error("このPCに端末認証データを保存できませんでした。");
 }

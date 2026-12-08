@@ -117,6 +117,7 @@ class Runtime {
     this.ignActions = new(require('../../model/server/actions/ign-actions').IgnActions)(this);
     this.follower = new(require('../../model/movement/follow/follow').TrailFollower)(this);
     this.selfDefense = new(require('../../model/combat/defense/self-defense').SelfDefense)(this);
+    this.shieldSwap = new(require('../../model/combat/defense/shield-swap').ShieldSwap)(this);
     this.urgentTotem = new(require('../../model/inventory/equipment/urgent-totem').UrgentTotem)(this);
     this.onEquipment = () => this.wakeEquipment();
     this.bot.on('inventorySnapshot', this.onEquipment);
@@ -218,6 +219,7 @@ class Runtime {
       this.loopTiming.lagMs = lag;
       this.loopTiming.maxLagMs = Math.max(this.loopTiming.maxLagMs, lag);
       try {
+        this.shieldSwap?.tick();
         this.motionTick();
       } catch (e) {
         this.combatWaiting = '経路確認待ち: ' + e.message;
@@ -595,6 +597,7 @@ class Runtime {
       ignActions: this.ignActions.snapshot(),
       followingPlayer: this.follower.snapshot(),
       selfDefense: this.selfDefense.snapshot(),
+      shieldSwap: this.shieldSwap.snapshot(),
       rollbackRecovery: {
         movementSpeedCap: this.travel.recovery?.until > Date.now() ? this.travel.recovery.speed : null,
         antiPaused: Date.now() < (this.burrowBlockedUntil || 0),
@@ -1016,6 +1019,7 @@ class Runtime {
     if (this.destroyed) return;
     this.destroyed = true;
     this.urgentTotem?.destroy();
+    this.shieldSwap?.destroy();
     this.bot.removeListener('handAvailable', this.onHandAvailable);
     this.bot.removeListener('inventorySnapshot', this.onEquipment);
     this.bot.removeListener('totemUsed', this.onEquipment);

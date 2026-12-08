@@ -1,3 +1,4 @@
+#include <regex>
 #include <sstream>
 #define UNICODE
 #define _UNICODE
@@ -42,7 +43,11 @@ HWND hwnd,editWnd=nullptr;HFONT editFont=nullptr;HBRUSH editBrush=nullptr;COLORR
 std::recursive_mutex dataMutex;std::mutex jobMutex,toastMutex,networkConfigMutex;J state=J::object(),catalog=J::object(),values=J::object(),prefs=J::object(),mapData=J::object();std::string target="all",csrf,sessionCookie,base="https://mcbot-asira.up.railway.app",flowId,flowSecret;std::wstring exePath,appDir,configDir;std::unique_ptr<Bitmap>wallpaper,atlas,blurred,mapTexture;long long mapVersion=-1;int blurredLevel=-1;Image*blurSource=nullptr;J atlasInfo=J::parse(ITEM_JSON),soundInfo=J::parse(SOUND_JSON);
 #include "device-credentials.h"
 std::string deviceBearer, deviceIdShown;
-bool deviceApproved=false;
+bool deviceApproved=false, deviceInvalid=false;
+bool accessBusy=false, accessServerReady=false;
+std::string deviceAccount, accessStatus, issuedCode;
+bool accessError=false;
+int adminTab=0, adminPage=0;
 std::atomic<bool> autoDeviceLogin{true};
 std::string adminKey;
 J adminView=J::object();
@@ -173,28 +178,100 @@ int i=0;for(auto name:{"Account","Control","Combat","Movement","Player","HUD","G
 void persist(){try{if(panels.empty())return;prefs["values"]=values;prefs["values"].erase("Login");prefs["values"].erase("Pilot");prefs["values"].erase("Create Account");for(const auto& realm:offRealms)prefs["values"].erase(offCreateName(realm));for(auto& page:offPages)prefs["values"].erase(page);J pos=J::object();for(auto&p:panels)pos[p.title]=J::array({p.x,p.y});prefs["positions"]=pos;J hp=J::object();for(auto&[k,p]:huds)hp[k]=J::array({p.x,p.y});prefs["hud"]=hp;prefs["localEnabled"]=localOn;prefs["format"]="asira-nocturne-config";prefs["version"]=1;auto dest=fs::path(configDir)/(offlogView?L"Offlog.json":L"Last.json");auto tmp=dest.wstring()+L"."+std::to_wstring(GetCurrentProcessId())+L".tmp";std::ofstream f(fs::path(tmp),std::ios::binary);f<<prefs.dump(2);f.close();if(f)MoveFileExW(tmp.c_str(),dest.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH);}catch(...){}}
 std::string applyAssistantResult(const J&);
 #include "microsoft-browser.h"
+void accessResult(std::string message="",bool error=false){
+ std::lock_guard<std::recursive_mutex> lock(dataMutex);
+ accessBusy=false;accessStatus=std::move(message);accessError=error;
+}
+std::string deviceError(const std::string& reason){
+ if(reason.find("/web")!=std::string::npos)
+  return "接続先に旧版が動いています。Railwayで端末認証の更新を反映してください。";
+ if(reason=="Network error / timeout"||reason=="Connect failed"||reason=="Request failed")
+  return "Railwayに接続できません。接続先とデプロイ状態を確認してください。";
+ if(reason.rfind("HTTP ",0)==0){
+  auto detail=reason.find(": ");
+  if(detail!=std::string::npos&&reason.size()>detail+2&&static_cast<unsigned char>(reason[detail+2])>=128)
+   return reason.substr(detail+2);
+  return "Railwayから正常な応答がありません。公開URLとデプロイ状態を確認してください。";
+ }
+ if(reason.rfind("[json.",0)==0)return "Railwayから正常な応答がありません。公開URLを確認してください。";
+ return reason;
+}
+void checkDeviceServer(){
+ if(accessServerReady)return;
+ try{
+  auto reply=api("/health/device-access",J::object(),false);
+  if(reply.value("ok",false)&&reply.value("deviceAccess",0)==2){accessServerReady=true;return;}
+ }catch(const std::exception& e){
+  std::string reason=e.what();
+  if(reason=="Network error / timeout"||reason=="Connect failed"||reason=="Request failed")throw;
+ }
+ throw std::runtime_error("端末認証の更新が見つかりません。接続先とRailwayのデプロイを確認してください。");
+}
+fs::path accessServerPath(){
+#ifdef ASIRA_ADMIN
+ return fs::path(configDir)/L"AdminServer.json";
+#else
+ return fs::path(configDir)/L"DeviceServer.json";
+#endif
+}
+void setAccessServer(const std::string& server){
+ auto dest=accessServerPath();
+ auto temp=dest;temp+=L".tmp";
+ std::ofstream file(temp,std::ios::binary|std::ios::trunc);
+ file<<J{{"server",server}}.dump();file.close();
+ if(!file||!MoveFileExW(temp.c_str(),dest.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH))
+  throw std::runtime_error("接続先を保存できませんでした。");
+ {
+  std::lock_guard<std::mutex> lock(networkConfigMutex);
+  base=server;
+ }
+ accessServerReady=false;adminKey.clear();deviceBearer.clear();csrf.clear();
+ std::lock_guard<std::recursive_mutex> lock(dataMutex);
+ deviceIdShown.clear();deviceAccount.clear();deviceApproved=false;deviceInvalid=false;
+ adminView=J::object();issuedCode.clear();adminPage=0;
+}
 void finishDeviceLogin(const J& access){
  csrf=access.at("csrf");deviceBearer=access.at("bearer");
  if(ready)return;
  auto c=api("/api/desktop/catalog",{},false), st=api("/api/desktop/state",{},false);
  {std::lock_guard<std::recursive_mutex> lock(dataMutex);catalog=c["catalog"];state=st;values.erase("Login");}
- SetWindowTextW(hwnd,wide("Asira — "+access.at("account").get<std::string>()).c_str());ready=true;stage=2;PostMessage(hwnd,WM_APP+1,0,0);toast("Connected to bots");
+ SetWindowTextW(hwnd,wide("Asira — "+access.at("account").get<std::string>()).c_str());ready=true;stage=2;PostMessage(hwnd,WM_APP+1,0,0);toast("ログインしました");
 }
 bool signInDevice(const J& draft){
  auto record=loadDeviceCredentials();
  if(record.value("server","")!=base)record=J::object();
+ if(draft.is_object()&&draft.value("reset",false))record=J::object();
  if(record.empty()){
-  if(draft.is_null()||!draft.value("enroll",false))return false;
+  if(draft.is_null()||!draft.value("enroll",false)){
+   if(draft.is_object())throw std::runtime_error("この接続先に保存済みの端末がありません。先に端末IDを発行してください。");
+   return false;
+  }
+  checkDeviceServer();
   record=api("/api/device/enroll",{{"label",draft.value("label","")}});
   record["server"]=base;
   saveDeviceCredentials(record);
  }
+ checkDeviceServer();
  const auto id=record.at("id").get<std::string>();
  {std::lock_guard<std::recursive_mutex> lock(dataMutex);deviceIdShown=id;}
  J data={{"id",id},{"secret",record.at("secret")}};
  if(draft.is_object()&&!draft.value("code","").empty())data["code"]=draft["code"];
- auto reply=api("/api/device/login",data);
- {std::lock_guard<std::recursive_mutex> lock(dataMutex);deviceApproved=reply.value("approved",false);}
+ J reply;
+ try{reply=api("/api/device/login",data);}
+ catch(const std::exception& e){
+  if(std::string(e.what()).find("端末登録が無効")!=std::string::npos){
+   std::lock_guard<std::recursive_mutex> lock(dataMutex);
+   deviceInvalid=true;deviceApproved=false;autoDeviceLogin=false;
+   ready=false;stage=0;
+  }
+  throw;
+ }
+ {
+  std::lock_guard<std::recursive_mutex> lock(dataMutex);
+  deviceInvalid=false;deviceApproved=reply.value("approved",false);
+  deviceAccount=str(reply,"account");
+ }
+ if(!reply.value("active",false)&&ready){ready=false;stage=0;deviceBearer.clear();csrf.clear();}
  if(reply.value("active",false)){finishDeviceLogin(reply);return true;}
  return false;
 }
@@ -236,16 +313,40 @@ void tickLocalLyrics(){
 }
 std::set<std::string>formSent;
 void worker(){ULONGLONG lastPoll=0,lastMap=0,devicePoll=0;while(running){Job job;bool has=false,changed=false;{std::lock_guard<std::mutex>l(jobMutex);if(!jobs.empty()){job=jobs.front();jobs.pop_front();has=true;}}
-try{if(has){changed=true;if(job.kind=="device-login"){if(!signInDevice(job.data))toast("Waiting for approval or a renewal code");devicePoll=GetTickCount64();}
+try{if(has){changed=true;
+if(job.kind=="device-server"){
+ setAccessServer(job.data.at("server"));
+ checkDeviceServer();
+ devicePoll=0;
+ accessResult("接続先を保存しました。");
+}
+else if(job.kind=="device-login"){
+ devicePoll=GetTickCount64();
+ checkDeviceServer();
+ const bool active=signInDevice(job.data);
+ accessResult(active?"ログインしました。":"");
+}
 else if(job.kind=="device-logout"){try{api("/api/desktop/logout",J::object());}catch(...){}deviceBearer.clear();csrf.clear();}
 else if(job.kind=="admin"){
- auto data=job.data;
- adminKey=data.value("adminKey","");
- auto reply=api(job.path,data);
- if(reply.contains("code"))MessageBoxW(hwnd,wide(reply.at("code")).c_str(),L"Single-use invite",MB_OK);
- auto view=api("/api/device/audit",{{"adminKey",adminKey}});
- {std::lock_guard<std::recursive_mutex> lock(dataMutex);adminView=std::move(view);}
  devicePoll=GetTickCount64();
+ checkDeviceServer();
+ const auto key=job.data.value("adminKey","");
+ auto reply=api(job.path,job.data);
+ adminKey=key;
+ if(reply.contains("code")){
+  std::lock_guard<std::recursive_mutex> lock(dataMutex);
+  issuedCode=reply.at("code");
+ }
+ try{
+  auto view=job.path=="/api/device/audit"?std::move(reply):api("/api/device/audit",{{"adminKey",adminKey}});
+  std::lock_guard<std::recursive_mutex> lock(dataMutex);
+  adminView=std::move(view);
+ }catch(...){
+  accessResult("操作は完了しました。端末一覧は次の更新をお待ちください。");
+  continue;
+ }
+ accessResult(job.path=="/api/device/revoke"?"端末のアクセスを解除しました。":
+              job.path=="/api/device/audit"?"管理画面に接続しました。":"コードを発行しました。");
 }
 else if(job.kind=="off-list"||job.kind=="off-create"){if(job.kind=="off-create")api(job.path,job.data);auto reply=api(job.path,{{"action","offlog"},{"op","list"}});std::lock_guard<std::recursive_mutex> lock(dataMutex);offlineAccounts=reply.at("accounts");
  for(auto it=offPages.begin();it!=offPages.end();){
@@ -284,12 +385,12 @@ else{auto r=api(job.path,job.data);{std::lock_guard<std::recursive_mutex>l(dataM
 toast(r.value("ok",true)&&!job.module.empty()?job.module+(job.data.contains("enabled")&&job.data["enabled"].is_boolean()?(job.data["enabled"].get<bool>()?" was enabled":" was disabled"):" was updated"):r.value("result",r.value("ok",true)?"Updated":"Action failed"),!r.value("ok",true));if(job.kind=="inventory-drop"||job.kind=="account"||job.kind=="auth"||job.kind=="form")lastPoll=0;}}
 #ifdef ASIRA_ADMIN
 if(!adminKey.empty()&&GetTickCount64()-devicePoll>=5000){
- devicePoll=GetTickCount64();auto view=api("/api/device/audit",{{"adminKey",adminKey}});
+ devicePoll=GetTickCount64();changed=true;auto view=api("/api/device/audit",{{"adminKey",adminKey}});
  std::lock_guard<std::recursive_mutex> lock(dataMutex);adminView=std::move(view);changed=true;
 }
 #else
 if(autoDeviceLogin&&GetTickCount64()-devicePoll>=(ready?600000:5000)){
- devicePoll=GetTickCount64();changed=true;signInDevice(nullptr);
+ devicePoll=GetTickCount64();changed=true;const auto wasReady=ready.load();if(signInDevice(nullptr)&&!wasReady)accessResult();
 }
 #endif
 
@@ -315,7 +416,14 @@ if(ready&&pilotView&&job.kind!="pilot-input"&&GetTickCount64()-lastMap>500){
  std::lock_guard<std::recursive_mutex> lock(dataMutex);if(pilotView&&target==id){pilotScene=std::move(scene);++pilotRevision;changed=true;}
 }
 if(ready&&!pilotView&&GetTickCount64()-lastMap>2200){lastMap=GetTickCount64();bool need=false;J bot;double size=128,y=127;{std::lock_guard<std::recursive_mutex>l(dataMutex);need=pilotView||localOn["HUDMap"];for(auto&b:arrayMember(state,"bots"))if(selectedBot(b)&&b.value("connected",false)){bot=b;break;}size=nv("HUDMap","Range",128);y=pilotView&&!bot.is_null()?std::floor(number(bot["position"],"y"))-1:nv("HUDMap","Y",127);}if(need&&!bot.is_null()){auto ws=api("/api/desktop/maps",{},false);std::string world;for(auto&w:ws["worlds"])if(w.value("host","")==bot["endpoint"].value("host",""))world=w["key"];if(!world.empty()){int x=(int)number(bot["position"],"x")-(int)size/2,z=(int)number(bot["position"],"z")-(int)size/2;auto r=api("/api/desktop/map?world="+world+"&dimension="+std::to_string(bot.value("dimension",0))+"&size="+std::to_string((int)size)+"&step=1&x="+std::to_string(x)+"&z="+std::to_string(z)+"&y="+std::to_string((int)y),{},false);std::lock_guard<std::recursive_mutex>l(dataMutex);mapData=r;changed=true;}}}
-}catch(std::exception&e){if(job.kind=="form"){std::lock_guard<std::recursive_mutex>l(dataMutex);formSent.erase(job.data.value("token",""));}if(job.kind=="assistant"){std::lock_guard<std::recursive_mutex>l(dataMutex);aiBusy=false;aiAutoScroll=true;aiMessages.push_back({{"role","assistant"},{"text",e.what()}});}toast(e.what(),true);if(!job.module.empty()){std::lock_guard<std::recursive_mutex>l(dataMutex);optimistic.erase(job.module);moduleErrors[job.module]=e.what();}if(std::string(e.what()).rfind("HTTP 401",0)==0||std::string(e.what()).find("DESKTOP_LOCKED")!=std::string::npos){ready=false;stage=0;PostMessage(hwnd,WM_APP+1,0,0);}}
+ }catch(std::exception&e){
+ if(job.kind=="device-login"||job.kind=="admin"||job.kind=="device-server"||!ready){
+  accessResult(deviceError(e.what()),true);
+  if((job.kind=="admin"||!has)&&std::string(e.what()).find("管理キーが無効")!=std::string::npos){
+   adminKey.clear();std::lock_guard<std::recursive_mutex> lock(dataMutex);adminView=J::object();issuedCode.clear();
+  }
+ }else toast(deviceError(e.what()),true);
+ if(job.kind=="form"){std::lock_guard<std::recursive_mutex>l(dataMutex);formSent.erase(job.data.value("token",""));}if(job.kind=="assistant"){std::lock_guard<std::recursive_mutex>l(dataMutex);aiBusy=false;aiAutoScroll=true;aiMessages.push_back({{"role","assistant"},{"text",e.what()}});}if(!job.module.empty()){std::lock_guard<std::recursive_mutex>l(dataMutex);optimistic.erase(job.module);moduleErrors[job.module]=e.what();}if(std::string(e.what()).rfind("HTTP 401",0)==0||std::string(e.what()).find("DESKTOP_LOCKED")!=std::string::npos){ready=false;stage=0;PostMessage(hwnd,WM_APP+1,0,0);}}
 if(changed)PostMessage(hwnd,WM_APP+2,0,0);std::this_thread::sleep_for(std::chrono::milliseconds(60));}}
 float clipTop=-10000,clipBottom=10000;
 void box(Graphics&g,float x,float y,float w,float h,Color c,float radius=4){if(w<=0||h<=0||y+h<clipTop||y>clipBottom)return;radius=std::min(radius,std::min(w,h)/2);if(drawOpacity<1)c=Color((BYTE)(c.GetAlpha()*drawOpacity),c.GetRed(),c.GetGreen(),c.GetBlue());SolidBrush b(c);if(radius<=0){g.FillRectangle(&b,x,y,w,h);return;}GraphicsPath p;p.AddArc(x,y,radius*2,radius*2,180,90);p.AddArc(x+w-radius*2,y,radius*2,radius*2,270,90);p.AddArc(x+w-radius*2,y+h-radius*2,radius*2,radius*2,0,90);p.AddArc(x,y+h-radius*2,radius*2,radius*2,90,90);p.CloseFigure();g.FillPath(&b,&p);}
@@ -515,8 +623,9 @@ void drawInventoryPage(Graphics&g,float W,float H){
  txt(g,str(inventoryChoice,"name")+" x"+std::to_string(inventoryChoice.value("count",0)),x+15,bottom,width-30,20,theme("Text"),11);
  inlineButton(g,"Drop 1",x+15,bottom+23,90,"inventory-drop","1");inlineButton(g,"Drop all",x+115,bottom+23,100,"inventory-drop","all");
 }
+#include "device-access-ui.h"
 void paint(HWND w){uiPhase="paint-start";PAINTSTRUCT ps;auto dc=BeginPaint(w,&ps);PaintEnd finish{w,&ps};if(cw<1||ch<1||IsIconic(w))return;if(!backBuffer.resize(dc,cw,ch))return;auto mem=backBuffer.dc;{
-std::lock_guard<std::recursive_mutex>lock(dataMutex);prepareFrameStates();frameShaderKey=values.contains("ClickGUI")?values["ClickGUI"].dump():"";drawingFrame=true;struct FrameDone{~FrameDone(){drawingFrame=false;}} frameDone;Graphics g(mem);g.SetSmoothingMode(SmoothingModeAntiAlias);g.SetInterpolationMode(InterpolationModeNearestNeighbor);g.Clear(Color(255,18,17,25));if(!(ranging&&activeRange.m=="ClickGUI"&&activeRange.k=="Scale"))guiScale=std::clamp(nv("ClickGUI","Scale",100)/100,.65,1.4);inputScale=guiScale;g.ScaleTransform(guiScale,guiScale);float W=cw/guiScale,H=ch/guiScale;fontName=wide(sv("ClickGUI","Font","Segoe UI"));hits.clear();
+std::lock_guard<std::recursive_mutex>lock(dataMutex);prepareFrameStates();frameShaderKey=values.contains("ClickGUI")?values["ClickGUI"].dump():"";drawingFrame=true;struct FrameDone{~FrameDone(){drawingFrame=false;}} frameDone;Graphics g(mem);g.SetSmoothingMode(SmoothingModeAntiAlias);g.SetInterpolationMode(InterpolationModeNearestNeighbor);g.Clear(Color(255,18,17,25));if(!ready)guiScale=std::clamp(std::min(cw/850.0,ch/690.0),.55,1.0);else if(!(ranging&&activeRange.m=="ClickGUI"&&activeRange.k=="Scale"))guiScale=std::clamp(nv("ClickGUI","Scale",100)/100,.65,1.4);inputScale=guiScale;g.ScaleTransform(guiScale,guiScale);float W=cw/guiScale,H=ch/guiScale;fontName=wide(sv("ClickGUI","Font","Segoe UI"));hits.clear();
 int level=(int)nv("ClickGUI","Background Blur",0),dim=(int)nv("ClickGUI","Background Dim",45);
 bool rebuildBackground=backgroundBuffer.w!=cw||backgroundBuffer.h!=ch||cachedBackgroundSource!=wallpaper.get()||cachedBlur!=level||cachedDim!=dim;
 if(backgroundBuffer.resize(dc,cw,ch)){
@@ -524,7 +633,7 @@ if(rebuildBackground){Graphics bg(backgroundBuffer.dc);bg.Clear(Color(255,18,17,
 g.Flush(FlushIntentionSync);BitBlt(mem,0,0,cw,ch,backgroundBuffer.dc,0,0,SRCCOPY);
 }
 
-uiPhase="paint-panels";if(ready){if(!pilotView)drawWeather(g);box(g,0,0,W,42,Color(245,26,27,38),0);txt(g,"Asira",15,7,100,30,Color(255,240,236,246),21);txt(g,"NOCTURNE  /  CLICKGUI",105,16,220,20,Color(255,189,183,203),10);localDefs["Search"]=J::array({T("Query")});box(g,W-425,10,190,23,theme("Field",100),2);if(!(editWnd&&editing.m=="Search"))txt(g,sv("Search","Query").empty()?"Search modules  /":sv("Search","Query"),W-420,14,180,20,Color(255,189,183,203),11);hit(W-425,10,190,23,"text","Search","Query");inlineButton(g,offlogView?"ToggleMode: Offlog":"ToggleMode: Normal",300,9,150,"toggle-mode");inlineButton(g,"Logout",W-224,9,62,"logout");if(!offlogView){
+uiPhase="paint-panels";if(ready){if(!pilotView)drawWeather(g);box(g,0,0,W,42,Color(245,26,27,38),0);txt(g,"Asira",15,7,100,30,Color(255,240,236,246),21);txt(g,"NOCTURNE  /  CLICKGUI",105,16,220,20,Color(255,189,183,203),10);localDefs["Search"]=J::array({T("Query")});box(g,W-425,10,190,23,theme("Field",100),2);if(!(editWnd&&editing.m=="Search"))txt(g,sv("Search","Query").empty()?"Search modules  /":sv("Search","Query"),W-420,14,180,20,Color(255,189,183,203),11);hit(W-425,10,190,23,"text","Search","Query");inlineButton(g,offlogView?"ToggleMode: Offlog":"ToggleMode: Normal",300,9,150,"toggle-mode");inlineButton(g,"ログアウト",W-224,9,76,"logout");if(W>=1360)txt(g,str(state.value("profile",J::object()),"name"),W-552,13,120,20,theme("Text"),11);if(!offlogView){
  inlineButton(g,pilotView?"Close Pilot":"Launch Pilot",455,9,108,"pilot-toggle");
  if(!pilotView)inlineButton(g,"Inventory",W-110,9,100,"inventory-page");
  if(W>=1160){
@@ -534,55 +643,11 @@ uiPhase="paint-panels";if(ready){if(!pilotView)drawWeather(g);box(g,0,0,W,42,Col
   if(!version.empty())box(g,version=="latest"?651:569,31,78,2,theme("Accent"),0);
  }
 }if(pilotView)drawPilot(g,W,H);else for(int i=0;i<panels.size();i++)drawPanel(g,i);if(!offlogView&&!pilotView)for(auto m:{"HUDMap","HUDHealth","HUDBps","HUDHotbar","HUDPlayers","HUDIGNGPT"})drawHUD(g,m);}
-else{
- fontName=L"Segoe UI";
- g.Clear(Color(255,22,20,32));
- float x=std::max(12.f,W*.5f-255), y=65, width=510;
-#ifdef ASIRA_ADMIN
- txt(g,"Asira Access Administration",x,y,width,38,theme("Text"),24);y+=50;
- y=drawField(g,"Login",T("Admin Key"),x,y,width);
- y=drawField(g,"Login",T("Account ID"),x,y,width);
- y=drawField(g,"Login",T("Device ID"),x,y,width);
- for(auto op:{"audit","approve","invite","revoke"}){
-  inlineButton(g,op,x,y,width,"device-admin",op);y+=30;
- }
- for(const auto& entry:arrayMember(adminView,"devices")){
-  std::string status=entry.value("revoked",false)?"Revoked":entry.contains("account")?"Registered":entry.contains("approvedFor")?"Approved":"Pending";
-  auto seen=static_cast<__time64_t>(number(entry,"lastSeen")/1000);
-  char seenText[24]={};if(seen>0){if(auto local=_localtime64(&seen))strftime(seenText,sizeof(seenText),"%m-%d %H:%M",local);}
-  txt(g,str(entry,"label")+" | "+status+" | "+str(entry,"account",str(entry,"approvedFor"))+(seenText[0]?" | Last sign-in "+std::string(seenText):""),x,y,width,22,theme("Text"),11);y+=22;
-  txt(g,str(entry,"id"),x,y,width,19,theme("Off Text"),10);y+=20;
-  if(y>H-220)break;
- }
- const auto& entries=arrayMember(adminView,"audit");
- const auto first=entries.size()>7?entries.size()-7:0;
- for(size_t i=first;i<entries.size()&&y<H-25;i++){
-  auto stamp=static_cast<__time64_t>(number(entries[i],"at")/1000);
-  tm* local=_localtime64(&stamp);
-  char date[24]={};if(local)strftime(date,sizeof(date),"%m-%d %H:%M:%S",local);
-  txt(g,std::string(date)+"  "+str(entries[i],"actor")+"  "+str(entries[i],"action"),x,y,width,22,theme("Off Text"),11);y+=23;
- }
-#else
- txt(g,"Asira Device Access",x,y,width,38,theme("Text"),24);y+=55;
- if(deviceIdShown.empty()){
-  y=drawField(g,"Login",T("PC Label (optional)"),x,y,width);
-  inlineButton(g,"Request device approval",x,y,width,"device-enroll");y+=34;
-  inlineButton(g,"Use this PC name and request approval",x,y,width,"device-enroll-named");
- }else{
-  txt(g,"Device ID  "+deviceIdShown,x,y,width,28,theme("Text"),12);y+=35;
-  inlineButton(g,"Copy Device ID",x,y,width,"device-copy");y+=38;
-  if(deviceApproved){
-   y=drawField(g,"Login",T("Invite or renewal code"),x,y,width);
-   inlineButton(g,"Create account / Renew",x,y,width,"device-redeem");y+=34;
-  }else{txt(g,"Waiting for administrator approval",x,y,width,25,theme("Text"),13);y+=32;}
-  inlineButton(g,"Log in",x,y,width,"device-retry");
- }
-#endif
-}
+else drawDeviceAccess(g,W,H);
 
 
 if(editWnd&&!editSuggestions.empty()){float sx=editing.x,sy=editing.y+editing.h+2,sw=std::max(editing.w,180.f);for(auto&name:editSuggestions){box(g,sx,sy,sw,23,theme("Panel",250),0);txt(g,name,sx+5,sy+4,sw-10,19,theme("Text"),11);hit(sx,sy,sw,23,"suggest",editing.m,editing.k,name);sy+=23;}}
-drawChoices(g);drawPicker(g);drawDescriptions(g);if(ready&&!pilotView)drawInventoryPage(g,W,H);drawNotifications(g,W,H);{std::lock_guard<std::mutex>t(toastMutex);if(!ready&&notice.error&&!notice.text.empty())txt(g,notice.text,W*.5-210,H*.5+165,420,60,Color(255,239,150,156),11);}}
+drawChoices(g);drawPicker(g);drawDescriptions(g);if(ready&&!pilotView)drawInventoryPage(g,W,H);if(ready)drawNotifications(g,W,H);}
 
 BitBlt(dc,0,0,cw,ch,mem,0,0,SRCCOPY);uiPhase="idle";}
 std::wstring chooseFile(bool jsonOnly=false){wchar_t f[32768]={};OPENFILENAMEW o{};o.lStructSize=sizeof(o);o.hwndOwner=hwnd;o.lpstrFile=f;o.nMaxFile=32768;o.lpstrFilter=jsonOnly?L"JSON\0*.json\0":L"Images\0*.png;*.jpg;*.jpeg;*.bmp;*.gif;*.webp;*.tif;*.tiff\0";o.Flags=OFN_FILEMUSTEXIST|OFN_PATHMUSTEXIST;if(jsonOnly)o.lpstrInitialDir=configDir.c_str();return GetOpenFileNameW(&o)?f:L"";}
@@ -593,7 +658,7 @@ void shortcut(){IShellLinkW*l=0;if(FAILED(CoCreateInstance(CLSID_ShellLink,0,CLS
 void change(std::string m,std::string k,J v){if(m=="Xbox Friends"){xboxFriendDrafts[target][k]=v;return;}if(values.contains(m)&&values[m].contains(k)&&values[m][k]==v)return;values[m][k]=v;moduleErrors.erase(m);if(m=="ClickGUI"&&(k=="Panel"||k=="Text"||k=="Accent"||k=="On Fill"||k=="Off Text"||k=="Field"))themeCache.clear();if(!offlogView&&catalog.contains(m)&&(!catalog[m].value("action",false)||m=="ChatQueue"))dirty[m]=GetTickCount64()+120;}
 std::string applyAssistantResult(const J&r){int rejected=0,applied=0;for(const auto&a:arrayMember(r,"actions")){std::string m=a.value("module","");if(!localDefs.count(m)||m=="Login"||m=="Search"){rejected++;continue;}if(a.contains("enabled")&&a["enabled"].is_boolean()){localOn[m]=a["enabled"].get<bool>();applied++;}if(!a.contains("values")||!a["values"].is_object())continue;for(auto it=a["values"].begin();it!=a["values"].end();++it){bool valid=false;for(const auto&d:settingsFor(m)){if(d[0]!=it.key())continue;std::string t=d[1];const auto&v=it.value();valid=t=="range"?(v.is_number()&&v.get<double>()>=d[3].get<double>()&&v.get<double>()<=d[4].get<double>()):t=="checkbox"?v.is_boolean():t=="select"?std::find(d[3].begin(),d[3].end(),v)!=d[3].end():t=="color"?v.is_string()&&v.get<std::string>().size()==7&&v.get<std::string>()[0]=='#':v.is_string()&&v.get<std::string>().size()<2000;break;}if(valid){change(m,it.key(),it.value());applied++;}else rejected++;}}std::string reply=r.value("reply","");if(rejected)reply+="\nSkipped unsupported or out-of-range settings: "+std::to_string(rejected)+" settings.";if(applied)toast("IGNGPT: "+std::to_string(applied)+" settings applied");return reply;}
 void commitEdit(bool focusParent=true){if(!editWnd)return;int n=GetWindowTextLengthW(editWnd);std::wstring t(n+1,0);GetWindowTextW(editWnd,t.data(),n+1);t.resize(n);auto h=editWnd;editWnd=0;editSuggestions.clear();change(editing.m,editing.k,utf(t));DestroyWindow(h);if(editFont){DeleteObject(editFont);editFont=nullptr;}if(focusParent)SetFocus(hwnd);uiDirty=true;}
-void startEdit(Hit h){commitEdit();editing=h;DWORD s=WS_CHILD|WS_VISIBLE|WS_TABSTOP;if(h.h>30)s|=ES_MULTILINE|ES_AUTOVSCROLL|WS_VSCROLL;else s|=ES_AUTOHSCROLL;if((!offCreateRealm(h.m).empty()||h.m=="Login")&&(h.k=="Password"||h.k=="Confirm"||h.k=="Admin Key"||h.k=="Invite or renewal code"))s|=ES_PASSWORD;editWnd=CreateWindowExW(0,L"EDIT",wide(sv(h.m,h.k)).c_str(),s,h.x*guiScale,h.y*guiScale,h.w*guiScale,h.h*guiScale,hwnd,(HMENU)1000,instance,0);editFont=CreateFontW(-int(nv("ClickGUI","Font Size",12)*guiScale),0,0,0,FW_NORMAL,0,0,0,DEFAULT_CHARSET,0,0,CLEARTYPE_QUALITY,0,fontName.c_str());SendMessage(editWnd,WM_SETFONT,(WPARAM)editFont,TRUE);SetFocus(editWnd);SendMessage(editWnd,EM_SETSEL,0,-1);}
+void startEdit(Hit h){commitEdit();editing=h;DWORD s=WS_CHILD|WS_VISIBLE|WS_TABSTOP;if(h.h>30&&h.m!="Login")s|=ES_MULTILINE|ES_AUTOVSCROLL|WS_VSCROLL;else s|=ES_AUTOHSCROLL;if((!offCreateRealm(h.m).empty()||h.m=="Login")&&(h.k=="Password"||h.k=="Confirm"||h.k=="Admin Key"||h.k=="Invite or renewal code"))s|=ES_PASSWORD;editWnd=CreateWindowExW(0,L"EDIT",wide(sv(h.m,h.k)).c_str(),s,h.x*guiScale,h.y*guiScale,h.w*guiScale,h.h*guiScale,hwnd,(HMENU)1000,instance,0);editFont=CreateFontW(-int(nv("ClickGUI","Font Size",12)*guiScale),0,0,0,FW_NORMAL,0,0,0,DEFAULT_CHARSET,0,0,CLEARTYPE_QUALITY,0,fontName.c_str());SendMessage(editWnd,WM_SETFONT,(WPARAM)editFont,TRUE);SetFocus(editWnd);SendMessage(editWnd,EM_SETSEL,0,-1);}
 Color hsv(float hue,float saturation,float v){float c=v*saturation,h=hue/60,x=c*(1-std::abs(std::fmod(h,2.f)-1)),m=v-c;float r=0,g=0,b=0;if(h<1){r=c;g=x;}else if(h<2){r=x;g=c;}else if(h<3){g=c;b=x;}else if(h<4){g=x;b=c;}else if(h<5){r=x;b=c;}else{r=c;b=x;}return Color(255,(BYTE)((r+m)*255),(BYTE)((g+m)*255),(BYTE)((b+m)*255));}
 void pickerFromColor(Color c){float r=c.GetRed()/255.f,g=c.GetGreen()/255.f,b=c.GetBlue()/255.f,mn=std::min({r,g,b}),mx=std::max({r,g,b}),d=mx-mn;picker.val=mx;picker.sat=mx?d/mx:0;picker.hue=d==0?0:mx==r?60*std::fmod((g-b)/d+6,6.f):mx==g?60*((b-r)/d+2):60*((r-g)/d+4);}
 void pickerPoint(float x,float y){if(pickerDrag=="sv"){picker.sat=std::clamp((x-picker.x-12)/196,0.f,1.f);picker.val=1-std::clamp((y-picker.y-30)/116,0.f,1.f);}else picker.hue=std::clamp((x-picker.x-12)/196,0.f,.9999f)*360;auto c=hsv(picker.hue,picker.sat,picker.val);char hex[8];snprintf(hex,8,"#%02x%02x%02x",c.GetRed(),c.GetGreen(),c.GetBlue());change(picker.m,picker.k,std::string(hex));}
@@ -687,7 +752,7 @@ if(h.type=="logincode"){loginCodeMode=!loginCodeMode;return;}if(h.type=="aisend"
 if(h.type=="msbrowser"){if(target=="all"||target=="ign"||target=="2b2e")throw std::runtime_error("Select one bot");enqueue("/api/desktop/auth",{{"target",target},{"method","browser"}},"msbrowser");return;}
 if(h.type=="mscopy"){auto text=h.m;if(OpenClipboard(hwnd)){auto ws=wide(text);HGLOBAL memory=GlobalAlloc(GMEM_MOVEABLE,(ws.size()+1)*sizeof(wchar_t));if(memory){auto p=GlobalLock(memory);if(p){memcpy(p,ws.c_str(),(ws.size()+1)*sizeof(wchar_t));GlobalUnlock(memory);EmptyClipboard();if(!SetClipboardData(CF_UNICODETEXT,memory))GlobalFree(memory);}else GlobalFree(memory);}CloseClipboard();}return;}
 if(h.type=="aicopy"){std::string text;for(auto it=aiMessages.rbegin();it!=aiMessages.rend();++it)if(it->value("role","")=="assistant"){text=it->value("text","");break;}if(!text.empty()&&OpenClipboard(hwnd)){EmptyClipboard();auto w=wide(text);HGLOBAL memory=GlobalAlloc(GMEM_MOVEABLE,(w.size()+1)*sizeof(wchar_t));if(memory){auto p=GlobalLock(memory);if(p){memcpy(p,w.c_str(),(w.size()+1)*sizeof(wchar_t));GlobalUnlock(memory);if(!SetClipboardData(CF_UNICODETEXT,memory))GlobalFree(memory);}else GlobalFree(memory);}CloseClipboard();}return;}
-if(h.type=="text"){startEdit(h);return;}if(h.type=="check"){change(m,k,!bv(m,k));return;}
+if(h.type=="text"){if(m=="Login"&&k=="Server URL"&&!values["Login"].contains(k)){std::lock_guard<std::mutex> lock(networkConfigMutex);values["Login"][k]=base;}startEdit(h);return;}if(h.type=="check"){change(m,k,!bv(m,k));return;}
 if(h.type=="range"){activeRange=h;ranging=true;SetCapture(hwnd);return;}
 if(h.type=="select"){choice={true,m,k,h.x,h.y+h.h,std::max(150.f,h.w),0,h.data};picker.open=false;return;}
 if(h.type=="choice"){choice.open=false;auto next=h.data;if(m=="ClickGUI"&&k=="Font"&&next=="Mojangles"){FontFamily family(L"Mojangles");if(family.GetLastStatus()!=Ok&&!privateFontNames.count(L"Mojangles")){invoke(Hit{0,0,0,0,"module","FontFile"});return;}}change(m,k,next);return;}
@@ -725,23 +790,71 @@ if(catalog.contains(m)&&!catalog[m].value("action",false)){bool active=on(m);
  }
  sendModule(m,!active);return;}
 if(localDefs.count(m)){localOn[m]=!localOn[m];playToggle(localOn[m]);return;}toggleOpen(m);return;}
-if(h.type=="device-copy"){if(OpenClipboard(hwnd)){EmptyClipboard();auto text=wide(deviceIdShown);auto mem=GlobalAlloc(GMEM_MOVEABLE,(text.size()+1)*sizeof(wchar_t));if(mem){auto ptr=GlobalLock(mem);if(ptr){memcpy(ptr,text.c_str(),(text.size()+1)*sizeof(wchar_t));GlobalUnlock(mem);if(!SetClipboardData(CF_UNICODETEXT,mem))GlobalFree(mem);}else GlobalFree(mem);}CloseClipboard();}return;}
+if(h.type=="access-tab"||h.type=="access-page"){
+ if(h.type=="access-tab"){adminTab=m=="audit";adminPage=0;}
+ else adminPage=std::max(0,adminPage+(m=="next"?1:-1));
+ return;
+}
+if(h.type=="device-copy"||h.type=="access-copy-code"){
+ const auto text=wide(h.type=="device-copy"?deviceIdShown:issuedCode);
+ if(text.empty())return;
+ if(!OpenClipboard(hwnd)){accessResult("クリップボードを開けませんでした。",true);return;}
+ HGLOBAL mem=GlobalAlloc(GMEM_MOVEABLE,(text.size()+1)*sizeof(wchar_t));
+ bool copied=false;
+ if(mem){if(auto ptr=GlobalLock(mem)){memcpy(ptr,text.c_str(),(text.size()+1)*sizeof(wchar_t));GlobalUnlock(mem);EmptyClipboard();copied=SetClipboardData(CF_UNICODETEXT,mem)!=nullptr;}if(!copied)GlobalFree(mem);}
+ CloseClipboard();
+ accessResult(copied?"コピーしました。":"コピーできませんでした。",!copied);
+ return;
+}
+if(h.type=="access-select"){
+ values["Login"]["Device ID F"]=str(h.data,"id");
+ const auto account=str(h.data,"account",str(h.data,"approvedFor"));
+ if(!account.empty())values["Login"]["Account ID F"]=account;
+ return;
+}
+if(h.type=="access-server"){
+ if(accessBusy)return;
+ auto server=sv("Login","Server URL",base);
+ while(!server.empty()&&(server.back()=='/'||std::isspace((unsigned char)server.back())))server.pop_back();
+ const auto begin=server.find_first_not_of(" \t\r\n");
+ if(begin!=std::string::npos)server.erase(0,begin);
+ if(!std::regex_match(server,std::regex(R"(^https://[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+(:[0-9]{1,5})?$)"))){
+  accessResult("Railwayの公開URLを https:// から入力してください。",true);return;
+ }
+ if(server!=base&&MessageBoxW(hwnd,L"接続先を変更しますか？",L"Asira",MB_YESNO|MB_ICONQUESTION)!=IDYES)return;
+ values["Login"].erase("Server URL");values["Login"].erase("Admin Key");values["Login"].erase("Invite or renewal code");
+ accessBusy=true;accessStatus="接続先を確認中…";accessError=false;autoDeviceLogin=true;
+ enqueue("",{{"server",server}},"device-server");return;
+}
 if(h.type=="device-admin"){
- enqueue("/api/device/"+m,{{"adminKey",sv("Login","Admin Key")},{"account",sv("Login","Account ID")},{"id",sv("Login","Device ID")}},"admin");return;
+ if(accessBusy)return;
+ auto key=sv("Login","Admin Key");
+ if(!std::regex_match(key,std::regex("^[A-Za-z0-9_-]{43}$"))){accessResult("Railwayに設定した43文字の管理キーを入力してください。",true);return;}
+ auto account=sv("Login","Account ID F"),id=sv("Login","Device ID F");
+ if((m=="register"||m=="renew")&&!std::regex_match(account,std::regex("^[A-Za-z][A-Za-z0-9_]{0,23}$"))){accessResult("ユーザーIDは半角英字で始め、半角英数字と _ で24文字以内にしてください。",true);return;}
+ if((m=="register"||m=="revoke")&&!std::regex_match(id,std::regex("^[a-fA-F0-9-]{36}$"))){accessResult("端末一覧を選ぶか、端末IDを入力してください。",true);return;}
+ if(m=="revoke"&&MessageBoxW(hwnd,wide("この端末のアクセスを解除しますか？\n"+id).c_str(),L"アクセス解除",MB_YESNO|MB_ICONWARNING)!=IDYES)return;
+ accessBusy=true;accessStatus="処理中…";accessError=false;
+ if(m=="register"||m=="renew")issuedCode.clear();
+ enqueue("/api/device/"+m,{{"adminKey",key},{"account",account},{"id",id}},"admin");return;
 }
 if(h.type=="device-enroll"||h.type=="device-enroll-named"||h.type=="device-retry"||h.type=="device-redeem"){
- autoDeviceLogin=true;
+ if(accessBusy)return;
+ const auto code=h.type=="device-redeem"?sv("Login","Invite or renewal code"):"";
+ if(h.type=="device-redeem"&&code.empty()){accessResult("管理者から受け取ったコードを入力してください。",true);return;}
+ if(deviceInvalid&&h.type!="device-retry"&&MessageBoxW(hwnd,L"新しい端末IDを発行しますか？",L"端末の再申請",MB_YESNO|MB_ICONQUESTION)!=IDYES)return;
  auto label=sv("Login","PC Label (optional)");
  if(h.type=="device-enroll-named"){
   wchar_t pcName[MAX_COMPUTERNAME_LENGTH+1];DWORD chars=std::size(pcName);
-  if(!GetComputerNameW(pcName,&chars))throw std::runtime_error("Unable to read this PC name");
+  if(!GetComputerNameW(pcName,&chars)){accessResult("PC名を取得できませんでした。",true);return;}
   label=utf(std::wstring(pcName,chars));
  }
  const bool enroll=h.type=="device-enroll"||h.type=="device-enroll-named";
- enqueue("/api/device/login",{{"enroll",enroll},{"label",label},{"code",h.type=="device-redeem"?sv("Login","Invite or renewal code"):""}},"device-login");
- values["Login"].erase("Invite or renewal code");return;
+ accessBusy=true;accessStatus="サーバーに接続中…";accessError=false;autoDeviceLogin=true;
+ enqueue("/api/device/login",{{"enroll",enroll},{"reset",enroll&&deviceInvalid},{"label",label},{"code",code}},"device-login");
+ return;
 }
-if(h.type=="logout"){pilotView=false;autoDeviceLogin=false;enqueue("/api/desktop/logout",J::object(),"device-logout");ready=false;stage=0;return;}
+if(h.type=="logout"){pilotView=false;autoDeviceLogin=false;accessStatus="ログアウトしました。";accessError=false;SetWindowTextW(hwnd,L"Asira — ログイン");enqueue("/api/desktop/logout",J::object(),"device-logout");ready=false;stage=0;return;}
 if(h.type=="relation"){enqueue("/api/desktop/control",{{"action","relation"},{"kind",m=="Friendlist"?"friend":"enemy"},{"operation",k},{"name",k=="remove"?h.data.get<std::string>():sv(m,"MCID")}});return;}
 if(h.type=="send"){if(m=="CustomCommand"){sendModule(m,true);return;}if(m=="KitNow"||m=="WorldNow"){enqueue("/api/desktop/control",{{"action","instant"},{"target",target},{"kind",m=="KitNow"?"kit":"world"},{"value",sv(m,m=="KitNow"?"Kit":"World")}});return;}if(m=="TPA"){auto a=sv(m,"Action");enqueue("/api/desktop/control",{{"action","tpa"},{"target",target},{"kind",a=="Request"?"request":a=="Accept"?"accept":"deny"},{"player",sv(m,"Player")}});return;}enqueue("/api/desktop/chat",{{"target",target},{"type",m=="PrivateChat"?"whisper":"public"},{"recipient",sv(m,"Player")},{"message",sv(m,"Message")}});return;}
 if(h.type=="server"){enqueue("/api/desktop/control",{{"action","endpoint"},{"target",target},{"realm",sv(m,"Server","ign")},{"custom",bv(m,"Custom IP")},{"host",sv(m,"IP")},{"port",(int)nv(m,"Port",19132)}});return;}
@@ -810,7 +923,7 @@ case WM_TIMER:{static int oldKeys=0;static double sentYaw=0,sentPitch=0;static U
  enqueue("/api/desktop/pilot-input",{{"target",target},{"keys",keys},{"yaw",pilotYaw},{"pitch",pilotPitch}},"pilot-input","pilot-input");oldKeys=keys;sentYaw=pilotYaw;sentPitch=pilotPitch;sentAt=tick;}}
  else {pilotMouse=false;oldKeys=0;}if(IsIconic(w))return 0;std::lock_guard<std::recursive_mutex>l(dataMutex);ULONGLONG now=GetTickCount64();for(auto it=dirty.begin();it!=dirty.end();)if(now>=it->second){sendModule(it->first,nullptr);it=dirty.erase(it);}else++it;bool fading=false;{std::lock_guard<std::mutex>n(toastMutex);fading=ready&&localOn["Notification"]&&!noticeQueue.empty()&&now-noticeQueue.back().at<(ULONGLONG)(nv("Notification","Duration",3)*1000);}float dt=tweenTick?std::min(.1,(now-tweenTick)/1000.):.025;tweenTick=now;tweening=false;for(auto&[m,f]:expansion){float goal=isOpen(m)?1.f:0.f;if(f!=goal){float step=nv("ClickGUI","Expand Duration",140)<=0?1.f:dt*1000*(float)nv("ClickGUI","Animation Speed",1)/(float)nv("ClickGUI","Expand Duration",140);f=goal>f?std::min(goal,f+step):std::max(goal,f-step);tweening|=f!=goal;InvalidateRect(w,0,FALSE);}}
 if(hoverValid&&!hoverShown&&now-hoverAt>=380)InvalidateRect(w,0,FALSE);if(!fading&&notificationsVisible)InvalidateRect(w,0,FALSE);bool pressed=false;for(auto it=pressedUntil.begin();it!=pressedUntil.end();)if(now>=it->second){it=pressedUntil.erase(it);InvalidateRect(w,0,FALSE);}else{pressed=true;++it;}bool animate=(!ready&&!editWnd)||pressed||asira::animationNeeded(ready,editWnd!=nullptr,localOn["Weather"],bv("ClickGUI","Shader",false),fading);unsigned interval=asira::frameInterval(nv("ClickGUI","Animation FPS",30));if(animate&&now-lastAnim>=(ULONGLONG)interval){lastAnim=now-((now-lastAnim)%interval);InvalidateRect(w,0,FALSE);}return 0;}
-case WM_APP+1:if(!ready)commitEdit();if(!ready&&stage==1){ShowWindow(w,SW_RESTORE);SetForegroundWindow(w);}if(ready){ShowWindow(w,SW_RESTORE);SetForegroundWindow(w);std::lock_guard<std::recursive_mutex>l(dataMutex);loadValues();if(!editWnd)buildPanels();}InvalidateRect(w,0,FALSE);return 0;
+case WM_APP+1:if(!ready)SetWindowTextW(w,L"Asira — ログイン");if(!ready&&stage==1){ShowWindow(w,SW_RESTORE);SetForegroundWindow(w);}if(ready){ShowWindow(w,SW_RESTORE);SetForegroundWindow(w);std::lock_guard<std::recursive_mutex>l(dataMutex);loadValues();if(!editWnd)buildPanels();}InvalidateRect(w,0,FALSE);return 0;
 case WM_APP+2:if(!editWnd)InvalidateRect(w,0,FALSE);return 0;
 case WM_APP+4:{std::unique_ptr<J> data(reinterpret_cast<J*>(lp));MicrosoftBrowser::show(*data);return 0;}
 case WM_APP+3:if(editWnd==(HWND)wp)commitEdit(false);InvalidateRect(w,0,FALSE);return 0;
@@ -828,7 +941,13 @@ int WINAPI wWinMain(HINSTANCE inst,HINSTANCE,LPWSTR,int show){instance=inst;SetP
   }
  }
 wcsncpy(crashPath,(configDir+L"\\crash.txt").c_str(),32767);SetUnhandledExceptionFilter(crashRecord);std::set_terminate([](){HANDLE f=CreateFileW(crashPath,GENERIC_WRITE,FILE_SHARE_READ,0,CREATE_ALWAYS,FILE_ATTRIBUTE_NORMAL,0);if(f!=INVALID_HANDLE_VALUE){const char* text="Asira Builder Inventory: C++ terminate\r\nPhase: ";DWORD n;WriteFile(f,text,(DWORD)strlen(text),&n,0);const char* phase=uiPhase;WriteFile(f,phase,(DWORD)strlen(phase),&n,0);CloseHandle(f);}ExitProcess(3);});localSchemas();try{std::ifstream f{fs::path(configDir+(offlogView?L"\\Offlog.json":L"\\Last.json"))};if(f){f>>prefs;values=prefs.value("values",J::object());values.erase("Login");if(!prefs.value("animation66",false)){values["ClickGUI"]["Animation"]="Slide";values["ClickGUI"]["Expand Duration"]=140;prefs["animation66"]=true;}if(prefs.contains("localEnabled")&&prefs["localEnabled"].is_object())for(auto it=prefs["localEnabled"].begin();it!=prefs["localEnabled"].end();++it)if(it.value().is_boolean()&&localDefs.count(it.key()))localOn[it.key()]=it.value().get<bool>();base=prefs.value("server",base);if(base.find("mcbot-production-b2fb.up.railway.app")!=std::string::npos||base.rfind("ttps://",0)==0)base="https://mcbot-asira.up.railway.app";}}catch(...){}auto savedFontFile=prefs.value("fontFile",std::string());loadFontFile(resourceFile(4,L"Mojangles.ttf"),false);if(!savedFontFile.empty())loadFontFile(wide(savedFontFile),false);for(auto drive:{L"C:",L"D:",L"E:"}){std::wstring f=std::wstring(drive)+L"\\XboxGames\\Minecraft for Windows\\Content\\data\\fonts\\Mojangles.ttf";if(fs::exists(f)){loadFontFile(f,false);break;}}if(prefs.contains("wallpaper"))wallpaper=readWallpaper(wide(prefs["wallpaper"].get<std::string>()));if(!wallpaper)wallpaper=readWallpaper(resourceFile(3,L"default.png"));atlas.reset(Bitmap::FromFile(resourceFile(2,L"items.png").c_str()));
-http=WinHttpOpen(L"Asira-Native/6",WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,WINHTTP_NO_PROXY_NAME,WINHTTP_NO_PROXY_BYPASS,0);WinHttpSetTimeouts(http,8000,8000,12000,12000);
-WNDCLASSEXW wc{};wc.cbSize=sizeof(wc);wc.hInstance=inst;wc.lpfnWndProc=wndproc;wc.lpszClassName=L"AsiraNative";wc.hCursor=LoadCursor(0,IDC_ARROW);wc.hIcon=wc.hIconSm=LoadIconW(inst,MAKEINTRESOURCEW(1));RegisterClassExW(&wc);hwnd=CreateWindowExW(WS_EX_ACCEPTFILES,wc.lpszClassName,L"Asira — Device Access",WS_OVERLAPPEDWINDOW|WS_CLIPCHILDREN,CW_USEDEFAULT,CW_USEDEFAULT,1500,930,0,0,inst,0);ShowWindow(hwnd,show);UpdateWindow(hwnd);std::thread network(worker);MSG msg;while(GetMessageW(&msg,0,0,0)>0){if(editWnd&&msg.hwnd==editWnd&&msg.message==WM_KEYDOWN&&(msg.wParam==VK_ESCAPE||msg.wParam==VK_RETURN&&(!(GetWindowLongPtrW(editWnd,GWL_STYLE)&ES_MULTILINE)||(GetAsyncKeyState(VK_CONTROL)&0x8000)))){bool send=editing.m=="HUDIGNGPT"&&msg.wParam==VK_RETURN;commitEdit();if(send)invoke(Hit{0,0,0,0,"aisend"});InvalidateRect(hwnd,0,FALSE);continue;}TranslateMessage(&msg);DispatchMessageW(&msg);}running=false;WinHttpCloseHandle(http);if(network.joinable())network.join();return 0;}
+try{std::ifstream file(accessServerPath());if(file){J saved;file>>saved;base=saved.value("server",base);}}catch(...){}
+#ifdef ASIRA_ADMIN
+const wchar_t* accessTitle=L"Asira — 管理コンソール";
+#else
+const wchar_t* accessTitle=L"Asira — ログイン";
+#endif
+http=WinHttpOpen(L"Asira-Native/7",WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,WINHTTP_NO_PROXY_NAME,WINHTTP_NO_PROXY_BYPASS,0);WinHttpSetTimeouts(http,8000,8000,12000,12000);
+WNDCLASSEXW wc{};wc.cbSize=sizeof(wc);wc.hInstance=inst;wc.lpfnWndProc=wndproc;wc.lpszClassName=L"AsiraNative";wc.hCursor=LoadCursor(0,IDC_ARROW);wc.hIcon=wc.hIconSm=LoadIconW(inst,MAKEINTRESOURCEW(1));RegisterClassExW(&wc);hwnd=CreateWindowExW(WS_EX_ACCEPTFILES,wc.lpszClassName,accessTitle,WS_OVERLAPPEDWINDOW|WS_CLIPCHILDREN,CW_USEDEFAULT,CW_USEDEFAULT,1500,930,0,0,inst,0);ShowWindow(hwnd,show);UpdateWindow(hwnd);std::thread network(worker);MSG msg;while(GetMessageW(&msg,0,0,0)>0){if(editWnd&&msg.hwnd==editWnd&&msg.message==WM_KEYDOWN&&(msg.wParam==VK_ESCAPE||msg.wParam==VK_RETURN&&(!(GetWindowLongPtrW(editWnd,GWL_STYLE)&ES_MULTILINE)||(GetAsyncKeyState(VK_CONTROL)&0x8000)))){bool send=editing.m=="HUDIGNGPT"&&msg.wParam==VK_RETURN;commitEdit();if(send)invoke(Hit{0,0,0,0,"aisend"});InvalidateRect(hwnd,0,FALSE);continue;}TranslateMessage(&msg);DispatchMessageW(&msg);}running=false;WinHttpCloseHandle(http);if(network.joinable())network.join();return 0;}
 
 
