@@ -1,0 +1,834 @@
+#include <sstream>
+#define UNICODE
+#define _UNICODE
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
+#include <windowsx.h>
+#include <winhttp.h>
+#include <objidl.h>
+#include <propidl.h>
+#include <gdiplus.h>
+#include <shellapi.h>
+#include <shlobj.h>
+#include <shlwapi.h>
+#include <commdlg.h>
+#include <mmsystem.h>
+#include <nlohmann/json.hpp>
+#include <string>
+#include <vector>
+#include <map>
+#include <set>
+#include <deque>
+#include <mutex>
+#include <thread>
+#include <atomic>
+#include <filesystem>
+#include <fstream>
+#include <cmath>
+#include <algorithm>
+#include <chrono>
+#include <random>
+#include <wincodec.h>
+#include "generated.h"
+#include "lyrics-playback.h"
+#include "render-policy.h"
+using J=nlohmann::json;using namespace Gdiplus;namespace fs=std::filesystem;
+std::wstring wide(const std::string&s){if(s.empty())return L"";int n=MultiByteToWideChar(CP_UTF8,0,s.data(),(int)s.size(),0,0);std::wstring o(n,L' ');MultiByteToWideChar(CP_UTF8,0,s.data(),(int)s.size(),o.data(),n);return o;}
+std::string utf(const std::wstring&s){if(s.empty())return "";int n=WideCharToMultiByte(CP_UTF8,0,s.data(),(int)s.size(),0,0,0,0);std::string o(n,' ');WideCharToMultiByte(CP_UTF8,0,s.data(),(int)s.size(),o.data(),n,0,0);return o;}
+double number(const J&j,const std::string&k,double d=0){if(!j.is_object()||!j.contains(k)||!j[k].is_number())return d;return j[k].get<double>();}
+std::string str(const J&j,const std::string&k,const std::string&d=""){if(!j.is_object()||!j.contains(k)||!j[k].is_string())return d;return j[k].get<std::string>();}
+HWND hwnd,editWnd=nullptr;HFONT editFont=nullptr;HBRUSH editBrush=nullptr;COLORREF editBrushColor=CLR_INVALID;HINSTANCE instance;int cw=1480,ch=900;bool uiDirty=true;ULONGLONG lastAnim=0,noticeUntil=0;ULONG_PTR gdip;HINTERNET http=nullptr;std::atomic<bool>running{true},ready{false};std::atomic<int>stage{0};
+std::recursive_mutex dataMutex;std::mutex jobMutex,toastMutex,networkConfigMutex;J state=J::object(),catalog=J::object(),values=J::object(),prefs=J::object(),mapData=J::object();std::string target="all",csrf,sessionCookie,base="https://mcbot-asira.up.railway.app",flowId,flowSecret;std::wstring exePath,appDir,configDir;std::unique_ptr<Bitmap>wallpaper,atlas,blurred,mapTexture;long long mapVersion=-1;int blurredLevel=-1;Image*blurSource=nullptr;J atlasInfo=J::parse(ITEM_JSON),soundInfo=J::parse(SOUND_JSON);
+#include "device-credentials.h"
+std::string deviceBearer, deviceIdShown;
+bool deviceApproved=false;
+std::atomic<bool> autoDeviceLogin{true};
+std::string adminKey;
+J adminView=J::object();
+
+std::map<std::string,bool>localOn,optimistic;std::map<std::string,J>localDefs;std::deque<std::string>opened;std::vector<std::string>history;bool loginCodeMode=false;std::wstring fontName=L"Segoe UI";double guiScale=1,inputScale=1;std::unique_ptr<PrivateFontCollection> privateFonts;std::wstring customFontFamily;std::set<std::wstring>privateFontNames;std::map<std::string,std::string>moduleErrors;J aiMessages=J::array();bool aiBusy=false,aiAutoScroll=false,notificationsVisible=false;std::string aiModel="Lumis",loginName;float drawOpacity=1;ULONGLONG animationEpoch=0;
+const char* volatile uiPhase="startup";
+float loginPointerX=-1,loginPointerY=-1;struct LoginTap{float x=0,y=0,w=0,h=0,cx=0,cy=0;ULONGLONG at=0;}loginTap;
+struct Notice{std::string text;ULONGLONG at=0;bool error=false;}notice;std::deque<Notice>noticeQueue;
+void toast(std::string text,bool error=false){std::lock_guard<std::mutex>l(toastMutex);notice={text,GetTickCount64(),error};noticeQueue.push_back(notice);while(noticeQueue.size()>5)noticeQueue.pop_front();if(history.size()>60)history.erase(history.begin());history.push_back(text);if(hwnd)InvalidateRect(hwnd,0,FALSE);}
+std::string label(std::string m){static std::map<std::string,std::string>labels={{"DebugFile","Export Debug"},{"Gemini","Lumis"},{"TPA","TPANow"},{"HUDHealth","BotHealth"},{"HUDBps","BPS"},{"HUDMap","Map"},{"HUDHotbar","Hotbar"},{"HUDPlayers","PlayerList"},{"HUDIGNGPT","Lumis"}};return labels.count(m)?labels[m]:m;}
+const J& arrayMember(const J& object,const std::string& key){static const J empty=J::array();auto it=object.find(key);return it!=object.end()&&it->is_array()?*it:empty;}
+J xboxFriendDrafts=J::object();
+const std::array<std::string,4> combatCatalogNames={"AutoTrap","AnchorAura","AutoCity","Lyrics"};
+bool combatCatalogModule(const std::string& name){
+ return std::find(combatCatalogNames.begin(),combatCatalogNames.end(),name)!=combatCatalogNames.end();
+}
+struct LocalLyricsPlayback {
+ std::vector<lyrics::Line> lines;
+ std::string bot;
+ size_t next=0;
+ ULONGLONG due=0;
+ unsigned generation=0;
+ bool active=false;
+};
+LocalLyricsPlayback localLyrics;
+bool localLyricsMode(){return arrayMember(catalog.value("Lyrics",J::object()),"settings").empty();}
+bool combatCatalogMissing(const std::string& name){
+ return combatCatalogModule(name)&&arrayMember(catalog.value(name,J::object()),"settings").empty();
+}
+
+const J& settingsFor(const std::string& m){
+ if(m=="Lyrics"&&localLyricsMode()){
+  static const J local=J::array({J::array({"Messages","text",""}),J::array({"Default Delay","range",5,0,120,.5})});
+  return local;
+ }
+auto it=localDefs.find(m);if(it!=localDefs.end())return it->second;auto c=catalog.find(m);static const J empty=J::array();return c!=catalog.end()?arrayMember(*c,"settings"):empty;}
+J value(const std::string& m,const std::string& key,J fallback=nullptr){if(m=="Xbox Friends"){
+ auto saved=state.value("xboxFriends",J::object()).value(target,J::object());
+ auto draft=xboxFriendDrafts.value(target,J::object());
+ auto field=key=="Gamertag"?"tag":key=="Auto Approve"?"approve":"join";
+ return draft.value(key,saved.value(field,fallback));
+}auto v=values.find(m);if(v!=values.end()&&v->is_object()){auto k=v->find(key);if(k!=v->end())return *k;}for(const auto&d:settingsFor(m))if(d.is_array()&&d.size()>2&&d[0]==key)return d[2];return fallback;}
+
+double nv(std::string m,std::string key,double d=0){J v=value(m,key,d);if(v.is_number())return v.get<double>();try{if(v.is_string())return std::stod(v.get<std::string>());}catch(...){}return d;}
+std::string sv(std::string m,std::string key,std::string d=""){J v=value(m,key,d);return v.is_string()?v.get<std::string>():v.dump();}
+bool bv(std::string m,std::string key,bool d=false){J v=value(m,key,d);return v.is_boolean()?v.get<bool>():d;}
+Color color(std::string hex,int alpha=255){unsigned n=0xB39AD9;try{n=std::stoul(hex.size()&&hex[0]=='#'?hex.substr(1):hex,nullptr,16);}catch(...){}return Color((BYTE)std::clamp(alpha,0,255),(n>>16)&255,(n>>8)&255,n&255);}
+std::map<std::string,Color> themeCache;
+Color theme(std::string k,int a=255){auto it=themeCache.find(k);if(it==themeCache.end())it=themeCache.emplace(k,color(sv("ClickGUI",k,k=="Text"?"#e5e1ed":"#a78bd2"))).first;auto c=it->second;return Color((BYTE)std::clamp(a,0,255),c.GetRed(),c.GetGreen(),c.GetBlue());}
+struct Panel{std::string title;float x,y,w=152,h=0,scroll=0;std::vector<std::string>mods;bool hud=false;};std::vector<Panel>panels;std::map<std::string,Panel>huds;
+struct Hit{float x,y,w,h;std::string type,m,k;J data;};std::vector<Hit>hits;Hit activeRange;bool ranging=false;int dragPanel=-1;std::string dragHud;float dragDX=0,dragDY=0;POINT mouse{};Hit editing;std::vector<std::string>editSuggestions;bool edited=false;std::map<std::string,ULONGLONG>dirty;std::map<std::string,float> expansion;ULONGLONG tweenTick=0;bool tweening=false;
+struct ColorPicker{bool open=false;std::string m,k;float x=0,y=0,hue=0,sat=0,val=1;}picker;Hit hoverHit;bool hoverValid=false,hoverShown=false;ULONGLONG hoverAt=0;float hoverX=0,hoverY=0;std::string pickerDrag;struct ChoiceMenu{bool open=false;std::string m,k;float x=0,y=0,w=0;int scroll=0;J options=J::array();}choice;
+struct Job{std::string path;J data;std::string kind,module;std::wstring savePath;};std::deque<Job>jobs;std::map<std::string,ULONGLONG>pressedUntil;
+std::wstring resourceFile(int id,std::wstring name){auto h=FindResourceW(instance,MAKEINTRESOURCEW(id),RT_RCDATA);if(!h)return L"";DWORD n=SizeofResource(instance,h);auto p=LockResource(LoadResource(instance,h));auto path=appDir+L"\\"+name;std::ofstream o(fs::path(path),std::ios::binary);o.write((char*)p,n);return path;}
+template<class T>struct ComImage{T*p=nullptr;~ComImage(){if(p)p->Release();}};
+std::unique_ptr<Bitmap> readWallpaper(const std::wstring& path){auto image=std::unique_ptr<Bitmap>(Bitmap::FromFile(path.c_str()));if(image&&image->GetLastStatus()==Ok&&image->GetWidth()&&image->GetHeight()&&(double)image->GetWidth()*image->GetHeight()<=20000000)return image;ComImage<IWICImagingFactory>factory;ComImage<IWICBitmapDecoder>decoder;ComImage<IWICBitmapFrameDecode>frame;ComImage<IWICFormatConverter>converter;if(FAILED(CoCreateInstance(CLSID_WICImagingFactory,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&factory.p))))return nullptr;if(FAILED(factory.p->CreateDecoderFromFilename(path.c_str(),nullptr,GENERIC_READ,WICDecodeMetadataCacheOnLoad,&decoder.p))||FAILED(decoder.p->GetFrame(0,&frame.p)))return nullptr;UINT w=0,h=0;if(FAILED(frame.p->GetSize(&w,&h))||!w||!h||(double)w*h>20000000)return nullptr;if(FAILED(factory.p->CreateFormatConverter(&converter.p))||FAILED(converter.p->Initialize(frame.p,GUID_WICPixelFormat32bppBGRA,WICBitmapDitherTypeNone,nullptr,0,WICBitmapPaletteTypeCustom)))return nullptr;std::vector<BYTE>pixels((size_t)w*h*4);if(FAILED(converter.p->CopyPixels(nullptr,w*4,(UINT)pixels.size(),pixels.data())))return nullptr;image=std::make_unique<Bitmap>(w,h,PixelFormat32bppARGB);BitmapData data{};Rect rect(0,0,w,h);if(image->LockBits(&rect,ImageLockModeWrite,PixelFormat32bppARGB,&data)!=Ok)return nullptr;for(UINT row=0;row<h;row++)memcpy((BYTE*)data.Scan0+(ptrdiff_t)row*data.Stride,pixels.data()+(size_t)row*w*4,w*4);image->UnlockBits(&data);return image;}
+void playToggle(bool on){if(!localOn["ToggleSound"])return;std::string mode=sv("ToggleSound","Mode","click"),name=mode+(on?"_on":"_off");if(!soundInfo.contains(name))return;auto file=appDir+L"\\"+wide(name)+L".mp3";if(!fs::exists(file))resourceFile(soundInfo[name],wide(name)+L".mp3");mciSendStringW(L"close asiratoggle",nullptr,0,0);auto cmd=L"open \""+file+L"\" type mpegvideo alias asiratoggle";if(!mciSendStringW(cmd.c_str(),0,0,0)){auto vol=L"setaudio asiratoggle volume to "+std::to_wstring((int)(nv("ToggleSound","Volume",45)*10));mciSendStringW(vol.c_str(),0,0,0);mciSendStringW(L"play asiratoggle",0,0,0);}}
+std::string request(std::string path,const J&d,bool post=true){std::string server;{std::lock_guard<std::mutex>n(networkConfigMutex);server=base;}std::wstring url=wide(server+path);URL_COMPONENTS u{};u.dwStructSize=sizeof(u);u.dwHostNameLength=u.dwUrlPathLength=u.dwExtraInfoLength=(DWORD)-1;if(!WinHttpCrackUrl(url.c_str(),0,0,&u))throw std::runtime_error("Invalid server URL");
+std::wstring host(u.lpszHostName,u.dwHostNameLength),route(u.lpszUrlPath,u.dwUrlPathLength);if(u.dwExtraInfoLength)route.append(u.lpszExtraInfo,u.dwExtraInfoLength);if(u.nScheme!=INTERNET_SCHEME_HTTPS&&host!=L"localhost"&&host!=L"127.0.0.1")throw std::runtime_error("HTTPS required");
+auto conn=WinHttpConnect(http,host.c_str(),u.nPort,0);if(!conn)throw std::runtime_error("Connect failed");auto r=WinHttpOpenRequest(conn,post?L"POST":L"GET",route.c_str(),0,WINHTTP_NO_REFERER,WINHTTP_DEFAULT_ACCEPT_TYPES,u.nScheme==INTERNET_SCHEME_HTTPS?WINHTTP_FLAG_SECURE:0);if(!r){WinHttpCloseHandle(conn);throw std::runtime_error("Request failed");}
+DWORD disabled=WINHTTP_DISABLE_COOKIES|WINHTTP_DISABLE_REDIRECTS;WinHttpSetOption(r,WINHTTP_OPTION_DISABLE_FEATURE,&disabled,sizeof(disabled));std::wstring headers=L"Content-Type: application/json\r\nOrigin: "+wide(server)+L"\r\n";if(!deviceBearer.empty())headers+=L"Authorization: Bearer "+wide(deviceBearer)+L"\r\n";if(!sessionCookie.empty())headers+=L"Cookie: "+wide(sessionCookie)+L"\r\n";if(!csrf.empty())headers+=L"X-CSRF-Token: "+wide(csrf)+L"\r\n";headers+=L"X-Request-Id: native-"+std::to_wstring(GetTickCount64())+L"-"+std::to_wstring((ULONG_PTR)r)+L"\r\n";std::string payload=d.dump();bool ok=WinHttpSendRequest(r,headers.c_str(),-1,post?(void*)payload.data():nullptr,post?(DWORD)payload.size():0,post?(DWORD)payload.size():0,0)&&WinHttpReceiveResponse(r,0);std::string text;DWORD status=0,sz=sizeof(status);if(ok)WinHttpQueryHeaders(r,WINHTTP_QUERY_STATUS_CODE|WINHTTP_QUERY_FLAG_NUMBER,0,&status,&sz,0);
+if(ok){DWORD index=0;for(int tries=0;tries<20;tries++){DWORD bytes=0;WinHttpQueryHeaders(r,WINHTTP_QUERY_SET_COOKIE,WINHTTP_HEADER_NAME_BY_INDEX,nullptr,&bytes,&index);if(GetLastError()!=ERROR_INSUFFICIENT_BUFFER||bytes>16384)break;std::vector<wchar_t>buf(bytes/sizeof(wchar_t)+2);if(!WinHttpQueryHeaders(r,WINHTTP_QUERY_SET_COOKIE,WINHTTP_HEADER_NAME_BY_INDEX,buf.data(),&bytes,&index))break;std::wstring c(buf.data());if(c.rfind(L"asira_session=",0)==0)sessionCookie=utf(c.substr(0,c.find(L';')));}}
+if(ok){DWORD available=0;while(WinHttpQueryDataAvailable(r,&available)&&available){if(text.size()+available>16*1024*1024){ok=false;break;}std::string part(available,0);DWORD n=0;if(!WinHttpReadData(r,part.data(),available,&n)){ok=false;break;}text.append(part.data(),n);}}
+WinHttpCloseHandle(r);WinHttpCloseHandle(conn);if(!ok)throw std::runtime_error("Network error / timeout");if(status>=400){std::string reason;try{auto obj=J::parse(text);reason=obj.value("error",obj.value("message",std::string()));}catch(...){}if(reason.empty())reason=text.empty()?"Empty server response":text.substr(0,220);throw std::runtime_error("HTTP "+std::to_string(status)+": "+reason);}return text;}
+J api(std::string path,J d=J::object(),bool post=true){return J::parse(request(path,d,post));}
+void enqueue(std::string path,J d,std::string kind="",std::string module=""){std::lock_guard<std::mutex>l(jobMutex);if(!module.empty()){for(auto it=jobs.begin();it!=jobs.end();){const bool sameModule=it->module==module&&it->data.value("target","")==d.value("target","");
+ const bool preserveLyrics=module=="Lyrics"&&d.contains("enabled")&&d["enabled"].is_null()
+  &&it->data.contains("enabled")&&it->data["enabled"].is_boolean();
+ if(sameModule&&!preserveLyrics)it=jobs.erase(it);else++it;}}if(kind=="pilot-input")jobs.push_front({path,d,kind,module});else jobs.push_back({path,d,kind,module});}
+void setToastError(std::exception&e){toast(e.what(),true);}
+void loadValues(){themeCache.clear();if(!state.contains("desktopModules"))return;for(auto&r:state["desktopModules"]){int id=r.value("id",0);bool selected=target=="all"||target==std::to_string(id);if(!selected&&state.contains("bots"))for(auto&b:state["bots"])if(b.value("id",0)==id&&b.value("server","")==target)selected=true;if(selected){for(auto it=r["values"].begin();it!=r["values"].end();++it)if(!localDefs.count(it.key()))values[it.key()]=it.value();break;}}}
+std::set<int>groupDraft;
+J logReports=J::object();
+bool selectedBot(const J&b){for(const auto&group:arrayMember(state,"botGroups"))if(str(group,"id")==target){for(auto&id:arrayMember(group,"members"))if(id==b.value("id",0))return true;return false;}return target=="all"||target==std::to_string(b.value("id",0))||target==b.value("server","");}
+bool calculateOn(std::string m){if(localDefs.count(m)||m.rfind("HUD",0)==0)return localOn[m];if(optimistic.count(m))return optimistic[m];bool any=false,all=true;for(auto&r:arrayMember(state,"desktopModules"))for(auto&b:arrayMember(state,"bots"))if(r.value("id",0)==b.value("id",0)&&selectedBot(b)){any=true;auto st=r.find("states");all=all&&st!=r.end()&&st->is_object()&&st->value(m,false);}return any&&all;}
+std::map<std::string,bool> frameStates;bool drawingFrame=false;
+void prepareFrameStates(){frameStates.clear();std::set<int>ids;for(const auto&b:arrayMember(state,"bots"))if(selectedBot(b))ids.insert(b.value("id",0));for(const auto&r:arrayMember(state,"desktopModules"))if(ids.count(r.value("id",0))){auto st=r.find("states");if(st==r.end()||!st->is_object())continue;for(auto it=st->begin();it!=st->end();++it){bool enabled=it.value().is_boolean()&&it.value().get<bool>();auto entry=frameStates.emplace(it.key(),enabled);if(!entry.second)entry.first->second=entry.first->second&&enabled;}}}
+bool on(std::string m){if(localDefs.count(m)||m.rfind("HUD",0)==0)return localOn[m];if(optimistic.count(m))return optimistic[m];if(drawingFrame){auto it=frameStates.find(m);return it!=frameStates.end()&&it->second;}return calculateOn(m);}
+
+void sendModule(std::string m,J enabled){if(!ready){toast("Sign in first",true);return;}if(!catalog.contains(m)||combatCatalogMissing(m)){toast("サーバーに "+m+" がありません。更新後に機能一覧を再取得してください。",true);return;}if(!enabled.is_null()&&!catalog[m].value("action",false)){optimistic[m]=enabled.get<bool>();playToggle(enabled.get<bool>());}J vals=J::object();for(auto&d:settingsFor(m))vals[d[0].get<std::string>()]=value(m,d[0].get<std::string>(),d[2]);enqueue("/api/desktop/module",{{"module",m},{"target",target},{"enabled",enabled},{"values",vals}},"module",catalog[m].value("action",false)?"":m);}
+J R(std::string n,double v,double lo,double hi,double step=1){return J::array({n,"range",v,lo,hi,step});}J T(std::string n,std::string v=""){return J::array({n,"text",v});}J B(std::string n,bool v){return J::array({n,"checkbox",v});}J E(std::string n,std::string v,J opts){return J::array({n,"select",v,opts});}J C(std::string n,std::string v){return J::array({n,"color",v});}
+void localSchemas(){localDefs["ClickGUI"]=J::array({R("Scale",100,65,140),R("Animation FPS",30,5,60),R("Animation Speed",1,.25,3,.05),R("Expand Duration",140,0,350,10),E("Animation","Slide",{"Fade","Slide","None"}),B("Description",true),B("Separators",true),R("Separator Alpha",30,0,100),B("Enabled Marker",true),E("Marker","Bar",{"Bar","Dot","Check"}),E("Font","Mojangles",{"Segoe UI","Consolas","Arial","Mojangles"}),R("Font Size",12,9,18),R("Background Blur",0,0,20),R("Background Dim",45,0,80),R("Panel Alpha",80,10,100),C("Panel","#211d2b"),C("Text","#e5e1ed"),C("Accent","#ad94d9"),C("On Fill","#74578b"),C("Off Text","#b9b1c5"),C("Field","#282330"),R("Field Alpha",20,0,100),R("Row Height",26,22,36),B("Shader",false),E("Shader Mode","Flow",{"Flow","Wave","Nebula","Galaxy","Purple Galaxy","Lava","Water","Gradient"}),R("Shader Speed",12,0,60),R("Shader Direction",90,0,359),R("Shader Alpha",10,0,60),C("Shader Color","#ad94d9"),R("Shader Width",1,0,4),R("Shader Spacing",32,12,90),B("Shader Fill",true),B("Shader Border",true),R("Shader Border Alpha",70,0,100),R("Shader Border Width",1,0,4),B("Shader Outline",true),C("Outline Color","#ad94d9"),R("Outline Width",1,0,4,.1),R("Outline Core",70,0,100),B("Outline Smooth",true),B("Glow",true),R("Glow Radius",4,0,10,.5),R("Glow Intensity",25,0,100),B("Inner Edges",false),B("Rainbow",false),B("Gradient",true),C("Gradient Color","#5c79c9")});
+localDefs["Notification"]=J::array({R("Duration",3,1,10,.5),R("Width",300,220,600),R("Maximum",3,1,5),R("Fade Out",300,0,1000,25),B("Progress Bar",true),B("Success",true),B("Errors",true),C("Background","#211d2b"),C("Accent","#ad94d9"),R("Opacity",95,30,100)});
+localDefs["Weather"]=J::array({E("Mode","Snow",{"Snow","Rain","Lava","Crystal"}),R("Density",65,0,220),R("Speed",1,.1,4,.1),R("Size",1,.3,3,.1),R("Wind",.1,-2,2,.1),C("Color","#d3d9eb"),R("Alpha",60,0,100)});
+J modes=J::array();std::set<std::string>done;for(auto it=soundInfo.begin();it!=soundInfo.end();++it){auto k=it.key();auto at=k.rfind("_on");if(at!=std::string::npos){auto n=k.substr(0,at);if(done.insert(n).second)modes.push_back(n);}}localDefs["ToggleSound"]=J::array({E("Mode","click",modes),R("Volume",45,0,100)});
+localDefs["Connect"]=J::array({E("Server","ign",{"ign","2b2e"}),B("Custom IP",false),T("IP"),T("Port","19132")});
+localDefs["MicrosoftLogin"]=J::array();localDefs["Activity"]=J::array();localDefs["RecoveryLog"]=J::array();localDefs["KillLog"]=J::array();localDefs["TeamMode"]=J::array({T("Team size","2"),T("Bot IDs","")});localDefs["DebugFile"]=J::array();localDefs["ServerForms"]=J::array();localDefs["Wallpaper"]=J::array();
+localDefs["TPA"]=J::array({E("Action","Request",{"Request","Accept","Deny"}),T("Player")});
+localDefs["PublicChat"]=J::array({T("Message")});localDefs["PrivateChat"]=J::array({T("Player"),T("Message")});
+localDefs["KitNow"]=J::array({T("Kit")});localDefs["WorldNow"]=J::array({T("World")});
+localDefs["Friendlist"]=J::array({T("MCID")});localDefs["EnemyList"]=J::array({T("MCID")});
+localDefs["GroupCreate"]=J::array({T("Group name")});localDefs["AccountAdd"]=J::array({T("Gamertag"),E("Server","ign",{"ign","2b2e"})});localDefs["AccountEdit"]=J::array({T("Gamertag"),T("Delete confirmation")});
+localDefs["Config"]=J::array({T("Name","Asira")});localDefs["NameTags"]=J::array({C("Friend","#6ed7e7"),C("Enemy","#ed717b"),C("Neutral","#f0e9f8")});
+for(auto m:{"HUDMap","HUDHealth","HUDBps","HUDHotbar","HUDPlayers"})localDefs[m]=J::array({R("Width",m==std::string("HUDMap")?300:250,160,700),R("Opacity",80,5,100)});
+localDefs["HUDIGNGPT"]=J::array({R("Width",490,320,850),R("Height",350,240,700),R("Opacity",95,20,100)});
+localDefs["HUDMap"].push_back(R("Range",128,32,256,16));localDefs["HUDMap"].push_back(R("Y",127,-64,319));
+localOn={{"ClickGUI",true},{"Notification",true},{"Weather",true},{"ToggleSound",true},{"NameTags",true}};
+}
+std::atomic<bool> pilotView{false}; unsigned pilotRevision=0;int pilotHeld=0,pilotRebind=-1;const char* pilotNames[]={"Forward","Back","Left","Right","Jump","Sprint","Sneak"};const int pilotDefaults[]={'W','S','A','D',VK_SPACE,VK_CONTROL,VK_SHIFT};
+int pilotSlot=-1;bool pilotInventory=false;bool pilotMouse=false;bool pilotMenu=false,pilotThird=false;int pilotCamera=0;double pilotYaw=0,pilotPitch=0;J pilotScene=J::object();std::string pilotCapture;
+std::atomic<bool> offlogView{false}; J offlineAccounts=J::array(); std::vector<std::string> offPages; std::map<std::string,std::pair<std::string,std::string>> offSubmitted; unsigned offPageSerial=0; std::string offlineRealm="2b2e",offlineId;
+const std::array<std::string,2> offRealms={"2b2e","IGN"};
+std::string offCreateName(const std::string& realm){return realm+" Create Account";}
+std::string offCreateRealm(const std::string& page){
+ for(const auto& realm:offRealms){
+  const auto base=offCreateName(realm);
+  if(page==base||page.rfind(base+" ",0)==0)return realm;
+ }
+ return {};
+}
+
+void buildPanels(){panels.clear();if(prefs.contains("positions")&&!prefs["positions"].contains("Control")&&prefs["positions"].contains("Console"))prefs["positions"]["Control"]=prefs["positions"]["Console"];std::map<std::string,std::vector<std::string>>g;for(auto it=catalog.begin();it!=catalog.end();++it)g[it.value().value("group","Misc")].push_back(it.key());
+for(auto&[name,list]:g)for(auto it=list.begin();it!=list.end();)if(std::set<std::string>{"AutoTPA","Scaffold","CustomCommand","ChatQueue","Gemini","Greeter","AutoReply","ChatSuffix","Spam","TellSpam","ChatLog"}.count(*it))it=list.erase(it);else++it;
+g["Combat"].insert(g["Combat"].end(),{"AnchorAura","AutoCity","AutoTrap"});
+g["Control"]={"AdminUser","Connect","Disconnect","Stop","MicrosoftLogin","ServerForms","Xbox Friends","Friendlist","EnemyList","Config","Shortcut","Activity","DebugFile","RecoveryLog","KillLog","GroupCreate"};
+localDefs["Xbox Friends"]=J::array({T("Gamertag"),J::array({"Auto Approve","checkbox",false}),J::array({"Auto Join","checkbox",false})});
+g["World"].push_back("AutoBuilder");localDefs["AutoBuilder"]=J::array({T("Copy A"),T("Copy B"),T("Paste XYZ"),T("Scaffold ID","3")});
+g["Chat"]={"PublicChat","PrivateChat","Gemini","Greeter","AutoReply","ChatSuffix","Spam","TellSpam","Lyrics","ChatQueue","ChatLog","CustomCommand"};
+g["Misc"].insert(g["Misc"].end(),{"KitNow","WorldNow","BackNow","TPA","AutoTPA","ToggleSound","Notification"});
+g["GUI"]={"ClickGUI","Weather","NameTags","Wallpaper","FontFile"};g["HUD"]={"HUDMap","HUDHealth","HUDBps","HUDHotbar","HUDPlayers","HUDIGNGPT"};
+auto&exp=g["Exploit"];for(auto&m:exp)if(m!="AutoTPA"&&m!="CustomCommand")g["Movement"].push_back(m);
+if(offlogView){
+ g["Control"]={"Connect","Disconnect","Stop","Offline Debug","Remove Account"};
+ g["Misc"]={"AutoRespawn","SkinStealer","ToggleSound","Notification"};g["Chat"]={"PublicChat","PrivateChat","Greeter","ChatSuffix","CustomCommand"};
+ localDefs["ChatSuffix"]=J::array({T("Suffix")});for(const auto& realm:offRealms)localDefs[offCreateName(realm)]=J::array({T("Username"),T("Password"),T("Count","1")});
+}
+int i=0;for(auto name:{"Account","Control","Combat","Movement","Player","HUD","GUI","World","Chat","Misc"}){if(offlogView && !std::set<std::string>{"Account","Control","GUI","Misc","Chat"}.count(name))continue;Panel p;p.title=name;p.x=(offlogView?32:12)+(i%8)*163;p.y=(offlogView?112:64)+(i>=8?350:0);p.mods=g[name];{std::set<std::string>seen;p.mods.erase(std::remove_if(p.mods.begin(),p.mods.end(),[&](auto&m){return !seen.insert(m).second||(m=="TellSpam"&&!catalog.contains(m));}),p.mods.end());}if(prefs.contains("positions")&&prefs["positions"].contains(name)){auto xy=prefs["positions"][name];if(xy.is_array()&&xy.size()==2&&xy[0].is_number()&&xy[1].is_number()){p.x=std::clamp(xy[0].get<float>(),0.f,2000.f);p.y=std::clamp(xy[1].get<float>(),45.f,1800.f);}}panels.push_back(p);i++;}}
+void persist(){try{if(panels.empty())return;prefs["values"]=values;prefs["values"].erase("Login");prefs["values"].erase("Pilot");prefs["values"].erase("Create Account");for(const auto& realm:offRealms)prefs["values"].erase(offCreateName(realm));for(auto& page:offPages)prefs["values"].erase(page);J pos=J::object();for(auto&p:panels)pos[p.title]=J::array({p.x,p.y});prefs["positions"]=pos;J hp=J::object();for(auto&[k,p]:huds)hp[k]=J::array({p.x,p.y});prefs["hud"]=hp;prefs["localEnabled"]=localOn;prefs["format"]="asira-nocturne-config";prefs["version"]=1;auto dest=fs::path(configDir)/(offlogView?L"Offlog.json":L"Last.json");auto tmp=dest.wstring()+L"."+std::to_wstring(GetCurrentProcessId())+L".tmp";std::ofstream f(fs::path(tmp),std::ios::binary);f<<prefs.dump(2);f.close();if(f)MoveFileExW(tmp.c_str(),dest.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH);}catch(...){}}
+std::string applyAssistantResult(const J&);
+#include "microsoft-browser.h"
+void finishDeviceLogin(const J& access){
+ csrf=access.at("csrf");deviceBearer=access.at("bearer");
+ if(ready)return;
+ auto c=api("/api/desktop/catalog",{},false), st=api("/api/desktop/state",{},false);
+ {std::lock_guard<std::recursive_mutex> lock(dataMutex);catalog=c["catalog"];state=st;values.erase("Login");}
+ SetWindowTextW(hwnd,wide("Asira — "+access.at("account").get<std::string>()).c_str());ready=true;stage=2;PostMessage(hwnd,WM_APP+1,0,0);toast("Connected to bots");
+}
+bool signInDevice(const J& draft){
+ auto record=loadDeviceCredentials();
+ if(record.value("server","")!=base)record=J::object();
+ if(record.empty()){
+  if(draft.is_null()||!draft.value("enroll",false))return false;
+  record=api("/api/device/enroll",{{"label",draft.value("label","")}});
+  record["server"]=base;
+  saveDeviceCredentials(record);
+ }
+ const auto id=record.at("id").get<std::string>();
+ {std::lock_guard<std::recursive_mutex> lock(dataMutex);deviceIdShown=id;}
+ J data={{"id",id},{"secret",record.at("secret")}};
+ if(draft.is_object()&&!draft.value("code","").empty())data["code"]=draft["code"];
+ auto reply=api("/api/device/login",data);
+ {std::lock_guard<std::recursive_mutex> lock(dataMutex);deviceApproved=reply.value("approved",false);}
+ if(reply.value("active",false)){finishDeviceLogin(reply);return true;}
+ return false;
+}
+
+// The fallback uses the same endpoint as PublicChat and pins playback to one Bot.
+void tickLocalLyrics(){
+ J payload;
+ unsigned generation=0,delay=0;
+ {
+  std::lock_guard<std::recursive_mutex> lock(dataMutex);
+  auto& song=localLyrics;
+  if(!song.active||GetTickCount64()<song.due)return;
+  const auto& bots=arrayMember(state,"bots");
+  auto selected=std::find_if(bots.begin(),bots.end(),[&](const J& row){return std::to_string(row.value("id",0))==song.bot;});
+  if(!ready||selected==bots.end()||!selected->value("connected",false)||selected->value("dead",false)){
+   song.active=false;toast("Lyrics 停止：送信Botが未接続または死亡中",true);return;
+  }
+  const auto queue=selected->value("chatQueue",J::object());
+  if(queue.value("pending",0)>0||queue.value("waitMs",0)>0)return;
+  const auto& line=song.lines.at(song.next);
+  payload={{"target",song.bot},{"type","public"},{"message",utf(line.text)}};
+  generation=song.generation;
+  delay=line.delayMs;
+ }
+ try{
+  const auto response=api("/api/desktop/chat",payload);
+  const auto result=response.value("result","");
+  const bool accepted=response.value("ok",false)&&result.find("未送信")==std::string::npos;
+  std::lock_guard<std::recursive_mutex> lock(dataMutex);
+  if(localLyrics.generation!=generation||!localLyrics.active)return;
+  if(!accepted){localLyrics.active=false;toast("Lyrics 停止： "+result,true);return;}
+  auto& song=localLyrics;
+  song.due=GetTickCount64()+delay;
+  if(++song.next==song.lines.size()){song.active=false;toast("Lyrics：全行の送信要求を受付");}
+ }catch(const std::exception& error){
+  std::lock_guard<std::recursive_mutex> lock(dataMutex);
+  if(localLyrics.generation==generation){localLyrics.active=false;toast("Lyrics 停止： "+std::string(error.what()),true);}
+ }
+}
+std::set<std::string>formSent;
+void worker(){ULONGLONG lastPoll=0,lastMap=0,devicePoll=0;while(running){Job job;bool has=false,changed=false;{std::lock_guard<std::mutex>l(jobMutex);if(!jobs.empty()){job=jobs.front();jobs.pop_front();has=true;}}
+try{if(has){changed=true;if(job.kind=="device-login"){if(!signInDevice(job.data))toast("Waiting for approval or a renewal code");devicePoll=GetTickCount64();}
+else if(job.kind=="device-logout"){try{api("/api/desktop/logout",J::object());}catch(...){}deviceBearer.clear();csrf.clear();}
+else if(job.kind=="admin"){
+ auto data=job.data;
+ adminKey=data.value("adminKey","");
+ auto reply=api(job.path,data);
+ if(reply.contains("code"))MessageBoxW(hwnd,wide(reply.at("code")).c_str(),L"Single-use invite",MB_OK);
+ auto view=api("/api/device/audit",{{"adminKey",adminKey}});
+ {std::lock_guard<std::recursive_mutex> lock(dataMutex);adminView=std::move(view);}
+ devicePoll=GetTickCount64();
+}
+else if(job.kind=="off-list"||job.kind=="off-create"){if(job.kind=="off-create")api(job.path,job.data);auto reply=api(job.path,{{"action","offlog"},{"op","list"}});std::lock_guard<std::recursive_mutex> lock(dataMutex);offlineAccounts=reply.at("accounts");
+ for(auto it=offPages.begin();it!=offPages.end();){
+  auto pending=offSubmitted.find(*it);bool done=false;
+  if(pending!=offSubmitted.end())for(auto&a:offlineAccounts)if(str(a,"server")==pending->second.first&&str(a,"id")==pending->second.second&&str(a,"stage")=="ログイン成功"){done=true;break;}
+  if(!done){++it;continue;}localDefs.erase(*it);values.erase(*it);offSubmitted.erase(*it);it=offPages.erase(it);
+ }}
+else if(job.kind=="pilot-use"){auto r=api(job.path,job.data);if(r.value("opened",false)){std::lock_guard<std::recursive_mutex> lock(dataMutex);if(pilotView&&target==job.data["target"]){pilotMouse=false;pilotInventory=true;}}}
+else if(job.kind=="inventory-refresh"||job.kind=="inventory-drop"){
+ auto result=api(job.path,job.data);
+ if(result.contains("bot")){std::lock_guard<std::recursive_mutex> lock(dataMutex);for(auto& b:state["bots"])if(b["id"]==result["bot"]["id"]){b=result["bot"];break;}}
+ if(job.kind=="inventory-refresh"&&!result.value("confirmed",false))toast("Showing last inventory; server has not confirmed a refresh");
+ else if(job.kind=="inventory-drop")toast(result.value("result","Dropped"));
+ lastPoll=0;
+}
+else if(job.kind=="protocol"){auto result=api(job.path,job.data);toast(result.value("report","Version saved"));lastPoll=0;}
+else if(job.kind=="builder"){auto result=api(job.path,job.data);MessageBoxW(hwnd,wide(result.value("report","")).c_str(),L"AutoBuilder",MB_OK);}
+else if(job.kind=="pilot-input"){auto reply=api(job.path,job.data);std::lock_guard<std::recursive_mutex> lock(dataMutex);if(pilotView&&target==job.data["target"]&&reply.contains("position"))pilotScene["position"]=reply["position"];}
+else if(job.kind=="debug"){auto r=api(job.path,job.data);if(!r.contains("report")||!r["report"].is_object())throw std::runtime_error("Update the server to export debug files");std::ofstream file(fs::path(job.savePath),std::ios::binary|std::ios::trunc);if(!file)throw std::runtime_error("Cannot save the debug file here");file<<r["report"].dump(2)<<"\n";file.close();if(!file)throw std::runtime_error("Debug file could not be saved completely");toast("Debug file saved");}
+else if(job.kind=="readlog"){
+ auto reply=api(job.path,job.data);std::lock_guard<std::recursive_mutex>lock(dataMutex);
+ if(job.data.value("target","")==target)logReports[job.module]=reply["report"];
+}
+else if(job.kind=="msbrowser"){auto r=api(job.path,job.data);auto b=r["authentication"]["browser"];if(!b.is_object())throw std::runtime_error("Server update required for browser sign-in");b["target"]=job.data["target"];PostMessage(hwnd,WM_APP+4,0,reinterpret_cast<LPARAM>(new J(std::move(b))));lastPoll=0;}
+else if(job.kind=="refresh-catalog"){
+ auto reply=api(job.path,{},false);
+ std::lock_guard<std::recursive_mutex> lock(dataMutex);
+ if(reply.contains("catalog")&&reply["catalog"].is_object())catalog=reply["catalog"];
+ const bool missing=std::any_of(combatCatalogNames.begin(),combatCatalogNames.end(),combatCatalogMissing);
+ toast(missing?"サーバーの更新が未反映です":"機能一覧を更新しました",missing);
+ lastPoll=0;changed=true;
+}
+else if(job.kind=="assistant"){auto r=api("/api/desktop/assistant",job.data);{std::lock_guard<std::recursive_mutex>l(dataMutex);auto reply=applyAssistantResult(r);aiMessages.push_back({{"role","assistant"},{"text",reply}});aiAutoScroll=true;while(aiMessages.size()>40)aiMessages.erase(aiMessages.begin());aiModel=r.value("model","Lumis");aiBusy=false;}lastPoll=0;}
+
+else{auto r=api(job.path,job.data);{std::lock_guard<std::recursive_mutex>l(dataMutex);if(r.contains("desktopModules"))state["desktopModules"]=r["desktopModules"];bool newer=false;{std::lock_guard<std::mutex>q(jobMutex);for(auto&j:jobs)if(j.module==job.module)newer=true;}if(!newer&&!job.module.empty()){optimistic.erase(job.module);if(!r.value("ok",true))moduleErrors[job.module]=r.value("result","Action failed").substr(0,300);else moduleErrors.erase(job.module);}}
+toast(r.value("ok",true)&&!job.module.empty()?job.module+(job.data.contains("enabled")&&job.data["enabled"].is_boolean()?(job.data["enabled"].get<bool>()?" was enabled":" was disabled"):" was updated"):r.value("result",r.value("ok",true)?"Updated":"Action failed"),!r.value("ok",true));if(job.kind=="inventory-drop"||job.kind=="account"||job.kind=="auth"||job.kind=="form")lastPoll=0;}}
+#ifdef ASIRA_ADMIN
+if(!adminKey.empty()&&GetTickCount64()-devicePoll>=5000){
+ devicePoll=GetTickCount64();auto view=api("/api/device/audit",{{"adminKey",adminKey}});
+ std::lock_guard<std::recursive_mutex> lock(dataMutex);adminView=std::move(view);changed=true;
+}
+#else
+if(autoDeviceLogin&&GetTickCount64()-devicePoll>=(ready?600000:5000)){
+ devicePoll=GetTickCount64();changed=true;signInDevice(nullptr);
+}
+#endif
+
+if(ready&&GetTickCount64()-lastPoll>2000){
+ changed=true;lastPoll=GetTickCount64();auto r=api("/api/desktop/state",{},false);
+ bool refresh=false;
+ {
+  std::lock_guard<std::recursive_mutex> lock(dataMutex);
+  state=r;csrf=r.value("csrf",csrf);
+  refresh=r.value("combatCatalogReady",false)&&std::any_of(combatCatalogNames.begin(),combatCatalogNames.end(),combatCatalogMissing);
+  if(offlogView)enqueue("/api/desktop/control",{{"action","offlog"},{"op","list"}},"off-list");
+ }
+ if(refresh){
+  auto reply=api("/api/desktop/catalog",{},false);
+  std::lock_guard<std::recursive_mutex> lock(dataMutex);
+  if(reply.contains("catalog")&&reply["catalog"].is_object()){catalog=reply["catalog"];loadValues();}
+ }
+}
+if(ready&&!has)tickLocalLyrics();
+if(ready&&pilotView&&job.kind!="pilot-input"&&GetTickCount64()-lastMap>500){
+ lastMap=GetTickCount64();std::string id;{std::lock_guard<std::recursive_mutex> lock(dataMutex);id=target;}
+ auto scene=api("/api/desktop/pilot-scene?packed=1&target="+id,{},false);
+ std::lock_guard<std::recursive_mutex> lock(dataMutex);if(pilotView&&target==id){pilotScene=std::move(scene);++pilotRevision;changed=true;}
+}
+if(ready&&!pilotView&&GetTickCount64()-lastMap>2200){lastMap=GetTickCount64();bool need=false;J bot;double size=128,y=127;{std::lock_guard<std::recursive_mutex>l(dataMutex);need=pilotView||localOn["HUDMap"];for(auto&b:arrayMember(state,"bots"))if(selectedBot(b)&&b.value("connected",false)){bot=b;break;}size=nv("HUDMap","Range",128);y=pilotView&&!bot.is_null()?std::floor(number(bot["position"],"y"))-1:nv("HUDMap","Y",127);}if(need&&!bot.is_null()){auto ws=api("/api/desktop/maps",{},false);std::string world;for(auto&w:ws["worlds"])if(w.value("host","")==bot["endpoint"].value("host",""))world=w["key"];if(!world.empty()){int x=(int)number(bot["position"],"x")-(int)size/2,z=(int)number(bot["position"],"z")-(int)size/2;auto r=api("/api/desktop/map?world="+world+"&dimension="+std::to_string(bot.value("dimension",0))+"&size="+std::to_string((int)size)+"&step=1&x="+std::to_string(x)+"&z="+std::to_string(z)+"&y="+std::to_string((int)y),{},false);std::lock_guard<std::recursive_mutex>l(dataMutex);mapData=r;changed=true;}}}
+}catch(std::exception&e){if(job.kind=="form"){std::lock_guard<std::recursive_mutex>l(dataMutex);formSent.erase(job.data.value("token",""));}if(job.kind=="assistant"){std::lock_guard<std::recursive_mutex>l(dataMutex);aiBusy=false;aiAutoScroll=true;aiMessages.push_back({{"role","assistant"},{"text",e.what()}});}toast(e.what(),true);if(!job.module.empty()){std::lock_guard<std::recursive_mutex>l(dataMutex);optimistic.erase(job.module);moduleErrors[job.module]=e.what();}if(std::string(e.what()).rfind("HTTP 401",0)==0||std::string(e.what()).find("DESKTOP_LOCKED")!=std::string::npos){ready=false;stage=0;PostMessage(hwnd,WM_APP+1,0,0);}}
+if(changed)PostMessage(hwnd,WM_APP+2,0,0);std::this_thread::sleep_for(std::chrono::milliseconds(60));}}
+float clipTop=-10000,clipBottom=10000;
+void box(Graphics&g,float x,float y,float w,float h,Color c,float radius=4){if(w<=0||h<=0||y+h<clipTop||y>clipBottom)return;radius=std::min(radius,std::min(w,h)/2);if(drawOpacity<1)c=Color((BYTE)(c.GetAlpha()*drawOpacity),c.GetRed(),c.GetGreen(),c.GetBlue());SolidBrush b(c);if(radius<=0){g.FillRectangle(&b,x,y,w,h);return;}GraphicsPath p;p.AddArc(x,y,radius*2,radius*2,180,90);p.AddArc(x+w-radius*2,y,radius*2,radius*2,270,90);p.AddArc(x+w-radius*2,y+h-radius*2,radius*2,radius*2,0,90);p.AddArc(x,y+h-radius*2,radius*2,radius*2,90,90);p.CloseFigure();g.FillPath(&b,&p);}
+std::map<std::pair<std::wstring,int>,std::unique_ptr<Font>>fontCache;
+bool loadFontFile(const std::wstring& path,bool select){PrivateFontCollection selectedFont;if(selectedFont.AddFontFile(path.c_str())!=Ok||privateFonts->AddFontFile(path.c_str())!=Ok)return false;AddFontResourceExW(path.c_str(),FR_PRIVATE,0);int n=selectedFont.GetFamilyCount(),found=0;if(n<1)return false;auto families=std::make_unique<FontFamily[]>(n);selectedFont.GetFamilies(n,families.get(),&found);wchar_t name[LF_FACESIZE]={};if(!found)return false;families[found-1].GetFamilyName(name);customFontFamily=name;privateFontNames.insert(customFontFamily);for(auto& d:localDefs["ClickGUI"])if(d[0]=="Font"){if(std::find(d[3].begin(),d[3].end(),utf(customFontFamily))==d[3].end())d[3].push_back(utf(customFontFamily));}if(select)values["ClickGUI"]["Font"]=utf(customFontFamily);prefs["fontFile"]=utf(path);fontCache.clear();return true;}
+void txt(Graphics&g,std::string text,float x,float y,float w,float h,Color c,float size=12){if(w<=0||h<=0||y+h<clipTop||y>clipBottom)return;float fontScale=(float)std::clamp(nv("ClickGUI","Font Size",12)/12,.75,1.5);size*=fontScale;if(drawOpacity<1)c=Color((BYTE)(c.GetAlpha()*drawOpacity),c.GetRed(),c.GetGreen(),c.GetBlue());auto renderFont=fontName;auto unicode=wide(text);if(fontName==L"Mojangles"&&std::any_of(unicode.begin(),unicode.end(),[](wchar_t c){return c>=0x2e80;}))renderFont=L"Segoe UI";auto key=std::make_pair(renderFont,(int)std::round(size*10));if(fontCache.size()>128)fontCache.clear();auto&f=fontCache[key];if(!f){f=std::make_unique<Font>(renderFont.c_str(),size,FontStyleRegular,UnitPixel,privateFontNames.count(renderFont)?privateFonts.get():nullptr);if(f->GetLastStatus()!=Ok)f=std::make_unique<Font>(L"Segoe UI",size,FontStyleRegular,UnitPixel);}SolidBrush b(c);StringFormat fmt;if(h<=26)fmt.SetFormatFlags(StringFormatFlagsNoWrap);fmt.SetTrimming(StringTrimmingEllipsisCharacter);g.DrawString(unicode.c_str(),(INT)unicode.size(),f.get(),RectF(x,y,w,h),&fmt,&b);}
+void txtRight(Graphics&g,const std::string&text,float x,float y,float w,float h,Color c,float size){auto saved=g.Save();auto ws=wide(text);float fs=std::clamp(nv("ClickGUI","Font Size",12)/12,.75,1.5);Font f(fontName.c_str(),size*fs,FontStyleRegular,UnitPixel,privateFontNames.count(fontName)?privateFonts.get():nullptr);StringFormat fmt;fmt.SetFormatFlags(StringFormatFlagsNoWrap);fmt.SetAlignment(StringAlignmentFar);SolidBrush b(c);g.DrawString(ws.c_str(),(INT)ws.size(),&f,RectF(x,y,w,h),&fmt,&b);g.Restore(saved);}
+
+void hit(float x,float y,float w,float h,std::string type,std::string m="",std::string k="",J data=nullptr){float top=std::max(y,clipTop),bottom=std::min(y+h,clipBottom);if(bottom>top)hits.push_back({x,top,w,bottom-top,std::move(type),std::move(m),std::move(k),std::move(data)});}
+bool isOpen(std::string m){return std::find(opened.begin(),opened.end(),m)!=opened.end();}
+bool hasSettings(const std::string&m){if(combatCatalogModule(m)||!settingsFor(m).empty())return true;static std::set<std::string>extra={"ServerForms","MicrosoftLogin","AccountAdd","AccountEdit","RecoveryLog","KillLog","Friendlist","EnemyList","Config","Activity","ChatQueue","Inventory","Wallpaper"};return extra.count(m);}
+void toggleOpen(std::string m){if(!hasSettings(m))return;if(!expansion.count(m))expansion[m]=isOpen(m)?1.f:0.f;auto it=std::find(opened.begin(),opened.end(),m);if(it!=opened.end())opened.erase(it);else{if(opened.size()>=2){auto old=opened.front();if(!expansion.count(old))expansion[old]=1;opened.pop_front();}opened.push_back(m);}tweening=true;tweenTick=GetTickCount64();}
+void inlineButton(Graphics&g,std::string text,float x,float y,float w,std::string action,std::string m="",std::string k="",J data=nullptr){if(!ready){bool over=loginPointerX>=x&&loginPointerX<x+w&&loginPointerY>=y&&loginPointerY<y+30;box(g,x,y,w,30,over?Color(255,132,93,167):Color(255,102,73,136),5);Pen edge(Color(over?220:100,192,155,224),1);g.DrawRectangle(&edge,x,y,w,30.f);txt(g,text,x+12,y+7,w-24,22,Color(255,247,240,255),12);hit(x,y,w,30,action,m,k,data);return;}box(g,x,y,w,23,theme("Field",130),3);txt(g,text,x+6,y+4,w-10,19,theme("Text"),11);hit(x,y,w,23,action,m,k,data);}
+#include "descriptions-ja.h"
+
+void drawDescriptions(Graphics&g){if(!ready||!bv("ClickGUI","Description",true)||!hoverValid||GetTickCount64()-hoverAt<380||editWnd||picker.open||choice.open)return;float w=340,x=std::clamp(hoverX+12,5.f,std::max(5.f,cw/(float)guiScale-w-5)),y=std::min(hoverY+20,ch/(float)guiScale-118);auto text=description(hoverHit.m,hoverHit.k);box(g,x,y,w,110,Color(245,18,18,25),3);auto previousFont=fontName;fontName=L"Segoe UI";txt(g,text,x+9,y+8,w-18,94,theme("Text"),11);fontName=previousFont;hoverShown=true;}
+void drawNotifications(Graphics&g,float W,float H){notificationsVisible=false;if(!ready||!localOn["Notification"])return;float duration=nv("Notification","Duration",3),width=std::min(W-20,(float)nv("Notification","Width",300)),fade=nv("Notification","Fade Out",300)/1000.f;int limit=nv("Notification","Maximum",3);auto now=GetTickCount64();float y=H-14;std::lock_guard<std::mutex>l(toastMutex);while(!noticeQueue.empty()&&now-noticeQueue.front().at>(ULONGLONG)(duration*1000))noticeQueue.pop_front();int count=0;for(auto it=noticeQueue.rbegin();it!=noticeQueue.rend()&&count<limit;++it){if(it->error?!bv("Notification","Errors",true):!bv("Notification","Success",true))continue;float age=(now-it->at)/1000.f;if(age>duration)continue;float alpha=asira::notificationAlpha(age,duration,fade);y-=65;float x=W-width-14;box(g,x,y,width,57,color(sv("Notification","Background","#211d2b"),(int)(nv("Notification","Opacity",95)*2.55*alpha)),3);std::string text=it->text;std::replace(text.begin(),text.end(),'\n',' ');if(text.size()>200)text=text.substr(0,197)+"...";txt(g,text,x+11,y+9,width-22,39,Color((BYTE)(255*alpha),it->error?240:229,it->error?152:224,it->error?157:238),10.5);if(bv("Notification","Progress Bar",true))box(g,x,y+55,width*asira::notificationProgress(age,duration),2,color(sv("Notification","Accent","#ad94d9"),(int)(255*alpha)),0);count++;notificationsVisible=true;}}
+float drawField(Graphics&g,std::string m,const J&d,float x,float y,float w){std::string name=d[0],type=d[1];bool multi=name=="Messages"||name=="Join"||name=="Leave"||name=="Chat"||name=="Allowed Players";float h=type=="text"?(multi?78:43):33;if(y+h<clipTop||y>clipBottom)return y+h+4;auto v=value(m,name,d[2]);hit(x,y,w,h,"setting-info",m,name);if(type!="checkbox")txt(g,(m=="Spam"||m=="TellSpam")&&name=="Interval"?"Interval (s)":name,x,y,type=="range"?w-36:w-6,16,theme("Text"),type=="range"?8.5:10.5);
+if(type=="checkbox"){bool enabled=v.is_boolean()&&v.get<bool>();if(enabled)box(g,x-3,y,w+6,h-3,theme("On Fill",135),0);txt(g,name,x+3,y+7,w-9,20,theme(enabled?"Text":"Off Text"),11.5);hit(x-3,y,w+6,h,"check",m,name);}
+
+else if(type=="range"){double lo=d[3],hi=d[4],n=v.is_number()?v.get<double>():lo;std::string ntext=std::to_string(n);while(ntext.size()&&ntext.back()=='0')ntext.pop_back();if(ntext.size()&&ntext.back()=='.')ntext.pop_back();txtRight(g,ntext,x+w-34,y,34,18,theme("Accent"),9);box(g,x,y+22,w,3,theme("Field",180),0);float t=(float)((n-lo)/(hi-lo));box(g,x+std::clamp(t,0.f,1.f)*(w-8),y+18,8,10,theme("Accent"),2);hit(x,y+13,w,20,"range",m,name,d);}
+else if(type=="select"){box(g,x,y+15,w,16,theme("Field",(int)(nv("ClickGUI","Field Alpha",20)*2.55)),2);txt(g,v.is_string()?v.get<std::string>():v.dump(),x+3,y+16,w-14,16,theme("Text"),10.5);txt(g,"›",x+w-12,y+14,10,18,theme("Accent"),12);hit(x,y+13,w,20,"select",m,name,d[3]);}
+else if(type=="color"){box(g,x+w-23,y,20,15,color(v.is_string()?v.get<std::string>():"#ffffff"),2);hit(x,y,w,h,"color",m,name);}
+else{box(g,x,y+17,w,multi?56:21,theme("Field",(int)(nv("ClickGUI","Field Alpha",20)*2.55)),2);std::string text=v.is_string()?v.get<std::string>():v.dump();if((!offCreateRealm(m).empty()||m=="Login")&&(name=="Password"||name=="Confirm"||name=="Admin Key"||name=="Invite or renewal code"))text=std::string(text.size(),'*');if(!(editWnd&&editing.m==m&&editing.k==name))txt(g,text,x+4,y+19,w-8,multi?52:19,theme("Text"),11);hit(x,y+17,w,multi?56:22,"text",m,name);}
+return y+h+4;}
+std::vector<J*> bots(){std::vector<J*>a;for(auto&b:state["bots"])if(selectedBot(b))a.push_back(&b);return a;}
+void drawItem(Graphics&g,const J&item,float x,float y,float size){std::string n=str(item,"name");if(n.rfind("minecraft:",0)==0)n=n.substr(10);auto&items=atlasInfo["items"];if(atlas&&items.contains(n)){int sx=items[n].value("x",0),sy=items[n].value("y",0);g.DrawImage(atlas.get(),RectF(x,y,size,size),(REAL)sx,(REAL)sy,32,32,UnitPixel);}else if(!n.empty())txt(g,n.substr(0,3),x,y,size,size,theme("Off Text"),8);double count=number(item,"count");if(count>1)txt(g,std::to_string((int)count),x+size-13,y+size-11,18,14,Color(255,255,255),9);}
+bool inventoryPage=false;J inventoryChoice=J::object();
+float drawInventory(Graphics&g,float x,float y,float w,bool hot=false){for(auto* bp:bots()){auto&b=*bp;txt(g,"[BOT"+std::to_string(b.value("id",0))+"] "+str(b,"name"),x,y,w,18,theme("Text"),10);y+=19;auto arr=b.value("inventory",J::array());int count=hot?std::min(9,(int)arr.size()):(int)arr.size();float cell=w/9;for(int i=0;i<count;i++){int row=i/9,col=i%9;box(g,x+col*cell,y+row*(cell+2),cell-1,cell,theme(arr[i].value("selected",false)?"Accent":"Field",90),1);drawItem(g,arr[i],x+col*cell+1,y+row*(cell+2)+1,cell-3);if(arr[i].value("count",0)>0&&b.value("connected",false))hit(x+col*cell,y+row*(cell+2),cell-1,cell,"inventory-pick",std::to_string(b.value("id",0)),"",arr[i]);}y+=std::ceil(count/9.f)*(cell+2)+8;if(!hot){txt(g,"Armor / Offhand",x,y,w,16,theme("Off Text"),10);y+=17;auto gear=b.value("armor",J::array());gear.push_back(b.value("offhand",J::object()));int i=0;for(auto&a:gear){drawItem(g,a,x+(i++)*25,y,23);}y+=27;}}return y;}
+bool hiddenShaderSetting(const std::string&k){static const std::set<std::string>hidden={"Shader Border","Shader Border Alpha","Shader Border Width","Outline Core","Outline Smooth","Inner Edges","Rainbow","Gradient","Shader Spacing","Shader Width"};return hidden.count(k);}
+
+#include "server-forms-ui.h"
+#include "nuke-status-ui.h"
+float drawSettings(Graphics&g,std::string m,float x,float y,float w){
+if(m!="Lyrics"&&combatCatalogMissing(m)){
+ txt(g,"サーバー側にこの機能がありません。更新を反映してください。",x,y,w,64,Color(255,236,150,156),10);
+ inlineButton(g,"機能一覧を再取得",x,y+66,w,"refresh-catalog");
+ return y+94;
+}
+if(m=="ServerForms")return y+drawServerForms(&g,x,y,w);uiPhase="module-settings";const J& ds=settingsFor(m);for(auto&d:ds){std::string k=d[0];if(m=="ClickGUI"&&hiddenShaderSetting(k))continue;y=drawField(g,m,d,x,y,w);}
+if(!offCreateRealm(m).empty()){
+ inlineButton(g,"Create",x,y,w,"off-submit",m);y+=29;
+ if(m==offCreateName(offCreateRealm(m))){inlineButton(g,"Save Numbered IDs",x,y,w,"off-profiles",m);y+=29;}
+ else{inlineButton(g,"Close Page",x,y,w,"off-close",m);y+=29;}
+ std::string status="入力待ち";for(auto& a:offlineAccounts)if(str(a,"server")==offCreateRealm(m)&&str(a,"id")==sv(m,"Username"))status=str(a,"stage","待機中");
+ txt(g,status,x,y,w,48,theme("Text"),10);y+=50;
+}
+if(m=="NukerPlus"||m=="StairsNuker"){for(auto op:{"Start","Stop","Stats"}){inlineButton(g,op,x,y,w,"mining-job",m+"|"+op);y+=28;}}
+if(m=="Nuke"||m=="NukerPlus"||m=="StairsNuker"){inlineButton(g,"TeamMode",x,y,w,"module","TeamMode");y+=28;if(localOn["TeamMode"])y=drawSettings(g,"TeamMode",x,y,w);inlineButton(g,"Nuke Debug Log",x,y,w,"module","NukeDebug");y+=28;y+=drawNukeStatus(&g,x,y,w);}
+auto btn=[&](std::string text,std::string a,std::string k="",J d=nullptr){inlineButton(g,text,x,y,w,a,m,k,d);y+=28;};
+if(m=="Friendlist"||m=="EnemyList"){btn("+ Add MCID","relation","add");for(auto&n:arrayMember(state,m=="Friendlist"?"friends":"enemies")){txt(g,n.get<std::string>(),x,y,w-22,22,theme("Text"),11);inlineButton(g,"×",x+w-22,y,22,"relation",m,"remove",n);y+=26;}}
+
+if(m=="Connect")btn("Save server","server");
+if(m=="TeamMode"){
+ btn("Create team","teamcreate");
+ for(const auto&team:arrayMember(state,"miningTeams")){
+  std::string members;for(const auto&id:arrayMember(team,"members"))members+=(members.empty()?"":", ")+id.dump();
+  txt(g,"Bots "+members,x,y,w-28,23,theme("Text"),10);
+  inlineButton(g,"X",x+w-26,y,26,"teamdelete",m,str(team,"id"));y+=28;
+ }
+}
+if(m=="RecoveryLog"||m=="KillLog"){
+ btn("Refresh","module",m);
+ if(m=="RecoveryLog")btn("Export JSON","exportrecovery");
+ auto report=logReports.value(m,J::object());
+ int rendered=0;
+ for(const auto&entry:arrayMember(report,"rows")){
+  if(rendered++>=35)break;
+  txt(g,entry.get<std::string>(),x,y,w,53,theme("Text"),10);y+=55;
+ }
+ if(!rendered){txt(g,"No events",x,y,w,22,theme("Off Text"),10);y+=25;}
+}
+if(m=="GroupCreate"){for(auto&b:arrayMember(state,"bots")){int id=b.value("id",0);btn(std::string(groupDraft.count(id)?"[x] ":"[ ] ")+str(b,"name"),"groupmember",std::to_string(id));}btn("Create group","groupcreate");}
+if(m=="AccountAdd")btn("+ Add account","accountadd");
+if(m=="AccountEdit"){btn("Change account","rename");btn("Microsoft login","auth");btn("Delete account","delete");}
+if(m=="Config"){txt(g,"Drop JSON anywhere to import",x,y,w,32,theme("Off Text"),10);y+=34;btn("Save","export");btn("Load","import");btn("New","newconfig");btn("Open config folder","configfolder");}
+if(m=="MicrosoftLogin"){for(auto*bp:bots()){auto&b=*bp;txt(g,str(b,"name"),x,y,w,18,theme("Text"),10);y+=20;const auto auth=b.find("authentication");if(auth!=b.end()&&auth->is_object()&&auth->contains("code")&&(*auth)["code"].is_object()){auto code=str((*auth)["code"],"value");txt(g,code.empty()?"Waiting for sign-in code":code,x,y,w,36,theme("Accent"),14);y+=38;inlineButton(g,"Copy code",x,y,w,"mscopy",code);y+=28;inlineButton(g,"Open Microsoft sign-in",x,y,w,"mslink",code,std::to_string(b.value("id",0)));y+=28;}else{txt(g,auth!=b.end()&&auth->is_object()?str(*auth,"state","Waiting for sign-in code"):"Waiting for sign-in code",x,y,w,32,theme("Off Text"),10);y+=34;}if(auth!=b.end()&&auth->is_object()){txt(g,"Verified: "+str(*auth,"profile","not yet verified"),x,y,w,34,theme("Off Text"),10);y+=36;auto conn=auth->find("connection");if(conn!=auth->end()&&conn->is_object()){txt(g,str(*conn,"phase","Not connected"),x,y,w,38,theme("Off Text"),10);y+=40;auto error=str(*conn,"error",str(*auth,"error"));if(!error.empty()){txt(g,error,x,y,w,90,Color(255,239,150,156),10);y+=92;}}}}inlineButton(g,"Fresh Microsoft login",x,y,w,"refreshauth");y+=28;inlineButton(g,"Email code sign-in",x,y,w,"msbrowser");y+=28;}
+if(m=="Activity"){for(auto* bp:bots())if(auto&b=*bp;b.contains("authentication")&&b["authentication"].contains("code")&&b["authentication"]["code"].is_object()){txt(g,"BOT"+std::to_string(b.value("id",0))+" Code: "+str(b["authentication"]["code"],"value"),x,y,w,32,theme("Text"),11);y+=34;inlineButton(g,"Open Microsoft link",x,y,w,"mslink",str(b["authentication"]["code"],"value"),std::to_string(b.value("id",0)));y+=28;}std::lock_guard<std::mutex>hl(toastMutex);int i=0;for(auto it=history.rbegin();it!=history.rend()&&i<12;++it,++i){txt(g,*it,x,y,w,30,theme("Off Text"),9);y+=33;}}
+if(m=="ChatQueue"){btn("Clear queue","queueclear");for(auto* bp:bots()){auto&b=*bp;txt(g,"BOT"+std::to_string(b.value("id",0))+"  waiting "+std::to_string(b.value("chatQueue",J::object()).value("pending",0)),x,y,w,18,theme("Text"),11);y+=21;}}
+if(m=="Xbox Friends"){
+ auto social=state.value("xboxFriends",J::object()).value(target,J::object());
+ auto status=str(social,"status");
+ txt(g,status,x,y,w,42,theme("Text"),10);y+=44;
+ inlineButton(g,"Save",x,y,w,"xbox-friends","save");y+=28;
+ txt(g,"Xbox: "+str(social,"presence","Unknown"),x,y,w,20,theme("Off Text"),10);y+=22;
+ inlineButton(g,"Refresh Worlds",x,y,w,"xbox-friends","refresh");y+=28;
+ for(const auto& world:arrayMember(social,"worlds")){
+  txt(g,str(world,"host")+" / "+str(world,"relation"),x,y,w,22,theme("Off Text"),10);y+=24;
+  inlineButton(g,str(world,"name","Minecraft World"),x,y,w,"xbox-friends","join",str(world,"id"));y+=28;
+ }
+ inlineButton(g,"Join World",x,y,w,"xbox-friends","join");y+=28;
+}
+if(m=="Lyrics"){
+ if(localLyricsMode()||localLyrics.active){
+  auto progress=localLyrics.active?("Bot"+localLyrics.bot+" • "+std::to_string(localLyrics.next)+"/"+std::to_string(localLyrics.lines.size())):"PCから順番に送信";
+  txt(g,progress,x,y,w,22,theme("Off Text"),10);y+=26;
+ }
+ inlineButton(g,"Start",x,y,w,"lyrics","Start");y+=28;
+ inlineButton(g,"Stop",x,y,w,"lyrics","Stop");y+=28;
+}
+if(m=="AdminUser"){inlineButton(g,"Save",x,y,w,"save-admin","AdminUser");y+=28;}
+if(m=="AutoBuilder"){if(state.contains("builderStatus")){txt(g,str(state["builderStatus"],target),x,y,w,42,theme("Text"),10);y+=44;}for(auto op:{"Copy","Start","Stop","Status"}){inlineButton(g,op,x,y,w,"builder",op);y+=28;}}
+if(m=="Inventory"){inlineButton(g,"Open Inventory",x,y,w,"inventory-page");y+=29;y=drawInventory(g,x,y,w);}
+if(m=="Wallpaper")btn("Choose image","wallpaper");if(moduleErrors.count(m)){txt(g,moduleErrors[m],x,y,w,58,Color(255,236,150,156),10);y+=62;}
+return y;}
+float settingsHeight(std::string m,float w){if(m!="Lyrics"&&combatCatalogMissing(m))return 100;if(m=="ServerForms")return drawServerForms(nullptr,0,0,w)+6;float h=!offCreateRealm(m).empty()?108:(m=="Nuke"||m=="NukerPlus"||m=="StairsNuker")?(m=="Nuke"?0:84)+56+drawNukeStatus(nullptr,0,0,w)+(localOn["TeamMode"]?settingsHeight("TeamMode",w):0):0;const J& ds=settingsFor(m);for(auto&d:ds){std::string k=d[0];if(m=="ClickGUI"&&hiddenShaderSetting(k))continue;h+=(d[1]=="text"?(d[0]=="Messages"||d[0]=="Join"||d[0]=="Leave"||d[0]=="Chat"||d[0]=="Allowed Players"?78:43):33)+4;}
+if(m=="Friendlist"||m=="EnemyList")h+=28+arrayMember(state,m=="Friendlist"?"friends":"enemies").size()*26;
+if(m=="TeamMode")h+=28*(1+arrayMember(state,"miningTeams").size());
+if(m=="RecoveryLog"||m=="KillLog")h+=28*(m=="RecoveryLog"?2:1)+std::max(25.f,55.f*(float)std::min<size_t>(35,arrayMember(logReports.value(m,J::object()),"rows").size()));
+if(m=="AutoBuilder")h+=156;
+if(m=="AdminUser")h+=28;
+if(m=="Lyrics")h+=56+(localLyricsMode()||localLyrics.active?26:0);
+if(m=="Xbox Friends")h+=150+52*arrayMember(state.value("xboxFriends",J::object()).value(target,J::object()),"worlds").size();
+if(m=="GroupCreate")h+=28*(1+arrayMember(state,"bots").size());
+if(m=="Connect"||m=="AccountAdd"||m=="Wallpaper")h+=28;
+if(m=="MicrosoftLogin")h+=bots().size()*310+28;if(m=="AccountEdit")h+=84;if(m=="Config")h+=146;if(m=="Activity"){for(auto* bp:bots())if((*bp).contains("authentication")&&(*bp)["authentication"].contains("code")&&(*bp)["authentication"]["code"].is_object())h+=62;std::lock_guard<std::mutex>hl(toastMutex);h+=std::min((size_t)12,history.size())*33;}if(m=="ChatQueue")h+=28+bots().size()*21;if(m=="Inventory")h+=bots().size()*(19+4*(w/9+2)+52);if(moduleErrors.count(m))h+=62;return h+6;}
+float reveal(std::string m){if(!expansion.count(m))return isOpen(m)?1.f:0.f;float v=expansion[m];return v*v*(3-2*v);}
+float expandedHeight(std::string m,float w){if(!hasSettings(m))return 0;float v=reveal(m);auto style=sv("ClickGUI","Animation","Fade");return settingsHeight(m,w)*(style=="None"?(isOpen(m)?1.f:0.f):style=="Fade"?(v>0?1.f:0.f):v);}
+
+double wrapMotion(double,double);Color hsv(float,float,float);
+void drawPanelBase(Graphics&g,const Panel&p){int alpha=(int)(nv("ClickGUI","Panel Alpha",80)*2.55);if(p.hud)alpha=nv(p.title,"Opacity",80)*2.55;box(g,p.x,p.y,p.w,p.h,theme("Panel",alpha),4);Pen separator(theme("Accent",55),.6);g.DrawRectangle(&separator,p.x,p.y,p.w,p.h);}
+void renderPanelBackground(Graphics&g,const Panel&p,double sampleTime=-1,bool layerOnly=false){if(!layerOnly)drawPanelBase(g,p);if(!bv("ClickGUI","Shader",false))return;double time=sampleTime>=0?sampleTime:(GetTickCount64()-animationEpoch)*.001,t=time*nv("ClickGUI","Shader Speed",12),angle=nv("ClickGUI","Shader Direction",90)*3.14159265/180;float vx=std::cos(angle),vy=std::sin(angle),span=std::hypot(p.w,p.h),gap=std::max((float)nv("ClickGUI","Shader Spacing",32),span/12);int fillAlpha=nv("ClickGUI","Shader Alpha",10)*2.55;auto base=bv("ClickGUI","Rainbow",false)?hsv(std::fmod(time*12,360.),.5,1):color(sv("ClickGUI","Shader Color","#ad94d9"));auto second=bv("ClickGUI","Gradient",true)?color(sv("ClickGUI","Gradient Color","#5c79c9")):base;auto c=Color(fillAlpha,base.GetRed(),base.GetGreen(),base.GetBlue());auto oc=bv("ClickGUI","Rainbow",false)?base:color(sv("ClickGUI","Outline Color","#ad94d9"));int oa=nv("ClickGUI","Outline Core",70)*2.55*nv("ClickGUI","Shader Border Alpha",70)/100;float width=std::max(.1f,(float)(nv("ClickGUI","Outline Width",1)*nv("ClickGUI","Shader Border Width",1)));auto saved=g.Save();g.SetSmoothingMode(bv("ClickGUI","Outline Smooth",true)?SmoothingModeAntiAlias:SmoothingModeNone);if(bv("ClickGUI","Shader Outline",true)&&bv("ClickGUI","Shader Border",true)){if(bv("ClickGUI","Glow",true)){float radius=nv("ClickGUI","Glow Radius",4);for(int i=1;i>=1;i--){Pen glow(Color((BYTE)(nv("ClickGUI","Glow Intensity",25)*2.55/(i*3)),oc.GetRed(),oc.GetGreen(),oc.GetBlue()),width+radius*i/2);g.DrawRectangle(&glow,p.x,p.y,p.w,p.h);}}LinearGradientBrush light(PointF(p.x+std::fmod(t,50.)*vx,p.y+std::fmod(t,50.)*vy),PointF(p.x+(std::fmod(t,50.)+50)*vx,p.y+(std::fmod(t,50.)+50)*vy),Color(oa,oc.GetRed(),oc.GetGreen(),oc.GetBlue()),Color(oa/3,second.GetRed(),second.GetGreen(),second.GetBlue()));Pen outline(&light,width);g.DrawRectangle(&outline,p.x,p.y,p.w,p.h);}
+g.SetClip(RectF(p.x,p.y,p.w,p.h),CombineModeIntersect);if(bv("ClickGUI","Inner Edges",false)){Pen edge(Color(oa/3,oc.GetRed(),oc.GetGreen(),oc.GetBlue()),.6);g.DrawRectangle(&edge,p.x+3,p.y+3,std::max(1.f,p.w-6),std::max(1.f,p.h-6));}if(!bv("ClickGUI","Shader Fill",true)){g.Restore(saved);return;}auto mode=sv("ClickGUI","Shader Mode","Flow");if(mode=="Gradient"){float phase=std::fmod(t,(double)(span*2));LinearGradientBrush grad(PointF(p.x+phase*vx,p.y+phase*vy),PointF(p.x+(phase+span)*vx,p.y+(phase+span)*vy),c,Color(fillAlpha,second.GetRed(),second.GetGreen(),second.GetBlue()));grad.SetWrapMode(WrapModeTileFlipXY);g.FillRectangle(&grad,p.x,p.y,p.w,p.h);}else if(mode=="Galaxy"||mode=="Purple Galaxy"||mode=="Nebula"){for(int i=0;i<(mode=="Nebula"?0:16);i++){float x=p.x+wrapMotion(i*53.17+t*vx*.5,p.w),y=p.y+wrapMotion(i*89.71+t*vy*.5,p.h);float r=i%9==0?1.4f:.65f;SolidBrush star(Color((BYTE)(std::min(180,fillAlpha*2)),base.GetRed(),base.GetGreen(),base.GetBlue()));g.FillEllipse(&star,x,y,r,r);}if(mode!="Galaxy"){for(int i=0;i<1;i++){float x=p.x+wrapMotion(i*89.+t*vx*.3,p.w)-p.w*.6,y=p.y+wrapMotion(i*137.+t*vy*.3,p.h)-70;GraphicsPath path;path.AddEllipse(x,y,p.w*1.3f,140.f);PathGradientBrush glow(&path);glow.SetCenterColor(c);Color clear(0,base.GetRed(),base.GetGreen(),base.GetBlue());int n=1;glow.SetSurroundColors(&clear,&n);g.FillPath(&glow,&path);}}}else{Pen lines(c,std::max(.3f,(float)nv("ClickGUI","Shader Width",1)));for(int i=-(int)(span/gap)-2;i<(int)(span/gap)+2;i++){float off=std::fmod(t,(double)gap)+i*gap;if(mode=="Wave"||mode=="Lava"||mode=="Water"){GraphicsPath path;float px=p.x,py=p.y+i*gap+std::fmod(t*vy,(double)gap)+std::sin(-t*vx/32)*6;for(float x=5;x<=p.w+5;x+=5){float nx=p.x+x,ny=p.y+i*gap+std::fmod(t*vy,(double)gap)+(mode=="Lava"?(std::sin((x-t*vx)/19)+.35*std::sin((x-t*vx)/7))*9:std::sin((x-t*vx)/(mode=="Water"?48:32))*(mode=="Water"?3:6));path.AddLine(px,py,nx,ny);px=nx;py=ny;}g.DrawPath(&lines,&path);}else{float x=p.x+off*vx,y=p.y+off*vy;g.DrawLine(&lines,x-vy*span,y+vx*span,x+vy*span,y-vx*span);}}}g.Restore(saved);}
+struct PanelTexture {std::unique_ptr<Bitmap> previous,next;std::string key;ULONGLONG at=0;};
+std::map<std::string,PanelTexture> panelTextures;
+std::string frameShaderKey;
+void panelBackground(Graphics&g,const Panel&p){
+ drawPanelBase(g,p);if(!bv("ClickGUI","Shader",false))return;
+ auto&c=panelTextures[p.title];auto now=GetTickCount64();constexpr ULONGLONG step=80;
+ std::string key=std::to_string((int)p.w)+":"+std::to_string((int)p.h)+":"+frameShaderKey;
+ int w=(int)std::ceil(p.w)+14,h=(int)std::ceil(p.h)+14;
+ if(w<=0||h<=0||w>4096||h>4096)return;
+ auto render=[&](std::unique_ptr<Bitmap>&image,ULONGLONG at){if(!image||image->GetWidth()!=(UINT)w||image->GetHeight()!=(UINT)h)image=std::make_unique<Bitmap>(w,h,PixelFormat32bppPARGB);Graphics cg(image.get());cg.Clear(Color(0,0,0,0));Panel local=p;local.x=7;local.y=7;float top=clipTop,bottom=clipBottom;clipTop=-100;clipBottom=h+100;renderPanelBackground(cg,local,(at-animationEpoch)*.001,true);clipTop=top;clipBottom=bottom;};
+ if(!c.previous||c.key!=key){c.at=now;render(c.previous,now);render(c.next,now+step);c.key=key;}
+ else if(now>=c.at+step){c.previous.swap(c.next);c.at+=step;if(now>=c.at+step){c.at=now;render(c.previous,now);}render(c.next,c.at+step);}
+ float t=asira::shaderBlend(now-c.at,step);
+ auto blend=[&](Bitmap*image,float alpha){if(alpha<=0)return;ColorMatrix matrix={1,0,0,0,0,0,1,0,0,0,0,0,1,0,0,0,0,0,alpha,0,0,0,0,0,1};ImageAttributes attr;attr.SetColorMatrix(&matrix);g.DrawImage(image,RectF(p.x-7,p.y-7,(float)w,(float)h),0,0,(float)w,(float)h,UnitPixel,&attr);};
+ blend(c.previous.get(),1-t);blend(c.next.get(),t);
+}
+
+
+
+bool moduleVisible(std::string m){std::string q=sv("Search","Query"),name=label(m);std::transform(q.begin(),q.end(),q.begin(),::tolower);std::transform(name.begin(),name.end(),name.begin(),::tolower);return q.empty()||name.find(q)!=std::string::npos;}
+void drawPanel(Graphics&g,int index){uiPhase="panel-layout";auto&p=panels[index];p.x=std::clamp(p.x,0.f,std::max(0.f,cw/(float)guiScale-p.w));p.y=std::clamp(p.y,45.f,std::max(45.f,ch/(float)guiScale-65));float row=nv("ClickGUI","Row Height",26),cap=28,total=0;if(offlogView&&p.title=="Account"){total=(6+offlineAccounts.size()+offPages.size())*row;for(const auto& realm:offRealms)total+=expandedHeight(offCreateName(realm),p.w-16);for(auto& page:offPages)total+=expandedHeight(page,p.w-16);}else if(p.title=="Account"){total=(3+arrayMember(state,"botGroups").size()+arrayMember(state,"bots").size())*row;if(reveal("AccountAdd")>0)total+=expandedHeight("AccountAdd",p.w-16);if(reveal("AccountEdit")>0)total+=expandedHeight("AccountEdit",p.w-16);}else for(auto&m:p.mods)if(moduleVisible(m))total+=row+expandedHeight(m,p.w-16);
+
+float maxh=std::max(80.f,(float)ch/(float)guiScale-p.y-12);p.h=std::min(maxh,cap+total+6);p.scroll=std::clamp(p.scroll,0.f,std::max(0.f,total-p.h+cap+6));panelBackground(g,p);hit(p.x,p.y,p.w,p.h,"block");box(g,p.x,p.y,p.w,cap,theme("Accent",20),3);txt(g,p.title,p.x+9,p.y+6,p.w-18,22,theme("Text"),13);hit(p.x,p.y,p.w,cap,"panel",p.title,"",index);
+auto save=g.Save();g.SetClip(RectF(p.x,p.y+cap,p.w,p.h-cap));clipTop=p.y+cap;clipBottom=p.y+p.h;float y=p.y+cap-p.scroll;
+auto mod=[&](std::string m){bool enabled=on(m)||(pressedUntil.count(m)&&GetTickCount64()<pressedUntil[m]);if(enabled){box(g,p.x,y,p.w,row,theme("On Fill",110),0);if(bv("ClickGUI","Enabled Marker",true)){auto marker=sv("ClickGUI","Marker","Bar");if(marker=="Bar")box(g,p.x,y,2,row,theme("Accent"),0);else txt(g,marker=="Check"?"✓":"•",p.x+p.w-(hasSettings(m)?28:15),y+5,12,row,theme("Accent"),11);}}txt(g,label(m),p.x+9,y+5,p.w-21,row-3,theme(enabled?"Text":"Off Text"),12);if(hasSettings(m))txt(g,isOpen(m)?"⌄":"›",p.x+p.w-13,y+3,12,row,theme("Accent"),12);if(bv("ClickGUI","Separators",true))box(g,p.x,y+row-1,p.w,1,theme("Accent",(int)(nv("ClickGUI","Separator Alpha",30)*2.55)),0);hit(p.x,y,p.w,row,"module",m);y+=row;float height=expandedHeight(m,p.w-16);if(height>0){auto st=g.Save();float oldBottom=clipBottom;clipBottom=std::min(clipBottom,y+height);g.SetClip(RectF(p.x,y,p.w,height),CombineModeIntersect);drawOpacity=sv("ClickGUI","Animation","Fade")=="Fade"?reveal(m):1;drawSettings(g,m,p.x+8,y+4,p.w-16);drawOpacity=1;g.Restore(st);clipBottom=oldBottom;y+=height;}};
+if(offlogView && p.title=="Account"){
+ for(const auto& realm:offRealms){
+ mod(offCreateName(realm));inlineButton(g,"+ "+realm+" Create Page",p.x,y,p.w,"off-add",realm);y+=row;
+ for(const auto& page:offPages)if(offCreateRealm(page)==realm)mod(page);
+ auto line=[&](std::string id){if(offlineRealm==realm&&offlineId==id)box(g,p.x,y,p.w,row,theme("On Fill",110),0);txt(g,id.empty()?realm:"  "+id,p.x+8,y+5,p.w-16,row,theme("Text"),12);hit(p.x,y,p.w,row,"off-select",realm,id);y+=row;};
+ line("");for(auto& account:offlineAccounts)if(str(account,"server")==realm)line(str(account,"id"));
+ }
+}else if(p.title=="Account"){if(isOpen("AccountAdd"))y=drawSettings(g,"AccountAdd",p.x+8,y+3,p.w-16);int i=0;for(std::string t:{"all","ign","2b2e"}){if(target==t)box(g,p.x,y,p.w,row,theme("On Fill",110),0);txt(g,i==0?"All Bots":i==1?"IGN PvP":"2b2e",p.x+8,y+5,p.w-16,row,theme("Text"),12);hit(p.x,y,p.w,row,"account",t);y+=row;i++;if(t=="ign")for(auto&group:arrayMember(state,"botGroups")){auto id=str(group,"id");if(target==id)box(g,p.x,y,p.w,row,theme("On Fill",110),0);txt(g,str(group,"name"),p.x+8,y+5,p.w-16,row,theme("Text"),12);hit(p.x,y,p.w,row,"account",id);y+=row;}}for(auto&b:arrayMember(state,"bots")){std::string id=std::to_string(b.value("id",0));if(target==id)box(g,p.x,y,p.w,row,theme("On Fill",110),0);txt(g,str(b,"name"),p.x+8,y+5,p.w-18,row,theme("Text"),12);box(g,p.x+p.w-8,y+10,3,3,b.value("connected",false)?Color(255,127,202,166):Color(255,111,105,118),1);hit(p.x,y,p.w,row,"account",id,"",J{{"name",str(b,"name")}});y+=row;if(isOpen("AccountEdit")&&target==id)y=drawSettings(g,"AccountEdit",p.x+8,y+3,p.w-16);}}
+else for(auto&m:p.mods)if(moduleVisible(m))mod(m);
+g.Restore(save);clipTop=-10000;clipBottom=10000;if(total>p.h-cap){float track=p.h-cap-6,thumb=std::max(18.f,track*(p.h-cap)/total),offset=p.scroll/std::max(1.f,total-p.h+cap+6)*(track-thumb);box(g,p.x+p.w-3,p.y+cap+3+offset,2,thumb,theme("Accent",140),0);}}
+Color terrain(std::string n){if(n.find("lava")!=std::string::npos||n.find("magma")!=std::string::npos)return Color(255,202,106,66);if(n.find("water")!=std::string::npos)return Color(255,60,103,123);if(n.find("grass")!=std::string::npos||n.find("leaves")!=std::string::npos)return Color(255,104,130,87);if(n.find("netherrack")!=std::string::npos)return Color(255,120,82,82);if(n.find("obsidian")!=std::string::npos)return Color(255,63,57,74);if(n.find("sand")!=std::string::npos||n.find("end_stone")!=std::string::npos)return Color(255,170,163,124);return Color(255,124,124,121);}
+void drawMap(Graphics&g,float x,float y,float w,float h){box(g,x,y,w,h,Color(225,19,23,28),2);if(!mapData.contains("cells")){txt(g,"Waiting for recorded terrain",x+10,y+12,w-20,25,theme("Off Text"),11);return;}auto&v=mapData;int size=v.value("size",128);float sc=std::min(w,h)/size,ox=x+(w-size*sc)/2,oy=y+(h-size*sc)/2;auto saved=g.Save();g.SetClip(RectF(x,y,w,h));long long version=(long long)number(v,"at");if(!mapTexture||mapVersion!=version){mapTexture=std::make_unique<Bitmap>(size,size,PixelFormat32bppARGB);Graphics mg(mapTexture.get());mg.Clear(Color(255,19,23,28));for(int dz=0;dz<size;dz++)for(int dx=0;dx<size;dx++){int idx=dz*size+dx;if(idx>=v["cells"].size())continue;int id=v["cells"][idx];if(id<1||id>=v["palette"].size())continue;std::string n=v["palette"][id];if(n.empty()||n.find("bedrock")!=std::string::npos)continue;SolidBrush b(terrain(n));mg.FillRectangle(&b,dx, dz,1,1);}mapVersion=version;}g.DrawImage(mapTexture.get(),RectF(ox,oy,size*sc,size*sc));
+Pen grid(Color(25,225,225,235),.5);int step=v.value("step",1),mx=v.value("x",0),mz=v.value("z",0);for(int i=0;i<=size;i++){if((mx+i*step)%16==0)g.DrawLine(&grid,ox+i*sc,oy,ox+i*sc,oy+size*sc);if((mz+i*step)%16==0)g.DrawLine(&grid,ox,oy+i*sc,ox+size*sc,oy+i*sc);}
+for(auto&p:v.value("players",J::array())){float px=ox+(number(p["position"],"x")-mx)/step*sc,pz=oy+(number(p["position"],"z")-mz)/step*sc;std::string rel=str(p,"relation");Color col=color(sv("NameTags",rel=="friend"?"Friend":rel=="enemy"?"Enemy":"Neutral"));SolidBrush b(col);g.FillEllipse(&b,px-3,pz-3,6.f,6.f);if(localOn["NameTags"])txt(g,str(p,"name"),px+5,pz-13,130,17,col,10);}txt(g,"N",x+w/2-4,y+3,18,16,theme("Text"),10);txt(g,std::to_string(mx)+" / "+std::to_string(mz),x+5,y+h-16,w-10,16,theme("Off Text"),9);g.Restore(saved);}
+
+#include "pilot-view.h"
+void heart(Graphics&g,float x,float y,float size,Color c){GraphicsPath p;p.AddBezier(x+size*.5,y+size*.3,x,y-size*.2,x-size*.25,y+size*.45,x+size*.5,y+size);p.AddBezier(x+size*.5,y+size,x+size*1.25,y+size*.45,x+size,y-size*.2,x+size*.5,y+size*.3);SolidBrush b(c);g.FillPath(&b,&p);}
+void drawAssistant(Graphics&g,Panel&p){int a=(int)(nv("HUDIGNGPT","Opacity",95)*2.55);box(g,p.x,p.y,p.w,p.h,Color(a,23,25,30),6);Pen border(theme("Accent",110),1);g.DrawRectangle(&border,p.x,p.y,p.w,p.h);hit(p.x,p.y,p.w,p.h,"block");hit(p.x,p.y,p.w,30,"hud","HUDIGNGPT");txt(g,"Lumis",p.x+10,p.y+7,120,22,theme("Text"),15);txt(g,aiBusy?"Thinking...":aiModel,p.x+126,p.y+10,p.w-198,20,theme("Off Text"),9);inlineButton(g,"Copy",p.x+p.w-62,p.y+4,55,"aicopy");auto saved=g.Save();float top=clipTop,bottom=clipBottom;clipTop=p.y+34;clipBottom=p.y+p.h-47;g.SetClip(RectF(p.x+7,clipTop,p.w-14,clipBottom-clipTop),CombineModeIntersect);float content=0;for(const auto&msg:aiMessages){auto text=msg.value("text","");int lines=1;for(char c:text)if(c=='\n')lines++;lines=std::max(lines,1+(int)(text.size()/std::max(24.f,(p.w-30)/6)));content+=std::min(1000.f,lines*17.f+26)+12;}float maximum=std::max(0.f,content-(clipBottom-clipTop));if(aiAutoScroll){p.scroll=maximum;aiAutoScroll=false;}p.scroll=std::clamp(p.scroll,0.f,maximum);float y=clipTop+3-p.scroll;for(const auto& msg:aiMessages){auto text=msg.value("text","");bool mine=msg.value("role","")=="user";int lines=1;for(char c:text)if(c=='\n')lines++;lines=std::max(lines,1+(int)(text.size()/std::max(24.f,(p.w-30)/6)));float height=std::min(1000.f,lines*17.f+26);txt(g,mine?"You":"Lumis",p.x+12,y,p.w-24,17,theme(mine?"Accent":"Off Text"),9);txt(g,text,p.x+12,y+19,p.w-24,height-20,theme("Text"),11);y+=height+12;}if(aiMessages.empty())txt(g,"Control selected bots.\nExample: Enable KillAura\nRecommend settings",p.x+14,clipTop+14,p.w-28,95,theme("Off Text"),11);g.Restore(saved);clipTop=top;clipBottom=bottom;float yb=p.y+p.h-36;box(g,p.x+9,yb,p.w-51,26,theme("Field",130),3);if(!(editWnd&&editing.m=="HUDIGNGPT"))txt(g,sv("HUDIGNGPT","Message").empty()?"Ask a question or change settings...":sv("HUDIGNGPT","Message"),p.x+15,yb+5,p.w-65,21,theme("Off Text"),11);hit(p.x+10,yb,p.w-54,26,"text","HUDIGNGPT","Message");inlineButton(g,aiBusy?"...":"↑",p.x+p.w-34,yb,26,"aisend");}
+void drawHUD(Graphics&g,std::string m){if(!localOn[m])return;if(!huds.count(m)){Panel p;p.title=m;p.x=20+(huds.size()%3)*270;p.y=520+(huds.size()/3)*120;p.w=250;p.hud=true;if(prefs.contains("hud")&&prefs["hud"].contains(m)){auto xy=prefs["hud"][m];if(xy.is_array()&&xy.size()==2&&xy[0].is_number()&&xy[1].is_number()){p.x=xy[0];p.y=xy[1];}}huds[m]=p;}auto&p=huds[m];p.w=nv(m,"Width",250);p.h=m=="HUDIGNGPT"?(float)nv(m,"Height",350):m=="HUDMap"?p.w*.78:std::min(340.f,30.f+bots().size()*(m=="HUDHotbar"?55.f:42.f));p.x=std::clamp(p.x,0.f,std::max(0.f,cw/(float)guiScale-p.w));p.y=std::clamp(p.y,42.f,std::max(42.f,ch/(float)guiScale-p.h));if(m=="HUDIGNGPT"){drawAssistant(g,p);return;}panelBackground(g,p);txt(g,label(m),p.x+7,p.y+5,p.w-14,22,theme("Text"),11);hit(p.x,p.y,p.w,p.h,"block");hit(p.x,p.y,p.w,26,"hud",m);auto saved=g.Save();g.SetClip(RectF(p.x+2,p.y+26,p.w-4,p.h-28));float y=p.y+29-p.scroll;
+if(m=="HUDMap")drawMap(g,p.x+5,y,p.w-10,p.h-35);
+else if(m=="HUDHotbar"){float oldTop=clipTop,oldBottom=clipBottom;clipTop=p.y+26;clipBottom=p.y+p.h;drawInventory(g,p.x+7,y,p.w-14,true);clipTop=oldTop;clipBottom=oldBottom;}
+else for(auto* bp:bots()){auto&b=*bp;txt(g,"[BOT"+std::to_string(b.value("id",0))+"] "+str(b,"name"),p.x+8,y,p.w-16,17,theme("Text"),11);y+=18;if(m=="HUDHealth"){if(!b["health"].is_number())txt(g,"HP unknown",p.x+8,y,p.w-16,16,theme("Off Text"),10);else{int hp=(int)number(b,"health");for(int i=0;i<10;i++)heart(g,p.x+8+i*11,y+1,8,i*2<hp?Color(255,228,104,117):Color(255,84,79,91));txt(g,std::to_string(hp)+"/20",p.x+124,y,80,16,theme("Off Text"),10);int abs=(int)number(b,"absorption");for(int i=0;i<std::min(10,(abs+1)/2);i++)heart(g,p.x+8+i*10,y+12,7,Color(255,224,187,100));}y+=25;}if(m=="HUDBps"){txt(g,std::to_string(number(b,"bps")).substr(0,4)+" BPS",p.x+8,y,p.w-16,18,theme("Text"),11);y+=24;}if(m=="HUDPlayers"){std::string names;for(auto&n:b.value("onlinePlayers",J::array()))names+=n.get<std::string>()+" · ";txt(g,names,p.x+8,y,p.w-16,27,theme("Off Text"),10);y+=30;}}
+g.Restore(saved);}
+double wrapMotion(double x,double span){return asira::wrappedPosition(x,span);}
+void drawWeather(Graphics&g){if(!localOn["Weather"])return;static std::vector<PointF>a;static std::mt19937 rng(86);if(a.empty())for(int i=0;i<220;i++)a.emplace_back((rng()%10000)/10000.f,(rng()%10000)/10000.f);auto mode=sv("Weather","Mode","Snow");double t=(GetTickCount64()-animationEpoch)*.001*nv("Weather","Speed",1),sz=nv("Weather","Size",1),wind=nv("Weather","Wind",.1),W=cw/guiScale,H=ch/guiScale;int alpha=nv("Weather","Alpha",60)*2.55,n=nv("Weather","Density",65);for(int i=0;i<std::min(220,n);i++){float x=wrapMotion(a[i].X*W+t*wind*18,W),y=wrapMotion(a[i].Y*H+t*(mode=="Rain"?110:mode=="Lava"?-(20+i%12):13+i%10),H);Color c=mode=="Lava"?Color(alpha,246,(BYTE)(113+i%70),48):color(sv("Weather","Color","#d3d9eb"),alpha);SolidBrush b(c);Pen pen(c,.9);if(mode=="Rain")g.DrawLine(&pen,x,y,x+sz*wind*2,y+sz*10);else if(mode=="Crystal"){float r=sz*2.5;PointF p[4]={{x,y-r},{x+r*.6f,y},{x,y+r},{x-r*.6f,y}};g.FillPolygon(&b,p,4);g.DrawPolygon(&pen,p,4);}else if(mode=="Lava"){SolidBrush glow(Color(alpha/6,255,139,53));g.FillEllipse(&glow,x-sz*3,y-sz*3,(REAL)sz*6,(REAL)sz*6);g.FillEllipse(&b,x,y,(REAL)sz*(2+i%2),(REAL)sz*(3+i%2));}else g.FillEllipse(&b,x,y,(REAL)sz*1.5,(REAL)sz*1.5);}}
+
+struct BackBuffer{HDC dc=nullptr;HBITMAP bmp=nullptr;HGDIOBJ old=nullptr;int w=0,h=0;void clear(){if(dc&&old)SelectObject(dc,old);if(bmp)DeleteObject(bmp);if(dc)DeleteDC(dc);dc=nullptr;bmp=nullptr;old=nullptr;w=h=0;}bool resize(HDC source,int x,int y){if(dc&&w==x&&h==y)return true;clear();dc=CreateCompatibleDC(source);bmp=CreateCompatibleBitmap(source,x,y);if(!dc||!bmp){clear();return false;}old=SelectObject(dc,bmp);w=x;h=y;return true;}~BackBuffer(){clear();}}backBuffer,backgroundBuffer;
+Image* cachedBackgroundSource=nullptr;int cachedBlur=-1,cachedDim=-1;
+struct PaintEnd{HWND w;PAINTSTRUCT*ps;~PaintEnd(){EndPaint(w,ps);}};
+void drawPicker(Graphics&);void drawChoices(Graphics&);void drawDescriptions(Graphics&);void drawNotifications(Graphics&,float,float);void drawAssistant(Graphics&,Panel&);
+void drawLoginSnow(Graphics&g,float W,float H){double time=GetTickCount64()*.001;SolidBrush snow(Color(115,225,219,244));for(int i=0;i<56;i++){float size=.8f+(i%3)*.55f;float x=wrapMotion(i*137.31+time*(3+i%4)+std::sin(time*.23+i)*8,W);float y=wrapMotion(i*67.73+time*(9+i%7*2),H);g.FillEllipse(&snow,x,y,size*2,size*2);}}
+void drawLoginTap(Graphics&g){if(!loginTap.at)return;float t=(GetTickCount64()-loginTap.at)/320.f;if(t>=1)return;auto saved=g.Save();g.SetClip(RectF(loginTap.x,loginTap.y,loginTap.w,loginTap.h),CombineModeIntersect);float radius=std::hypot(loginTap.w,loginTap.h)*t;SolidBrush ripple(Color((BYTE)(70*(1-t)),236,213,255));g.FillEllipse(&ripple,loginTap.cx-radius,loginTap.cy-radius,radius*2,radius*2);g.Restore(saved);}
+void drawInventoryPage(Graphics&g,float W,float H){
+ if(!inventoryPage)return;
+ box(g,0,0,W,H,Color(210,12,11,19),0);hit(0,0,W,H,"block");
+ float width=std::min(760.f,W-30),cell=std::min((width-30)/9.f,std::max(20.f,(H-190)/4.f)),height=4*(cell+3)+132;
+ float x=(W-width)/2,y=(H-height)/2;
+ box(g,x,y,width,height,theme("Panel",255),8);txt(g,"Inventory",x+15,y+9,width-100,26,theme("Text"),18);inlineButton(g,"Refresh",x+width-160,y+9,72,"inventory-refresh");inlineButton(g,"Close",x+width-80,y+9,65,"inventory-close");
+ J* bot=nullptr;for(auto&b:state["bots"])if(str(inventoryChoice,"target")==std::to_string(b.value("id",0)))bot=&b;
+ if(!bot){auto chosen=bots();if(chosen.size()==1)bot=chosen[0];}
+ if(!bot){txt(g,"Select one bot first",x+15,y+50,width-30,30,theme("Text"),12);return;}
+ txt(g,str(*bot,"name")+"   /   Tap an item to select",x+15,y+37,width-30,22,theme("Off Text"),11);
+ auto arr=bot->value("inventory",J::array());auto id=std::to_string(bot->value("id",0));
+ if(inventoryChoice.contains("slot")){int slot=inventoryChoice.value("slot",-1);if(slot>=0&&slot<(int)arr.size()&&arr[slot].is_object()&&str(arr[slot],"token")==str(inventoryChoice,"token")){inventoryChoice=arr[slot];inventoryChoice["target"]=id;}else inventoryChoice=J{{"target",id}};}
+ for(int i=0;i<std::min(36,(int)arr.size());++i){float xx=x+15+(i%9)*cell,yy=y+62+(i/9)*(cell+3);bool chosen=str(inventoryChoice,"target")==id&&inventoryChoice.value("slot",-1)==i;
+  box(g,xx,yy,cell-3,cell,theme(chosen?"Accent":"Field",160),3);drawItem(g,arr[i],xx+5,yy+3,cell-12);
+  if(arr[i].value("count",0)>0&&bot->value("connected",false))hit(xx,yy,cell-3,cell,"inventory-pick",id,"",arr[i]);}
+ float bottom=y+65+4*(cell+3);if(!inventoryChoice.is_object()||inventoryChoice.value("count",0)<1)return;
+ txt(g,str(inventoryChoice,"name")+" x"+std::to_string(inventoryChoice.value("count",0)),x+15,bottom,width-30,20,theme("Text"),11);
+ inlineButton(g,"Drop 1",x+15,bottom+23,90,"inventory-drop","1");inlineButton(g,"Drop all",x+115,bottom+23,100,"inventory-drop","all");
+}
+void paint(HWND w){uiPhase="paint-start";PAINTSTRUCT ps;auto dc=BeginPaint(w,&ps);PaintEnd finish{w,&ps};if(cw<1||ch<1||IsIconic(w))return;if(!backBuffer.resize(dc,cw,ch))return;auto mem=backBuffer.dc;{
+std::lock_guard<std::recursive_mutex>lock(dataMutex);prepareFrameStates();frameShaderKey=values.contains("ClickGUI")?values["ClickGUI"].dump():"";drawingFrame=true;struct FrameDone{~FrameDone(){drawingFrame=false;}} frameDone;Graphics g(mem);g.SetSmoothingMode(SmoothingModeAntiAlias);g.SetInterpolationMode(InterpolationModeNearestNeighbor);g.Clear(Color(255,18,17,25));if(!(ranging&&activeRange.m=="ClickGUI"&&activeRange.k=="Scale"))guiScale=std::clamp(nv("ClickGUI","Scale",100)/100,.65,1.4);inputScale=guiScale;g.ScaleTransform(guiScale,guiScale);float W=cw/guiScale,H=ch/guiScale;fontName=wide(sv("ClickGUI","Font","Segoe UI"));hits.clear();
+int level=(int)nv("ClickGUI","Background Blur",0),dim=(int)nv("ClickGUI","Background Dim",45);
+bool rebuildBackground=backgroundBuffer.w!=cw||backgroundBuffer.h!=ch||cachedBackgroundSource!=wallpaper.get()||cachedBlur!=level||cachedDim!=dim;
+if(backgroundBuffer.resize(dc,cw,ch)){
+if(rebuildBackground){Graphics bg(backgroundBuffer.dc);bg.Clear(Color(255,18,17,25));if(wallpaper&&wallpaper->GetLastStatus()==Ok){Image*src=wallpaper.get();if(level>0){int bw=std::max(16,cw/(level+1)),bh=std::max(16,ch/(level+1));blurred=std::make_unique<Bitmap>(bw,bh,PixelFormat32bppARGB);{Graphics small(blurred.get());small.SetInterpolationMode(InterpolationModeHighQualityBilinear);small.DrawImage(src,0,0,bw,bh);}src=blurred.get();}bg.SetInterpolationMode(InterpolationModeHighQualityBilinear);ImageAttributes edges;edges.SetWrapMode(WrapModeTileFlipXY);bg.DrawImage(src,Rect(0,0,cw,ch),0,0,src->GetWidth(),src->GetHeight(),UnitPixel,&edges);SolidBrush shade(Color((BYTE)std::clamp((int)(dim*2.55),0,255),12,11,19));bg.FillRectangle(&shade,0,0,cw,ch);}cachedBackgroundSource=wallpaper.get();cachedBlur=level;cachedDim=dim;}
+g.Flush(FlushIntentionSync);BitBlt(mem,0,0,cw,ch,backgroundBuffer.dc,0,0,SRCCOPY);
+}
+
+uiPhase="paint-panels";if(ready){if(!pilotView)drawWeather(g);box(g,0,0,W,42,Color(245,26,27,38),0);txt(g,"Asira",15,7,100,30,Color(255,240,236,246),21);txt(g,"NOCTURNE  /  CLICKGUI",105,16,220,20,Color(255,189,183,203),10);localDefs["Search"]=J::array({T("Query")});box(g,W-425,10,190,23,theme("Field",100),2);if(!(editWnd&&editing.m=="Search"))txt(g,sv("Search","Query").empty()?"Search modules  /":sv("Search","Query"),W-420,14,180,20,Color(255,189,183,203),11);hit(W-425,10,190,23,"text","Search","Query");inlineButton(g,offlogView?"ToggleMode: Offlog":"ToggleMode: Normal",300,9,150,"toggle-mode");inlineButton(g,"Logout",W-224,9,62,"logout");if(!offlogView){
+ inlineButton(g,pilotView?"Close Pilot":"Launch Pilot",455,9,108,"pilot-toggle");
+ if(!pilotView)inlineButton(g,"Inventory",W-110,9,100,"inventory-page");
+ if(W>=1160){
+  auto version=str(state.value("protocolSelections",J::object()),target);
+  inlineButton(g,"1.21.2",569,9,78,"protocol-select","1.21.2");
+  inlineButton(g,"Latest",651,9,78,"protocol-select","Latest");
+  if(!version.empty())box(g,version=="latest"?651:569,31,78,2,theme("Accent"),0);
+ }
+}if(pilotView)drawPilot(g,W,H);else for(int i=0;i<panels.size();i++)drawPanel(g,i);if(!offlogView&&!pilotView)for(auto m:{"HUDMap","HUDHealth","HUDBps","HUDHotbar","HUDPlayers","HUDIGNGPT"})drawHUD(g,m);}
+else{
+ fontName=L"Segoe UI";
+ g.Clear(Color(255,22,20,32));
+ float x=std::max(12.f,W*.5f-255), y=65, width=510;
+#ifdef ASIRA_ADMIN
+ txt(g,"Asira Access Administration",x,y,width,38,theme("Text"),24);y+=50;
+ y=drawField(g,"Login",T("Admin Key"),x,y,width);
+ y=drawField(g,"Login",T("Account ID"),x,y,width);
+ y=drawField(g,"Login",T("Device ID"),x,y,width);
+ for(auto op:{"audit","approve","invite","revoke"}){
+  inlineButton(g,op,x,y,width,"device-admin",op);y+=30;
+ }
+ for(const auto& entry:arrayMember(adminView,"devices")){
+  std::string status=entry.value("revoked",false)?"Revoked":entry.contains("account")?"Registered":entry.contains("approvedFor")?"Approved":"Pending";
+  auto seen=static_cast<__time64_t>(number(entry,"lastSeen")/1000);
+  char seenText[24]={};if(seen>0){if(auto local=_localtime64(&seen))strftime(seenText,sizeof(seenText),"%m-%d %H:%M",local);}
+  txt(g,str(entry,"label")+" | "+status+" | "+str(entry,"account",str(entry,"approvedFor"))+(seenText[0]?" | Last sign-in "+std::string(seenText):""),x,y,width,22,theme("Text"),11);y+=22;
+  txt(g,str(entry,"id"),x,y,width,19,theme("Off Text"),10);y+=20;
+  if(y>H-220)break;
+ }
+ const auto& entries=arrayMember(adminView,"audit");
+ const auto first=entries.size()>7?entries.size()-7:0;
+ for(size_t i=first;i<entries.size()&&y<H-25;i++){
+  auto stamp=static_cast<__time64_t>(number(entries[i],"at")/1000);
+  tm* local=_localtime64(&stamp);
+  char date[24]={};if(local)strftime(date,sizeof(date),"%m-%d %H:%M:%S",local);
+  txt(g,std::string(date)+"  "+str(entries[i],"actor")+"  "+str(entries[i],"action"),x,y,width,22,theme("Off Text"),11);y+=23;
+ }
+#else
+ txt(g,"Asira Device Access",x,y,width,38,theme("Text"),24);y+=55;
+ if(deviceIdShown.empty()){
+  y=drawField(g,"Login",T("PC Label (optional)"),x,y,width);
+  inlineButton(g,"Request device approval",x,y,width,"device-enroll");y+=34;
+  inlineButton(g,"Use this PC name and request approval",x,y,width,"device-enroll-named");
+ }else{
+  txt(g,"Device ID  "+deviceIdShown,x,y,width,28,theme("Text"),12);y+=35;
+  inlineButton(g,"Copy Device ID",x,y,width,"device-copy");y+=38;
+  if(deviceApproved){
+   y=drawField(g,"Login",T("Invite or renewal code"),x,y,width);
+   inlineButton(g,"Create account / Renew",x,y,width,"device-redeem");y+=34;
+  }else{txt(g,"Waiting for administrator approval",x,y,width,25,theme("Text"),13);y+=32;}
+  inlineButton(g,"Log in",x,y,width,"device-retry");
+ }
+#endif
+}
+
+
+if(editWnd&&!editSuggestions.empty()){float sx=editing.x,sy=editing.y+editing.h+2,sw=std::max(editing.w,180.f);for(auto&name:editSuggestions){box(g,sx,sy,sw,23,theme("Panel",250),0);txt(g,name,sx+5,sy+4,sw-10,19,theme("Text"),11);hit(sx,sy,sw,23,"suggest",editing.m,editing.k,name);sy+=23;}}
+drawChoices(g);drawPicker(g);drawDescriptions(g);if(ready&&!pilotView)drawInventoryPage(g,W,H);drawNotifications(g,W,H);{std::lock_guard<std::mutex>t(toastMutex);if(!ready&&notice.error&&!notice.text.empty())txt(g,notice.text,W*.5-210,H*.5+165,420,60,Color(255,239,150,156),11);}}
+
+BitBlt(dc,0,0,cw,ch,mem,0,0,SRCCOPY);uiPhase="idle";}
+std::wstring chooseFile(bool jsonOnly=false){wchar_t f[32768]={};OPENFILENAMEW o{};o.lStructSize=sizeof(o);o.hwndOwner=hwnd;o.lpstrFile=f;o.nMaxFile=32768;o.lpstrFilter=jsonOnly?L"JSON\0*.json\0":L"Images\0*.png;*.jpg;*.jpeg;*.bmp;*.gif;*.webp;*.tif;*.tiff\0";o.Flags=OFN_FILEMUSTEXIST|OFN_PATHMUSTEXIST;if(jsonOnly)o.lpstrInitialDir=configDir.c_str();return GetOpenFileNameW(&o)?f:L"";}
+void readConfig(std::wstring path){if(fs::file_size(path)>1048576)throw std::runtime_error("Config limit 1MB");std::ifstream f{fs::path(path)};J j;f>>j;if(j.value("format","")!="asira-nocturne-config")throw std::runtime_error("Invalid config");J next=values,all=j.value("values",J::object());for(auto it=all.begin();it!=all.end();++it){auto m=it.key();if(m=="Login")continue;const J& ds=settingsFor(m);for(auto&d:ds){std::string k=d[0],t=d[1];if(!it.value().contains(k))continue;auto v=it.value()[k];bool ok=t=="range"?(v.is_number()&&v.get<double>()>=d[3].get<double>()&&v.get<double>()<=d[4].get<double>()):t=="checkbox"?v.is_boolean():t=="select"?std::find(d[3].begin(),d[3].end(),v)!=d[3].end():v.is_string()&&v.get<std::string>().size()<4000;if(!ok)throw std::runtime_error("Invalid setting "+m+"/"+k);next[m][k]=v;}}
+values=next;themeCache.clear();for(auto&p:panels)if(j.contains("positions")&&j["positions"].contains(p.title)){auto a=j["positions"][p.title];if(a.is_array()&&a.size()==2&&a[0].is_number()&&a[1].is_number()){p.x=std::clamp(a[0].get<float>(),0.f,2000.f);p.y=std::clamp(a[1].get<float>(),45.f,1800.f);}}if(j.contains("hud")&&j["hud"].is_object()){J clean=J::object();for(auto it=j["hud"].begin();it!=j["hud"].end();++it)if(it.key().rfind("HUD",0)==0&&it.value().is_array()&&it.value().size()==2&&it.value()[0].is_number()&&it.value()[1].is_number())clean[it.key()]=it.value();prefs["hud"]=clean;}huds.clear();values["Config"]["Name"]=utf(fs::path(path).stem().wstring());persist();toast("Config loaded; Bot toggles unchanged");}
+void exportConfig(){persist();J j=prefs;j["values"].erase("Login");j.erase("server");auto name=sv("Config","Name","Asira");for(auto&c:name)if(!isalnum((unsigned char)c)&&c!='-'&&c!='_')c='_';if(name.empty())name="Asira";if(name=="Last"||name=="last")name="Profile-Last";std::ofstream f{fs::path(configDir+L"\\"+wide(name)+L".json")};f<<j.dump(2);toast("Saved config/"+name+".json");}
+void shortcut(){IShellLinkW*l=0;if(FAILED(CoCreateInstance(CLSID_ShellLink,0,CLSCTX_INPROC_SERVER,IID_IShellLinkW,(void**)&l)))throw std::runtime_error("Shortcut failed");l->SetPath(exePath.c_str());l->SetIconLocation(exePath.c_str(),0);IPersistFile*p=0;l->QueryInterface(IID_IPersistFile,(void**)&p);wchar_t desk[MAX_PATH];SHGetFolderPathW(0,CSIDL_DESKTOPDIRECTORY,0,SHGFP_TYPE_CURRENT,desk);auto file=std::wstring(desk)+L"\\Asira Native.lnk";auto h=p->Save(file.c_str(),TRUE);p->Release();l->Release();if(FAILED(h))throw std::runtime_error("Shortcut failed");toast("Desktop shortcut created");}
+void change(std::string m,std::string k,J v){if(m=="Xbox Friends"){xboxFriendDrafts[target][k]=v;return;}if(values.contains(m)&&values[m].contains(k)&&values[m][k]==v)return;values[m][k]=v;moduleErrors.erase(m);if(m=="ClickGUI"&&(k=="Panel"||k=="Text"||k=="Accent"||k=="On Fill"||k=="Off Text"||k=="Field"))themeCache.clear();if(!offlogView&&catalog.contains(m)&&(!catalog[m].value("action",false)||m=="ChatQueue"))dirty[m]=GetTickCount64()+120;}
+std::string applyAssistantResult(const J&r){int rejected=0,applied=0;for(const auto&a:arrayMember(r,"actions")){std::string m=a.value("module","");if(!localDefs.count(m)||m=="Login"||m=="Search"){rejected++;continue;}if(a.contains("enabled")&&a["enabled"].is_boolean()){localOn[m]=a["enabled"].get<bool>();applied++;}if(!a.contains("values")||!a["values"].is_object())continue;for(auto it=a["values"].begin();it!=a["values"].end();++it){bool valid=false;for(const auto&d:settingsFor(m)){if(d[0]!=it.key())continue;std::string t=d[1];const auto&v=it.value();valid=t=="range"?(v.is_number()&&v.get<double>()>=d[3].get<double>()&&v.get<double>()<=d[4].get<double>()):t=="checkbox"?v.is_boolean():t=="select"?std::find(d[3].begin(),d[3].end(),v)!=d[3].end():t=="color"?v.is_string()&&v.get<std::string>().size()==7&&v.get<std::string>()[0]=='#':v.is_string()&&v.get<std::string>().size()<2000;break;}if(valid){change(m,it.key(),it.value());applied++;}else rejected++;}}std::string reply=r.value("reply","");if(rejected)reply+="\nSkipped unsupported or out-of-range settings: "+std::to_string(rejected)+" settings.";if(applied)toast("IGNGPT: "+std::to_string(applied)+" settings applied");return reply;}
+void commitEdit(bool focusParent=true){if(!editWnd)return;int n=GetWindowTextLengthW(editWnd);std::wstring t(n+1,0);GetWindowTextW(editWnd,t.data(),n+1);t.resize(n);auto h=editWnd;editWnd=0;editSuggestions.clear();change(editing.m,editing.k,utf(t));DestroyWindow(h);if(editFont){DeleteObject(editFont);editFont=nullptr;}if(focusParent)SetFocus(hwnd);uiDirty=true;}
+void startEdit(Hit h){commitEdit();editing=h;DWORD s=WS_CHILD|WS_VISIBLE|WS_TABSTOP;if(h.h>30)s|=ES_MULTILINE|ES_AUTOVSCROLL|WS_VSCROLL;else s|=ES_AUTOHSCROLL;if((!offCreateRealm(h.m).empty()||h.m=="Login")&&(h.k=="Password"||h.k=="Confirm"||h.k=="Admin Key"||h.k=="Invite or renewal code"))s|=ES_PASSWORD;editWnd=CreateWindowExW(0,L"EDIT",wide(sv(h.m,h.k)).c_str(),s,h.x*guiScale,h.y*guiScale,h.w*guiScale,h.h*guiScale,hwnd,(HMENU)1000,instance,0);editFont=CreateFontW(-int(nv("ClickGUI","Font Size",12)*guiScale),0,0,0,FW_NORMAL,0,0,0,DEFAULT_CHARSET,0,0,CLEARTYPE_QUALITY,0,fontName.c_str());SendMessage(editWnd,WM_SETFONT,(WPARAM)editFont,TRUE);SetFocus(editWnd);SendMessage(editWnd,EM_SETSEL,0,-1);}
+Color hsv(float hue,float saturation,float v){float c=v*saturation,h=hue/60,x=c*(1-std::abs(std::fmod(h,2.f)-1)),m=v-c;float r=0,g=0,b=0;if(h<1){r=c;g=x;}else if(h<2){r=x;g=c;}else if(h<3){g=c;b=x;}else if(h<4){g=x;b=c;}else if(h<5){r=x;b=c;}else{r=c;b=x;}return Color(255,(BYTE)((r+m)*255),(BYTE)((g+m)*255),(BYTE)((b+m)*255));}
+void pickerFromColor(Color c){float r=c.GetRed()/255.f,g=c.GetGreen()/255.f,b=c.GetBlue()/255.f,mn=std::min({r,g,b}),mx=std::max({r,g,b}),d=mx-mn;picker.val=mx;picker.sat=mx?d/mx:0;picker.hue=d==0?0:mx==r?60*std::fmod((g-b)/d+6,6.f):mx==g?60*((b-r)/d+2):60*((r-g)/d+4);}
+void pickerPoint(float x,float y){if(pickerDrag=="sv"){picker.sat=std::clamp((x-picker.x-12)/196,0.f,1.f);picker.val=1-std::clamp((y-picker.y-30)/116,0.f,1.f);}else picker.hue=std::clamp((x-picker.x-12)/196,0.f,.9999f)*360;auto c=hsv(picker.hue,picker.sat,picker.val);char hex[8];snprintf(hex,8,"#%02x%02x%02x",c.GetRed(),c.GetGreen(),c.GetBlue());change(picker.m,picker.k,std::string(hex));}
+void drawPicker(Graphics&g){if(!picker.open)return;float x=picker.x,y=picker.y;box(g,x,y,220,220,Color(253,30,28,40),5);hit(x,y,220,220,"block");txt(g,picker.k,x+12,y+8,178,20,theme("Text"),12);inlineButton(g,"×",x+195,y+4,20,"pickerclose");auto full=hsv(picker.hue,1,1);LinearGradientBrush base(PointF(x+12,y+30),PointF(x+208,y+30),Color(255,255,255),full);g.FillRectangle(&base,x+12,y+30,196.f,116.f);LinearGradientBrush shade(PointF(x+12,y+30),PointF(x+12,y+146),Color(0,0,0,0),Color(255,0,0,0));g.FillRectangle(&shade,x+12,y+30,196.f,116.f);Pen cross(Color(255,255,255),1.5);g.DrawEllipse(&cross,x+12+picker.sat*196-3,y+30+(1-picker.val)*116-3,6.f,6.f);hit(x+12,y+30,196,116,"picksv");for(int i=0;i<6;i++){LinearGradientBrush segment(PointF(x+12+i*196/6.f,y+158),PointF(x+12+(i+1)*196/6.f,y+158),hsv(i*60,1,1),hsv((i+1)*60%360,1,1));g.FillRectangle(&segment,x+12+i*196/6.f,y+158,196/6.f+1,13.f);}box(g,x+12+picker.hue/360*196-1,y+155,2,19,Color(255,255,255),0);hit(x+12,y+155,196,20,"pickhue");auto c=color(sv(picker.m,picker.k));box(g,x+12,y+186,32,20,c,2);if(!(editWnd&&editing.m==picker.m&&editing.k==picker.k))txt(g,sv(picker.m,picker.k),x+54,y+188,145,20,theme("Text"),12);hit(x+50,y+184,154,24,"text",picker.m,picker.k);}
+void drawChoices(Graphics&g){if(!choice.open)return;int count=std::min(8,(int)choice.options.size()),maxScroll=std::max(0,(int)choice.options.size()-count);choice.scroll=std::clamp(choice.scroll,0,maxScroll);choice.y=std::min(choice.y,(float)ch/(float)guiScale-count*25-8);box(g,choice.x,choice.y,choice.w,count*25+4,Color(253,30,28,40),3);hit(choice.x,choice.y,choice.w,count*25+4,"block");for(int i=0;i<count;i++){auto v=choice.options[choice.scroll+i];float y=choice.y+2+i*25;if(v==value(choice.m,choice.k))box(g,choice.x+2,y,choice.w-4,25,theme("On Fill",170),0);txt(g,v.is_string()?v.get<std::string>():v.dump(),choice.x+8,y+4,choice.w-16,20,theme("Text"),11);hit(choice.x+2,y,choice.w-4,25,"choice",choice.m,choice.k,v);}}
+void refreshInventoryPage(){
+ auto chosen=bots();
+ if(chosen.size()==1&&chosen[0]->value("connected",false))enqueue("/api/desktop/inventory",{{"target",std::to_string(chosen[0]->value("id",0))},{"action","refresh"}},"inventory-refresh");
+}
+void invoke(Hit h){auto m=h.m,k=h.k;
+if(h.type=="inventory-refresh"){refreshInventoryPage();return;}
+if(h.type=="inventory-page"||(m=="Inventory"&&(h.type=="module"||h.type=="setting-info"))){choice.open=false;picker.open=false;refreshInventoryPage();inventoryChoice=J::object();inventoryPage=true;return;}
+if(h.type=="inventory-close"){inventoryPage=false;inventoryChoice=J::object();return;}
+if(h.type=="inventory-pick"){inventoryChoice=h.data;inventoryChoice["target"]=m;inventoryPage=true;return;}
+if(h.type=="inventory-drop"){
+ if(!inventoryChoice.is_object()||inventoryChoice.value("count",0)<1)return;
+ int count=m=="all"?inventoryChoice.value("count",0):1;
+ auto d=J{{"target",str(inventoryChoice,"target")},{"action","drop"},{"from",inventoryChoice.value("slot",-1)},{"fromToken",str(inventoryChoice,"token")},{"count",count}};
+ if(MessageBoxW(hwnd,wide("Drop "+std::to_string(count)+" x "+str(inventoryChoice,"name")+"?").c_str(),L"Inventory",MB_YESNO|MB_ICONQUESTION)==IDYES){enqueue("/api/desktop/inventory",d,"inventory-drop");inventoryChoice=J{{"target",d["target"]}};}return;
+}
+if(h.type=="xbox-friends"){
+ if(bots().size()!=1||target=="all")throw std::runtime_error("Select one bot");
+ enqueue("/api/desktop/control",{{"target",target},{"action","xbox-friends"},{"op",m},{"worldId",k},
+  {"tag",sv("Xbox Friends","Gamertag")},{"approve",bv("Xbox Friends","Auto Approve")},{"join",bv("Xbox Friends","Auto Join")}});
+ return;
+}
+if(h.type=="mining-job"){auto pos=m.find('|');auto name=m.substr(0,pos),op=m.substr(pos+1);if(op=="Stats"){long long total=0,session=0;int running=0;for(auto*b:bots()){const auto counts=b->value("miningTotals",J::object());total+=(long long)number(counts,"total");session+=(long long)number(counts,"session");if(str(*b,"mode")=="running")running++;}MessageBoxW(hwnd,wide("Total: "+std::to_string(total)+"\nSession: "+std::to_string(session)+"\nRunning: "+std::to_string(running)).c_str(),L"Mining Stats",MB_OK);}else sendModule(name,op=="Start");return;}
+if(h.type=="refresh-catalog"){enqueue("/api/desktop/catalog",nullptr,"refresh-catalog");return;}
+if(h.type=="lyrics"){
+ if(!localLyricsMode()&&!localLyrics.active){dirty.erase("Lyrics");sendModule("Lyrics",m=="Start");return;}
+ if(m=="Stop"){localLyrics.active=false;++localLyrics.generation;toast("Lyrics を停止しました");return;}
+ auto lines=lyrics::parse(wide(sv("Lyrics","Messages")),nv("Lyrics","Default Delay",5));
+ const auto chosen=bots();
+ auto bot=std::find_if(chosen.begin(),chosen.end(),[](const J* row){return row->value("connected",false)&&!row->value("dead",false);});
+ if(bot==chosen.end())throw std::runtime_error("接続中のBotを選んでください");
+ localLyrics={std::move(lines),std::to_string((*bot)->value("id",0)),0,GetTickCount64(),localLyrics.generation+1,true};
+ return;
+}
+if(h.type=="save-admin"){sendModule("AdminUser",true);return;}
+if(h.type=="builder"){if(bots().size()!=1)throw std::runtime_error("Select one bot");enqueue("/api/desktop/builder",{{"target",target},{"op",m},{"a",sv("AutoBuilder","Copy A")},{"b",sv("AutoBuilder","Copy B")},{"at",sv("AutoBuilder","Paste XYZ")},{"scaffold",sv("AutoBuilder","Scaffold ID")}},"builder");return;}
+if(h.type=="protocol-select"){auto chosen=bots();if(chosen.size()!=1||target=="all")throw std::runtime_error("Select one bot");enqueue("/api/desktop/builder",{{"target",target},{"op","Version"},{"version",m}},"protocol");return;}
+if(h.type=="pilot-toggle"){pilotInventory=false;pilotSlot=-1;if(!pilotView){auto chosen=bots();if(chosen.size()!=1||!chosen[0]->value("connected",false))throw std::runtime_error("Select one connected bot");pilotScene=J::object();}pilotView=!pilotView;pilotMenu=false;pilotCapture.clear();return;}
+if(h.type=="pilot-send"){pilotChat();return;}
+if(h.type=="pilot-take"||h.type=="pilot-store"){if(pilotScene.contains("container")&&pilotScene["container"].is_array())enqueue("/api/desktop/pilot-action",{{"target",target},{"op",h.type=="pilot-take"?"take":"store"},{"slot",std::stoi(m)}});return;}
+if(h.type=="pilot-control"){pilotRebind=std::stoi(h.m);return;}
+if(h.type=="pilot-bind"){pilotCapture=m;return;}
+if(h.type=="pilot-module"){if(catalog.contains(m))sendModule(m,!on(m));return;}
+if(h.type=="pilot-walk"){
+ auto chosen=bots();if(chosen.size()!=1||!chosen[0]->value("connected",false))return;
+ auto& b=*chosen[0];int dim=b.value("dimension",0),size=mapData.value("size",0);
+ if(!size)return;
+ int step=mapData.value("step",1),x=mapData.value("x",0)+std::clamp((int)((loginPointerX-h.x)*size/h.w),0,size-1)*step,z=mapData.value("z",0)+std::clamp((int)((loginPointerY-h.y)*size/h.h),0,size-1)*step;
+ int y=(int)std::floor(number(b["position"],"y"));
+ enqueue("/api/desktop/command",{{"target",target},{"command",std::string("goto walk ")+(dim==1?"nether":dim==2?"end":"overworld")+" "+std::to_string(x)+" "+std::to_string(y)+" "+std::to_string(z)}});return;}
+
+if(h.type=="form-toggle"){auto it=formDrafts.find(m);auto index=std::stoi(k);if(!formSent.count(m)&&it!=formDrafts.end()&&index>=0&&index<it->second.size()&&it->second[index].is_boolean())it->second[index]=!it->second[index].get<bool>();return;}
+if(offlogView&&h.type=="module"&&m=="AutoRespawn"){
+ bool any=false,all=true;for(auto&a:offlineAccounts)if(str(a,"server")==offlineRealm&&(offlineId.empty()||str(a,"id")==offlineId)){any=true;all=all&&a.value("respawn",false);}
+ if(any)enqueue("/api/desktop/control",{{"action","offlog"},{"op","respawn"},{"server",offlineRealm},{"id",offlineId},{"enabled",!all}});
+ return;}
+if(offlogView&&h.type=="module"&&(m=="SkinStealer"||m=="Greeter")){
+ enqueue("/api/desktop/control",{{"action","offlog"},{"op","appearance"},{"kind",m},{"id",offlineId},{"server",offlineRealm},{"player",sv(m,m=="Greeter"?"Players":"Player")},{"message",sv(m,"Join","Hello @player")}});return;}
+if(offlogView&&h.type=="off-profiles"){
+ auto n=std::stoi(sv(m,"Count","1"));
+ enqueue("/api/desktop/control",{{"action","offlog"},{"op","profiles"},{"count",n},{"server",offCreateRealm(m)},{"id",sv(m,"Username")},{"password",sv(m,"Password")}},"off-create");
+ values[m].erase("Password");return;
+}
+if(offlogView&&h.type=="off-add"){
+ auto page=offCreateName(m)+" "+std::to_string(++offPageSerial);
+ offPages.push_back(page);localDefs[page]=J::array({T("Username"),T("Password")});toggleOpen(page);return;
+}
+if(offlogView&&h.type=="off-close"){offPages.erase(std::remove(offPages.begin(),offPages.end(),m),offPages.end());opened.erase(std::remove(opened.begin(),opened.end(),m),opened.end());localDefs.erase(m);values.erase(m);offSubmitted.erase(m);return;}
+if(offlogView&&h.type=="off-submit"){
+ auto realm=offCreateRealm(m),name=sv(m,"Username"),password=sv(m,"Password");
+ if(name.empty()||password.empty())throw std::runtime_error("Username and Password are required");
+ if(m!=offCreateName(realm))offSubmitted[m]={realm,name};
+ enqueue("/api/desktop/control",{{"action","offlog"},{"op","create"},{"id",name},{"server",realm},{"password",password}},"off-create");
+ offlineRealm=realm;offlineId=name;values[m].erase("Password");return;
+}
+if(offlogView&&h.type=="send"&&(m=="PublicChat"||m=="PrivateChat"||m=="CustomCommand")){enqueue("/api/desktop/control",{{"action","offlog"},{"op","send"},{"server",offlineRealm},{"id",offlineId},{"kind",m},{"message",sv(m,m=="CustomCommand"?"Command":"Message")},{"player",sv(m,"Player")},{"suffix",localOn["ChatSuffix"]?sv("ChatSuffix","Suffix"):""}});return;}
+if(offlogView&&h.type=="module"&&(!offCreateRealm(m).empty()||m=="CustomCommand")){toggleOpen(m);return;}
+if(offlogView&&h.type=="module"&&m=="Remove Account"){if(offlineId.empty())throw std::runtime_error("Select an account");if(MessageBoxW(hwnd,wide(offlineRealm+" / "+offlineId+" - remove from this list?").c_str(),L"Confirm removal",MB_YESNO|MB_DEFBUTTON2)==IDYES){enqueue("/api/desktop/control",{{"action","offlog"},{"op","remove"},{"id",offlineId},{"server",offlineRealm}},"off-create");offlineId.clear();}return;}
+if(h.type=="off-select"){offlineRealm=m;offlineId=k;return;}
+if(h.type=="toggle-mode"){pilotView=false;if(!offlogView)enqueue("/api/desktop/control",{{"action","offlog"},{"op","list"}},"off-list");persist(); static J normalPrefs,normalValues; static decltype(localOn) normalOn;
+ if(!offlogView){normalPrefs=prefs;normalValues=values;normalOn=localOn; prefs=J::object();std::ifstream f{fs::path(configDir+L"\\Offlog.json")};if(f){try{f>>prefs;}catch(...){prefs=J::object();}}values=prefs.value("values",J::object());localOn=prefs.value("localEnabled",decltype(localOn){{"ClickGUI",true},{"ToggleSound",true},{"Notification",true}});}
+ else{prefs=normalPrefs;values=normalValues;localOn=normalOn;localDefs.erase("ChatSuffix");}
+ offlogView=!offlogView;dirty.clear();opened.clear();expansion.clear();themeCache.clear();buildPanels();return;}
+if(h.type=="form-submit"){auto token=h.data.value("token","");if(formSent.count(token))return;formSent.insert(token);enqueue("/api/desktop/control",h.data,"form");return;}
+
+if(h.type=="logincode"){loginCodeMode=!loginCodeMode;return;}if(h.type=="aisend"){if(aiBusy||!ready)return;auto message=sv("HUDIGNGPT","Message");if(message.empty())return;J gui=J::object();for(auto name:{"ClickGUI","Weather","Notification","HUDMap","HUDHealth","HUDBps","HUDHotbar","HUDPlayers","HUDIGNGPT"}){gui[name]={{"settings",settingsFor(name)},{"values",values.contains(name)?values[name]:J::object()}};}J conversation=J::array();for(size_t i=aiMessages.size()>8?aiMessages.size()-8:0;i<aiMessages.size();++i)conversation.push_back({{"role",aiMessages[i].value("role","")},{"text",aiMessages[i].value("text","").substr(0,1500)}});enqueue("/api/desktop/assistant",{{"target",target},{"message",message},{"history",conversation},{"gui",gui}},"assistant");aiMessages.push_back({{"role","user"},{"text",message}});values["HUDIGNGPT"]["Message"]="";aiBusy=true;aiAutoScroll=true;return;}
+if(h.type=="msbrowser"){if(target=="all"||target=="ign"||target=="2b2e")throw std::runtime_error("Select one bot");enqueue("/api/desktop/auth",{{"target",target},{"method","browser"}},"msbrowser");return;}
+if(h.type=="mscopy"){auto text=h.m;if(OpenClipboard(hwnd)){auto ws=wide(text);HGLOBAL memory=GlobalAlloc(GMEM_MOVEABLE,(ws.size()+1)*sizeof(wchar_t));if(memory){auto p=GlobalLock(memory);if(p){memcpy(p,ws.c_str(),(ws.size()+1)*sizeof(wchar_t));GlobalUnlock(memory);EmptyClipboard();if(!SetClipboardData(CF_UNICODETEXT,memory))GlobalFree(memory);}else GlobalFree(memory);}CloseClipboard();}return;}
+if(h.type=="aicopy"){std::string text;for(auto it=aiMessages.rbegin();it!=aiMessages.rend();++it)if(it->value("role","")=="assistant"){text=it->value("text","");break;}if(!text.empty()&&OpenClipboard(hwnd)){EmptyClipboard();auto w=wide(text);HGLOBAL memory=GlobalAlloc(GMEM_MOVEABLE,(w.size()+1)*sizeof(wchar_t));if(memory){auto p=GlobalLock(memory);if(p){memcpy(p,w.c_str(),(w.size()+1)*sizeof(wchar_t));GlobalUnlock(memory);if(!SetClipboardData(CF_UNICODETEXT,memory))GlobalFree(memory);}else GlobalFree(memory);}CloseClipboard();}return;}
+if(h.type=="text"){startEdit(h);return;}if(h.type=="check"){change(m,k,!bv(m,k));return;}
+if(h.type=="range"){activeRange=h;ranging=true;SetCapture(hwnd);return;}
+if(h.type=="select"){choice={true,m,k,h.x,h.y+h.h,std::max(150.f,h.w),0,h.data};picker.open=false;return;}
+if(h.type=="choice"){choice.open=false;auto next=h.data;if(m=="ClickGUI"&&k=="Font"&&next=="Mojangles"){FontFamily family(L"Mojangles");if(family.GetLastStatus()!=Ok&&!privateFontNames.count(L"Mojangles")){invoke(Hit{0,0,0,0,"module","FontFile"});return;}}change(m,k,next);return;}
+if(h.type=="color"){picker.open=true;choice.open=false;picker.m=m;picker.k=k;picker.x=std::clamp(h.x+h.w+6,4.f,std::max(4.f,cw/(float)guiScale-224));picker.y=std::clamp(h.y,46.f,std::max(46.f,ch/(float)guiScale-224));pickerFromColor(color(sv(m,k)));return;}
+if(h.type=="picksv"||h.type=="pickhue"){pickerDrag=h.type=="picksv"?"sv":"hue";POINT p;GetCursorPos(&p);ScreenToClient(hwnd,&p);pickerPoint(p.x/inputScale,p.y/inputScale);SetCapture(hwnd);return;}
+if(h.type=="pickerclose"){picker.open=false;return;}
+
+if(h.type=="suggest"){change(h.m,h.k,h.data);editSuggestions.clear();return;}if(h.type=="account"){target=m;logReports.clear();loadValues();return;}
+if(h.type=="module"||h.type=="exportrecovery"){pressedUntil[m]=GetTickCount64()+180;playToggle(true);
+if(m=="Lyrics"||combatCatalogMissing(m)){if(!isOpen(m))toggleOpen(m);return;}
+if(m=="CustomCommand"){sendModule(m,true);return;}
+if(m=="KitNow"||m=="WorldNow"){invoke(Hit{0,0,0,0,"send",m});return;}
+if(m=="TPA"||m=="PublicChat"||m=="PrivateChat"){invoke(Hit{0,0,0,0,"send",m});return;}
+if(m=="FontFile"){wchar_t f[32768]={};OPENFILENAMEW o{};o.lStructSize=sizeof(o);o.hwndOwner=hwnd;o.lpstrFile=f;o.nMaxFile=32768;o.lpstrFilter=L"Font files\0*.ttf;*.otf\0";o.Flags=OFN_FILEMUSTEXIST;if(GetOpenFileNameW(&o)){if(!loadFontFile(f,true))throw std::runtime_error("Font file could not be loaded");persist();}return;}
+if((m=="RecoveryLog"||m=="KillLog")&&h.type=="module"){
+ if(!isOpen(m))toggleOpen(m);
+ enqueue("/api/desktop/control",{{"action",m=="KillLog"?"kill-log":"recovery-log"},{"target",target}},"readlog",m);return;
+}
+if(m=="GroupCreate"&&h.type=="module"){toggleOpen(m);return;}
+if(m=="TeamMode"&&h.type=="module"){localOn[m]=!localOn[m];return;}
+if(m=="Offline Debug"||m=="DebugFile"||m=="NukeDebug"||h.type=="exportrecovery"){if(!ready)throw std::runtime_error("Sign in first");wchar_t f[32768]={};SYSTEMTIME now;GetLocalTime(&now);wsprintfW(f,L"Asira-Debug-%04d%02d%02d-%02d%02d%02d.json",now.wYear,now.wMonth,now.wDay,now.wHour,now.wMinute,now.wSecond);auto folder=fs::path(exePath).parent_path().wstring();OPENFILENAMEW o{};o.lStructSize=sizeof(o);o.hwndOwner=hwnd;o.lpstrFile=f;o.nMaxFile=32768;o.lpstrFilter=L"Debug JSON\0*.json\0";o.lpstrDefExt=L"json";o.lpstrInitialDir=folder.c_str();o.lpstrTitle=L"Save Asira debug report";o.Flags=OFN_OVERWRITEPROMPT|OFN_PATHMUSTEXIST|OFN_NOCHANGEDIR;if(GetSaveFileNameW(&o)){std::lock_guard<std::mutex>l(jobMutex);jobs.push_back({"/api/desktop/control",m=="Offline Debug"?J{{"action","offlog"},{"op","debug"}}:J{{"action",h.type=="exportrecovery"?"recovery-log":m=="NukeDebug"?"nuke-log":"debug-export"},{"target",target}},"debug","",f});}return;}
+if(offlogView&&(m=="Connect"||m=="Disconnect"||m=="Stop")){
+ J data={{"action","offlog"},{"server",offlineRealm},{"id",offlineId},{"op",m=="Connect"?"connect":m=="Disconnect"?"disconnect":"stop"}};
+ enqueue("/api/desktop/control",data,"account");return;
+}
+if(m=="Connect"){if(target=="all"||target=="ign"||target=="2b2e")enqueue("/api/desktop/command",{{"target",target},{"command","connect"}});else enqueue("/api/desktop/control",{{"action","connect-route"},{"target",target},{"realm",sv("Connect","Server","ign")},{"custom",bv("Connect","Custom IP")},{"host",sv("Connect","IP")},{"port",(int)nv("Connect","Port",19132)}},"account");return;}
+if(m=="Disconnect"||m=="Stop"||m=="BackNow"){enqueue("/api/desktop/command",{{"target",target},{"command",m=="Disconnect"?"disconnect":m=="Stop"?"stop":m=="BackNow"?"back":"connect"}});return;}
+if(m=="MicrosoftLogin"){if(target=="all"||target=="ign"||target=="2b2e")throw std::runtime_error("Select one bot");enqueue("/api/desktop/auth",{{"target",target}},"auth");if(!isOpen("MicrosoftLogin"))toggleOpen("MicrosoftLogin");return;}
+if(m=="Shortcut"){shortcut();return;}
+if(m=="Wallpaper"){auto f=chooseFile();if(!f.empty()){cachedBackgroundSource=nullptr;cachedBlur=-1;auto next=readWallpaper(f);if(!next)throw std::runtime_error("Image cannot be decoded. Choose PNG/JPG, or install the Windows WebP decoder.");wallpaper=std::move(next);prefs["wallpaper"]=utf(f);persist();InvalidateRect(hwnd,0,FALSE);}return;}
+static std::set<std::string>a={"ServerForms","Config","Friendlist","EnemyList","Activity","PublicChat","PrivateChat","KitNow","WorldNow","TPA","ChatQueue","CustomCommand","Inventory","ClickGUI"};if(m=="Inventory"){refreshInventoryPage();inventoryChoice=J::object();inventoryPage=true;return;}if(a.count(m)){toggleOpen(m);return;}
+if(catalog.contains(m)&&!catalog[m].value("action",false)){bool active=on(m);
+ if(!optimistic.count(m)&&!active)for(const auto&row:arrayMember(state,"desktopModules"))for(const auto&bot:arrayMember(state,"bots")){
+  if(row.value("id",0)==bot.value("id",0)&&selectedBot(bot)&&row.value("states",J::object()).value(m,false))active=true;
+ }
+ sendModule(m,!active);return;}
+if(localDefs.count(m)){localOn[m]=!localOn[m];playToggle(localOn[m]);return;}toggleOpen(m);return;}
+if(h.type=="device-copy"){if(OpenClipboard(hwnd)){EmptyClipboard();auto text=wide(deviceIdShown);auto mem=GlobalAlloc(GMEM_MOVEABLE,(text.size()+1)*sizeof(wchar_t));if(mem){auto ptr=GlobalLock(mem);if(ptr){memcpy(ptr,text.c_str(),(text.size()+1)*sizeof(wchar_t));GlobalUnlock(mem);if(!SetClipboardData(CF_UNICODETEXT,mem))GlobalFree(mem);}else GlobalFree(mem);}CloseClipboard();}return;}
+if(h.type=="device-admin"){
+ enqueue("/api/device/"+m,{{"adminKey",sv("Login","Admin Key")},{"account",sv("Login","Account ID")},{"id",sv("Login","Device ID")}},"admin");return;
+}
+if(h.type=="device-enroll"||h.type=="device-enroll-named"||h.type=="device-retry"||h.type=="device-redeem"){
+ autoDeviceLogin=true;
+ auto label=sv("Login","PC Label (optional)");
+ if(h.type=="device-enroll-named"){
+  wchar_t pcName[MAX_COMPUTERNAME_LENGTH+1];DWORD chars=std::size(pcName);
+  if(!GetComputerNameW(pcName,&chars))throw std::runtime_error("Unable to read this PC name");
+  label=utf(std::wstring(pcName,chars));
+ }
+ const bool enroll=h.type=="device-enroll"||h.type=="device-enroll-named";
+ enqueue("/api/device/login",{{"enroll",enroll},{"label",label},{"code",h.type=="device-redeem"?sv("Login","Invite or renewal code"):""}},"device-login");
+ values["Login"].erase("Invite or renewal code");return;
+}
+if(h.type=="logout"){pilotView=false;autoDeviceLogin=false;enqueue("/api/desktop/logout",J::object(),"device-logout");ready=false;stage=0;return;}
+if(h.type=="relation"){enqueue("/api/desktop/control",{{"action","relation"},{"kind",m=="Friendlist"?"friend":"enemy"},{"operation",k},{"name",k=="remove"?h.data.get<std::string>():sv(m,"MCID")}});return;}
+if(h.type=="send"){if(m=="CustomCommand"){sendModule(m,true);return;}if(m=="KitNow"||m=="WorldNow"){enqueue("/api/desktop/control",{{"action","instant"},{"target",target},{"kind",m=="KitNow"?"kit":"world"},{"value",sv(m,m=="KitNow"?"Kit":"World")}});return;}if(m=="TPA"){auto a=sv(m,"Action");enqueue("/api/desktop/control",{{"action","tpa"},{"target",target},{"kind",a=="Request"?"request":a=="Accept"?"accept":"deny"},{"player",sv(m,"Player")}});return;}enqueue("/api/desktop/chat",{{"target",target},{"type",m=="PrivateChat"?"whisper":"public"},{"recipient",sv(m,"Player")},{"message",sv(m,"Message")}});return;}
+if(h.type=="server"){enqueue("/api/desktop/control",{{"action","endpoint"},{"target",target},{"realm",sv(m,"Server","ign")},{"custom",bv(m,"Custom IP")},{"host",sv(m,"IP")},{"port",(int)nv(m,"Port",19132)}});return;}
+if(h.type=="teamcreate"){
+ std::string ids=sv("TeamMode","Bot IDs");std::replace(ids.begin(),ids.end(),',',' ');
+ std::istringstream input(ids);J members=J::array();int id;
+ while(input>>id)members.push_back(id);
+ if(!input.eof())throw std::runtime_error("Enter Bot numbers separated by spaces");
+ enqueue("/api/desktop/control",{{"action","save-mining-team"},{"size",std::stoi(sv("TeamMode","Team size","2"))},{"members",members}},"account");return;
+}
+if(h.type=="teamdelete"){enqueue("/api/desktop/control",{{"action","delete-mining-team"},{"id",k}},"account");return;}
+if(h.type=="groupmember"){int id=std::stoi(h.k);if(!groupDraft.erase(id))groupDraft.insert(id);return;}
+if(h.type=="groupcreate"){enqueue("/api/desktop/control",{{"action","create-group"},{"name",sv("GroupCreate","Group name")},{"members",groupDraft}},"account");return;}
+if(h.type=="accountadd"){enqueue("/api/desktop/control",{{"action","add"},{"name",sv(m,"Gamertag")},{"realm",sv(m,"Server","ign")}},"account");return;}
+if(h.type=="rename"){enqueue("/api/desktop/control",{{"action","rename"},{"target",target},{"name",sv(m,"Gamertag")}},"account");return;}
+if(h.type=="refreshauth"){enqueue("/api/desktop/auth",{{"target",target},{"fresh",true}},"auth");return;}
+if(h.type=="auth"){enqueue("/api/desktop/auth",{{"target",target}},"auth");if(!isOpen("MicrosoftLogin"))toggleOpen("MicrosoftLogin");return;}
+if(h.type=="delete"){std::string n;for(auto&b:arrayMember(state,"bots"))if(std::to_string(b.value("id",0))==target)n=str(b,"name");if(n.empty()||sv(m,"Delete confirmation")!=n)throw std::runtime_error("Type the exact gamertag");enqueue("/api/desktop/control",{{"action","remove"},{"target",target},{"confirm",true}},"account");target="all";return;}
+if(h.type=="newconfig"){for(auto&[m,ds]:localDefs)if(m!="Login"&&m!="Search")values.erase(m);localSchemas();themeCache.clear();huds.clear();prefs["positions"]=J::object();prefs["hud"]=J::object();buildPanels();std::string name="New-"+std::to_string(GetTickCount64());values["Config"]["Name"]=name;exportConfig();toast("New config created: "+name+" (Bot state unchanged)");return;}if(h.type=="import"){auto f=chooseFile(true);if(!f.empty())readConfig(f);return;}
+if(h.type=="export"){exportConfig();return;}
+if(h.type=="queueclear"){enqueue("/api/desktop/control",{{"action","queue-clear"},{"target",target}});return;}if(h.type=="mslink"){std::string code;auto nowMs=std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();{std::lock_guard<std::recursive_mutex> lock(dataMutex);for(auto*bp:bots()){auto&b=*bp;if(std::to_string(b.value("id",0))!=h.k)continue;if(!b.contains("authentication")||!b["authentication"].contains("code")||!b["authentication"]["code"].is_object())continue;const auto&c=b["authentication"]["code"];if(str(c,"value")==h.m&&number(c,"expires")>nowMs)code=h.m;}}if(code.size()<2||code.size()>40||!std::all_of(code.begin(),code.end(),[](unsigned char c){return (c>='A'&&c<='Z')||(c>='a'&&c<='z')||(c>='0'&&c<='9')||c=='-';}))throw std::runtime_error("This sign-in code changed or expired. Open the current bot code.");auto url=wide("https://www.microsoft.com/link?otc="+code);ShellExecuteW(hwnd,L"open",url.c_str(),0,0,SW_SHOWNORMAL);return;}if(h.type=="configfolder"){ShellExecuteW(hwnd,L"open",configDir.c_str(),0,0,SW_SHOWNORMAL);return;}
+if(h.type=="wallpaper"){auto f=chooseFile();if(!f.empty()){cachedBackgroundSource=nullptr;cachedBlur=-1;auto next=readWallpaper(f);if(!next)throw std::runtime_error("Image cannot be decoded. Choose PNG/JPG, or install the Windows WebP decoder.");wallpaper=std::move(next);prefs["wallpaper"]=utf(f);persist();InvalidateRect(hwnd,0,FALSE);}return;}
+}
+LRESULT CALLBACK wndproc(HWND w,UINT msg,WPARAM wp,LPARAM lp){try{switch(msg){
+case WM_CREATE:SetTimer(w,1,16,0);DragAcceptFiles(w,TRUE);return 0;
+case WM_SIZE:cw=LOWORD(lp);ch=HIWORD(lp);InvalidateRect(w,0,FALSE);return 0;
+case WM_ERASEBKGND:return 1;
+case WM_KEYDOWN:if(pilotView&&ready&&!(lp&(1LL<<30))){
+ std::lock_guard<std::recursive_mutex> l(dataMutex);
+ if(pilotRebind>=0){if(wp!=VK_ESCAPE){prefs["pilotKeys"][pilotNames[pilotRebind]]=int(wp);persist();}pilotRebind=-1;}
+ else if(wp==VK_ESCAPE){pilotMouse=false;if(pilotInventory){pilotInventory=false;enqueue("/api/desktop/pilot-action",{{"target",target},{"op","close"}});}else pilotMenu=!pilotMenu;}
+ else if(wp=='I'){pilotInventory=!pilotInventory;pilotMouse=false;if(!pilotInventory)enqueue("/api/desktop/pilot-action",{{"target",target},{"op","close"}});}
+ else if(!pilotMenu&&wp>='1'&&wp<='9')enqueue("/api/desktop/pilot-action",{{"target",target},{"op","slot"},{"slot",pilotSlot=int(wp-'1')}});
+ else if(!pilotMenu&&wp=='Q')enqueue("/api/desktop/pilot-action",{{"target",target},{"op","drop"}});
+ else if(wp==VK_F5){pilotCamera=(pilotCamera+1)%3;pilotThird=pilotCamera!=0;}
+ else if(wp==VK_LEFT||wp==VK_RIGHT||wp==VK_UP||wp==VK_DOWN){
+  if(wp==VK_LEFT||wp==VK_RIGHT)pilotYaw+=wp==VK_RIGHT?.13:-.13;
+  else pilotPitch=std::clamp(pilotPitch+(wp==VK_UP?.09:-.09),-1.35,1.35);
+ }
+ else if(wp=='T')pilotMouse=false,startEdit(Hit{22,ch/(float)guiScale-48,std::max(20.f,cw/(float)guiScale-125),23,"text","Pilot","Message"});
+ else if((wp>='A'&&wp<='Z')||(wp>='0'&&wp<='9')){
+  std::string key(1,(char)wp);
+  if(!pilotCapture.empty()){values["Pilot"]["Message"]=".b "+pilotCapture+" "+key;pilotCapture.clear();pilotChat();}
+  else if(key==pilotBinding("clickgui")){pilotMenu=!pilotMenu;pilotMouse=false;}
+  else {
+   bool bound=false;
+   for(auto&m:pilotModules)if(catalog.contains(m)&&key==pilotBinding(m)){sendModule(m,!on(m));bound=true;break;}
+
+  }
+ }
+ InvalidateRect(w,0,FALSE);return 0;}
+case WM_PAINT:paint(w);return 0;
+case WM_CTLCOLOREDIT:{HDC d=(HDC)wp;auto tc=theme("Text"),fc=theme("Field");SetTextColor(d,RGB(tc.GetRed(),tc.GetGreen(),tc.GetBlue()));SetBkColor(d,RGB(fc.GetRed(),fc.GetGreen(),fc.GetBlue()));COLORREF c=RGB(fc.GetRed(),fc.GetGreen(),fc.GetBlue());if(!editBrush||c!=editBrushColor){if(editBrush)DeleteObject(editBrush);editBrush=CreateSolidBrush(c);editBrushColor=c;}return(LRESULT)editBrush;}
+case WM_COMMAND:if(HIWORD(wp)==EN_CHANGE&&editWnd){std::lock_guard<std::recursive_mutex>lk(dataMutex);editSuggestions.clear();if(editing.k=="Target"||editing.k=="Player"||editing.k=="MCID"||editing.k=="Gamertag"){int n=GetWindowTextLengthW(editWnd);std::wstring t(n+1,0);GetWindowTextW(editWnd,t.data(),n+1);t.resize(n);std::string q=utf(t);std::transform(q.begin(),q.end(),q.begin(),[](unsigned char c){return (char)std::tolower(c);});std::set<std::string>names;for(auto&b:arrayMember(state,"bots")){names.insert(str(b,"name"));for(auto&s:b.value("onlinePlayers",J::array()))names.insert(s.get<std::string>());}for(auto name:names){auto match=name;std::transform(match.begin(),match.end(),match.begin(),[](unsigned char c){return (char)std::tolower(c);});if(!q.empty()&&match.find(q)!=std::string::npos&&editSuggestions.size()<6)editSuggestions.push_back(name);}RECT area={(LONG)(editing.x*guiScale),(LONG)((editing.y+editing.h)*guiScale),(LONG)((editing.x+std::max(180.f,editing.w))*guiScale),(LONG)((editing.y+editing.h+150)*guiScale)};InvalidateRect(w,&area,FALSE);}}if(HIWORD(wp)==EN_KILLFOCUS&&editWnd)PostMessage(w,WM_APP+3,(WPARAM)editWnd,0);return 0;
+case WM_KILLFOCUS:pilotMouse=false;break;
+case WM_LBUTTONDOWN:{if(pilotView&&!pilotInventory&&!pilotMenu&&GET_Y_LPARAM(lp)>100*inputScale&&GET_Y_LPARAM(lp)<ch-55*inputScale){if(pilotMouse)enqueue("/api/desktop/pilot-action",{{"target",target},{"op","dig"},{"yaw",pilotYaw},{"pitch",pilotPitch}});SetFocus(w);pilotMouse=true;POINT c{cw/2,ch/2};ClientToScreen(w,&c);SetCursorPos(c.x,c.y);return 0;}UpdateWindow(w);float x=GET_X_LPARAM(lp)/inputScale,y=GET_Y_LPARAM(lp)/inputScale;commitEdit();std::lock_guard<std::recursive_mutex>l(dataMutex);loginPointerX=x;loginPointerY=y;if(picker.open&&(x<picker.x||x>picker.x+220||y<picker.y||y>picker.y+220))picker.open=false;if(choice.open&&(x<choice.x||x>choice.x+choice.w||y<choice.y||y>choice.y+std::min(8,(int)choice.options.size())*25+4))choice.open=false;for(auto it=hits.rbegin();it!=hits.rend();++it)if(x>=it->x&&x<=it->x+it->w&&y>=it->y&&y<=it->y+it->h){auto h=*it;if(!ready&&(h.type=="discord"||h.type=="saveurl"))loginTap={h.x,h.y,h.w,h.h,x,y,GetTickCount64()};if(h.type=="panel"){int i=h.data;auto p=panels[i];panels.erase(panels.begin()+i);panels.push_back(p);dragPanel=panels.size()-1;dragDX=x-p.x;dragDY=y-p.y;SetCapture(w);}else if(h.type=="hud"){dragHud=h.m;dragDX=x-huds[h.m].x;dragDY=y-huds[h.m].y;SetCapture(w);}else invoke(h);break;}InvalidateRect(w,0,FALSE);return 0;}
+case WM_RBUTTONDOWN:if(pilotView&&pilotMouse){enqueue("/api/desktop/pilot-action",{{"target",target},{"op","use"},{"yaw",pilotYaw},{"pitch",pilotPitch},{"sneak",bool(pilotHeld&64)}},"pilot-use");return 0;}{UpdateWindow(w);picker.open=false;choice.open=false;float x=GET_X_LPARAM(lp)/inputScale,y=GET_Y_LPARAM(lp)/inputScale;commitEdit();std::lock_guard<std::recursive_mutex>l(dataMutex);for(auto it=hits.rbegin();it!=hits.rend();++it)if(x>=it->x&&x<=it->x+it->w&&y>=it->y&&y<=it->y+it->h){if(it->type=="inventory-pick"||it->type=="inventory-page"||(it->type=="module"&&it->m=="Inventory")){invoke(*it);break;}if(it->type=="module"||it->type=="hud")toggleOpen(it->m);if(it->type=="panel"&&it->m=="Control")toggleOpen("GroupCreate");if(it->type=="panel"&&it->m=="Account")toggleOpen("AccountAdd");if(it->type=="account"&&it->data.is_object()){target=it->m;values["AccountEdit"]["Gamertag"]=it->data["name"];toggleOpen("AccountEdit");}break;}InvalidateRect(w,0,FALSE);return 0;}
+case WM_MOUSEMOVE:{if(pilotView&&pilotMouse&&!editWnd&&GetForegroundWindow()==w){int dx=GET_X_LPARAM(lp)-cw/2,dy=GET_Y_LPARAM(lp)-ch/2;if(dx||dy){pilotYaw+=dx*.0028;pilotPitch=std::clamp(pilotPitch-dy*.0028,-1.52,1.52);POINT c{cw/2,ch/2};ClientToScreen(w,&c);SetCursorPos(c.x,c.y);InvalidateRect(w,0,FALSE);}SetCursor(nullptr);return 0;}float x=GET_X_LPARAM(lp)/inputScale,y=GET_Y_LPARAM(lp)/inputScale;loginPointerX=x;loginPointerY=y;std::lock_guard<std::recursive_mutex>l(dataMutex);if(!pickerDrag.empty()){pickerPoint(x,y);InvalidateRect(w,0,FALSE);return 0;}if(dragPanel>=0){auto&p=panels[dragPanel];p.x=std::clamp(x-dragDX,0.f,std::max(0.f,cw/(float)guiScale-p.w));p.y=std::clamp(y-dragDY,45.f,std::max(45.f,ch/(float)guiScale-50));}if(!dragHud.empty()){huds[dragHud].x=x-dragDX;huds[dragHud].y=y-dragDY;}if(ranging){auto&h=activeRange;double lo=h.data[3],hi=h.data[4],step=h.data.size()>5?h.data[5].get<double>():1,v=lo+std::clamp((x-h.x)/h.w,0.f,1.f)*(hi-lo);change(h.m,h.k,std::clamp(std::round(v/step)*step,lo,hi));}if(dragPanel>=0||!dragHud.empty()||ranging){hoverValid=false;InvalidateRect(w,0,FALSE);}else if(bv("ClickGUI","Description",true)){Hit next;bool found=false;for(auto it=hits.rbegin();it!=hits.rend();++it)if(x>=it->x&&x<=it->x+it->w&&y>=it->y&&y<=it->y+it->h){if(it->type=="module"||it->type=="check"||it->type=="range"||it->type=="select"||it->type=="text"||it->type=="color"||it->type=="setting-info"){next=*it;found=true;}break;}if(found!=hoverValid||(found&&(next.m!=hoverHit.m||next.k!=hoverHit.k))){bool old=hoverShown;hoverHit=next;hoverValid=found;hoverAt=GetTickCount64();hoverShown=false;if(old)InvalidateRect(w,0,FALSE);}hoverX=x;hoverY=y;TRACKMOUSEEVENT track{sizeof(track),TME_LEAVE,w,0};TrackMouseEvent(&track);}return 0;}
+case WM_MOUSELEAVE:hoverValid=false;if(hoverShown){hoverShown=false;InvalidateRect(w,0,FALSE);}return 0;
+case WM_LBUTTONUP:if(!pickerDrag.empty()){pickerDrag.clear();ReleaseCapture();persist();}if(dragPanel>=0||!dragHud.empty()||ranging){dragPanel=-1;dragHud.clear();ranging=false;ReleaseCapture();persist();InvalidateRect(w,0,FALSE);}return 0;
+case WM_MOUSEWHEEL:{if(pilotView&&!pilotMenu&&!pilotInventory&&!editWnd){std::lock_guard<std::recursive_mutex> lock(dataMutex);static int ticks=0;ticks+=GET_WHEEL_DELTA_WPARAM(wp);int steps=ticks/WHEEL_DELTA;ticks%=WHEEL_DELTA;if(steps){if(pilotSlot<0){pilotSlot=0;auto b=bots();if(b.size()==1){int i=0;for(auto&item:arrayMember(*b[0],"inventory")){if(i<9&&item.value("selected",false))pilotSlot=i;++i;}}}pilotSlot=((pilotSlot-steps)%9+9)%9;enqueue("/api/desktop/pilot-action",{{"target",target},{"op","slot"},{"slot",pilotSlot}});}return 0;}POINT p={GET_X_LPARAM(lp),GET_Y_LPARAM(lp)};ScreenToClient(w,&p);float x=p.x/inputScale,y=p.y/inputScale,d=GET_WHEEL_DELTA_WPARAM(wp)>0?-45:45;std::lock_guard<std::recursive_mutex>l(dataMutex);if(choice.open){choice.scroll+=d>0?1:-1;InvalidateRect(w,0,FALSE);return 0;}for(auto&[m,h]:huds)if(localOn[m]&&x>=h.x&&x<=h.x+h.w&&y>=h.y&&y<=h.y+h.h){h.scroll=std::max(0.f,h.scroll+d);InvalidateRect(w,0,FALSE);return 0;}for(auto it=panels.rbegin();it!=panels.rend();++it)if(x>=it->x&&x<=it->x+it->w&&y>=it->y&&y<=it->y+it->h){it->scroll=std::max(0.f,it->scroll+d);break;}InvalidateRect(w,0,FALSE);return 0;}
+case WM_DROPFILES:{wchar_t p[32768];DragQueryFileW((HDROP)wp,0,p,32768);DragFinish((HDROP)wp);std::lock_guard<std::recursive_mutex>l(dataMutex);if(fs::path(p).extension()==L".json")readConfig(p);else if(fs::path(p).extension()==L".ttf"||fs::path(p).extension()==L".otf"){if(!loadFontFile(p,true))throw std::runtime_error("Cannot load font file");}else{cachedBackgroundSource=nullptr;cachedBlur=-1;auto next=readWallpaper(p);if(!next)throw std::runtime_error("Image cannot be decoded. Choose PNG/JPG.");wallpaper=std::move(next);if(!wallpaper||wallpaper->GetLastStatus()!=Ok)throw std::runtime_error("Drop image or config JSON");prefs["wallpaper"]=utf(p);}persist();InvalidateRect(w,0,FALSE);return 0;}
+case WM_TIMER:{static int oldKeys=0;static double sentYaw=0,sentPitch=0;static ULONGLONG sentAt=0;
+ if(pilotView&&ready){static ULONGLONG paintAt=0;if(GetTickCount64()-paintAt>=40&&GetForegroundWindow()==w){paintAt=GetTickCount64();InvalidateRect(w,0,FALSE);}int keys=0;if(!pilotInventory&&!pilotMenu&&!editWnd&&GetForegroundWindow()==w){for(int i=0;i<7;++i)if(GetAsyncKeyState(prefs.contains("pilotKeys")?prefs["pilotKeys"].value(pilotNames[i],pilotDefaults[i]):pilotDefaults[i])&0x8000)keys|=1<<i;}
+ pilotHeld=keys;auto tick=GetTickCount64();if(keys!=oldKeys||(tick-sentAt>=100&&(sentYaw!=pilotYaw||sentPitch!=pilotPitch))||(keys&&tick-sentAt>=250)){
+ enqueue("/api/desktop/pilot-input",{{"target",target},{"keys",keys},{"yaw",pilotYaw},{"pitch",pilotPitch}},"pilot-input","pilot-input");oldKeys=keys;sentYaw=pilotYaw;sentPitch=pilotPitch;sentAt=tick;}}
+ else {pilotMouse=false;oldKeys=0;}if(IsIconic(w))return 0;std::lock_guard<std::recursive_mutex>l(dataMutex);ULONGLONG now=GetTickCount64();for(auto it=dirty.begin();it!=dirty.end();)if(now>=it->second){sendModule(it->first,nullptr);it=dirty.erase(it);}else++it;bool fading=false;{std::lock_guard<std::mutex>n(toastMutex);fading=ready&&localOn["Notification"]&&!noticeQueue.empty()&&now-noticeQueue.back().at<(ULONGLONG)(nv("Notification","Duration",3)*1000);}float dt=tweenTick?std::min(.1,(now-tweenTick)/1000.):.025;tweenTick=now;tweening=false;for(auto&[m,f]:expansion){float goal=isOpen(m)?1.f:0.f;if(f!=goal){float step=nv("ClickGUI","Expand Duration",140)<=0?1.f:dt*1000*(float)nv("ClickGUI","Animation Speed",1)/(float)nv("ClickGUI","Expand Duration",140);f=goal>f?std::min(goal,f+step):std::max(goal,f-step);tweening|=f!=goal;InvalidateRect(w,0,FALSE);}}
+if(hoverValid&&!hoverShown&&now-hoverAt>=380)InvalidateRect(w,0,FALSE);if(!fading&&notificationsVisible)InvalidateRect(w,0,FALSE);bool pressed=false;for(auto it=pressedUntil.begin();it!=pressedUntil.end();)if(now>=it->second){it=pressedUntil.erase(it);InvalidateRect(w,0,FALSE);}else{pressed=true;++it;}bool animate=(!ready&&!editWnd)||pressed||asira::animationNeeded(ready,editWnd!=nullptr,localOn["Weather"],bv("ClickGUI","Shader",false),fading);unsigned interval=asira::frameInterval(nv("ClickGUI","Animation FPS",30));if(animate&&now-lastAnim>=(ULONGLONG)interval){lastAnim=now-((now-lastAnim)%interval);InvalidateRect(w,0,FALSE);}return 0;}
+case WM_APP+1:if(!ready)commitEdit();if(!ready&&stage==1){ShowWindow(w,SW_RESTORE);SetForegroundWindow(w);}if(ready){ShowWindow(w,SW_RESTORE);SetForegroundWindow(w);std::lock_guard<std::recursive_mutex>l(dataMutex);loadValues();if(!editWnd)buildPanels();}InvalidateRect(w,0,FALSE);return 0;
+case WM_APP+2:if(!editWnd)InvalidateRect(w,0,FALSE);return 0;
+case WM_APP+4:{std::unique_ptr<J> data(reinterpret_cast<J*>(lp));MicrosoftBrowser::show(*data);return 0;}
+case WM_APP+3:if(editWnd==(HWND)wp)commitEdit(false);InvalidateRect(w,0,FALSE);return 0;
+case WM_CLOSE:commitEdit();persist();running=false;DestroyWindow(w);return 0;
+case WM_DESTROY:PostQuitMessage(0);return 0;
+}}catch(std::exception&e){if(msg==WM_PAINT){static std::string last;auto message=std::string(e.what());if(message!=last){last=message;std::ofstream f(fs::path(configDir+L"\\render-error.txt"),std::ios::app);f<<message<<"\n";}KillTimer(w,1);return 0;}toast(e.what(),true);}return DefWindowProcW(w,msg,wp,lp);}
+wchar_t crashPath[32768]={};
+LONG WINAPI crashRecord(EXCEPTION_POINTERS* e){char msg[256];int n=snprintf(msg,sizeof(msg),"Asira Builder Inventory\r\nException: 0x%08lx\r\nAddress: %p\r\nGDI objects: %lu\r\nPhase: %s\r\n",e->ExceptionRecord->ExceptionCode,e->ExceptionRecord->ExceptionAddress,GetGuiResources(GetCurrentProcess(),GR_GDIOBJECTS),uiPhase);HANDLE f=CreateFileW(crashPath,GENERIC_WRITE,FILE_SHARE_READ,0,CREATE_ALWAYS,FILE_ATTRIBUTE_NORMAL,0);if(f!=INVALID_HANDLE_VALUE){DWORD written;WriteFile(f,msg,(DWORD)std::max(0,n),&written,0);CloseHandle(f);}return EXCEPTION_EXECUTE_HANDLER;}
+int WINAPI wWinMain(HINSTANCE inst,HINSTANCE,LPWSTR,int show){instance=inst;SetProcessDPIAware();CoInitializeEx(0,COINIT_APARTMENTTHREADED);GdiplusStartupInput in;GdiplusStartup(&gdip,&in,0);animationEpoch=GetTickCount64();privateFonts=std::make_unique<PrivateFontCollection>();wchar_t p[32768],a[MAX_PATH];GetModuleFileNameW(0,p,32768);exePath=p;SHGetFolderPathW(0,CSIDL_LOCAL_APPDATA,0,SHGFP_TYPE_CURRENT,a);appDir=std::wstring(a)+L"\\AsiraNative";fs::create_directories(appDir);configDir=(fs::path(appDir)/L"config").wstring();fs::create_directories(configDir);
+ for(auto name:{L"Last.json",L"Offlog.json"}){
+  auto old=fs::path(exePath).parent_path()/L"config"/name, dest=fs::path(configDir)/name;
+  std::error_code ec;if(!fs::exists(dest,ec)&&fs::is_regular_file(old,ec)){
+   std::ifstream in(old);auto data=J::parse(in,nullptr,false);
+   if(data.is_object()&&data.value("format","")== "asira-nocturne-config")fs::copy_file(old,dest,fs::copy_options::skip_existing,ec);
+  }
+ }
+wcsncpy(crashPath,(configDir+L"\\crash.txt").c_str(),32767);SetUnhandledExceptionFilter(crashRecord);std::set_terminate([](){HANDLE f=CreateFileW(crashPath,GENERIC_WRITE,FILE_SHARE_READ,0,CREATE_ALWAYS,FILE_ATTRIBUTE_NORMAL,0);if(f!=INVALID_HANDLE_VALUE){const char* text="Asira Builder Inventory: C++ terminate\r\nPhase: ";DWORD n;WriteFile(f,text,(DWORD)strlen(text),&n,0);const char* phase=uiPhase;WriteFile(f,phase,(DWORD)strlen(phase),&n,0);CloseHandle(f);}ExitProcess(3);});localSchemas();try{std::ifstream f{fs::path(configDir+(offlogView?L"\\Offlog.json":L"\\Last.json"))};if(f){f>>prefs;values=prefs.value("values",J::object());values.erase("Login");if(!prefs.value("animation66",false)){values["ClickGUI"]["Animation"]="Slide";values["ClickGUI"]["Expand Duration"]=140;prefs["animation66"]=true;}if(prefs.contains("localEnabled")&&prefs["localEnabled"].is_object())for(auto it=prefs["localEnabled"].begin();it!=prefs["localEnabled"].end();++it)if(it.value().is_boolean()&&localDefs.count(it.key()))localOn[it.key()]=it.value().get<bool>();base=prefs.value("server",base);if(base.find("mcbot-production-b2fb.up.railway.app")!=std::string::npos||base.rfind("ttps://",0)==0)base="https://mcbot-asira.up.railway.app";}}catch(...){}auto savedFontFile=prefs.value("fontFile",std::string());loadFontFile(resourceFile(4,L"Mojangles.ttf"),false);if(!savedFontFile.empty())loadFontFile(wide(savedFontFile),false);for(auto drive:{L"C:",L"D:",L"E:"}){std::wstring f=std::wstring(drive)+L"\\XboxGames\\Minecraft for Windows\\Content\\data\\fonts\\Mojangles.ttf";if(fs::exists(f)){loadFontFile(f,false);break;}}if(prefs.contains("wallpaper"))wallpaper=readWallpaper(wide(prefs["wallpaper"].get<std::string>()));if(!wallpaper)wallpaper=readWallpaper(resourceFile(3,L"default.png"));atlas.reset(Bitmap::FromFile(resourceFile(2,L"items.png").c_str()));
+http=WinHttpOpen(L"Asira-Native/6",WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,WINHTTP_NO_PROXY_NAME,WINHTTP_NO_PROXY_BYPASS,0);WinHttpSetTimeouts(http,8000,8000,12000,12000);
+WNDCLASSEXW wc{};wc.cbSize=sizeof(wc);wc.hInstance=inst;wc.lpfnWndProc=wndproc;wc.lpszClassName=L"AsiraNative";wc.hCursor=LoadCursor(0,IDC_ARROW);wc.hIcon=wc.hIconSm=LoadIconW(inst,MAKEINTRESOURCEW(1));RegisterClassExW(&wc);hwnd=CreateWindowExW(WS_EX_ACCEPTFILES,wc.lpszClassName,L"Asira — Device Access",WS_OVERLAPPEDWINDOW|WS_CLIPCHILDREN,CW_USEDEFAULT,CW_USEDEFAULT,1500,930,0,0,inst,0);ShowWindow(hwnd,show);UpdateWindow(hwnd);std::thread network(worker);MSG msg;while(GetMessageW(&msg,0,0,0)>0){if(editWnd&&msg.hwnd==editWnd&&msg.message==WM_KEYDOWN&&(msg.wParam==VK_ESCAPE||msg.wParam==VK_RETURN&&(!(GetWindowLongPtrW(editWnd,GWL_STYLE)&ES_MULTILINE)||(GetAsyncKeyState(VK_CONTROL)&0x8000)))){bool send=editing.m=="HUDIGNGPT"&&msg.wParam==VK_RETURN;commitEdit();if(send)invoke(Hit{0,0,0,0,"aisend"});InvalidateRect(hwnd,0,FALSE);continue;}TranslateMessage(&msg);DispatchMessageW(&msg);}running=false;WinHttpCloseHandle(http);if(network.joinable())network.join();return 0;}
+
+
