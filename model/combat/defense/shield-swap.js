@@ -22,10 +22,12 @@ class ShieldSwap{
  }
  desired(){
   if(!this.enabled||!this.bot.entity||!this.bot.connected||this.bot.dead)return null;
-  const b=this.bot,cfg=this.settings,low=(Number(b.health||0)+Number(b.absorption||0))/2<=(cfg.Heart??8);
+  const b=this.bot,cfg=this.settings,current=b.name(b.offhand?.[0]);
+  if(/totem/.test(current)||!current&&(b.find('totem_of_undying')||b.find('totem')))return 'totem';
+  const low=(Number(b.health||0)+Number(b.absorption||0))/2<=(cfg.Heart??8);
   if(low||this.threat())return 'totem';
   const inHole=cfg.InHole===false||protectedHole(b,this.runtime.selfDefense.pose().floored(),{anvil:true});
-  return inHole&&(!cfg.AntiBreak||this.usableShield())?'shield':'totem';
+  return inHole&&(cfg.AntiBreak===false||this.usableShield())?'shield':'totem';
  }
  shouldUseTotem(){return !this.enabled||this.desired()==='totem';}
  tick(){
@@ -33,7 +35,7 @@ class ShieldSwap{
   const b=this.bot, r=this.runtime;
   const shield=b.name(b.offhand?.[0])==='shield';
   const wasSneaking=b.shieldSneaking;
-  b.shieldSneaking=!!((this.settings.AutoSneak??r.worker.state.desktopSettings?.AutoSneak?.enabled)&&shield&&b.connected&&!b.dead&&!b.pilotApply);
+  b.shieldSneaking=!!((this.settings.AutoSneak??r.worker.state.desktopSettings?.AutoSneak?.enabled??true)&&shield&&b.connected&&!b.dead&&!b.pilotApply);
   if(b.shieldSneaking||wasSneaking)b.setControlState('sneak',b.shieldSneaking);
   const target=b.shieldSneaking&&(b.handUse||!b.actionHandBusy&&!r.combatBusy)?r.chooseTarget(8):null;
   if(target)

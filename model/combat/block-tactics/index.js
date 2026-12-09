@@ -100,7 +100,7 @@ async function anchor(r,enemy,signal){
   if(block?.name!=='respawn_anchor'){r.anchorPlacement=null;return false;}
   const charges=anchorCharges(block);
   if(charges===0){const glowstone=b.find('glowstone');return glowstone?useAnchor(r,previous.q,glowstone,'charge',signal,enemyId):false;}
-  const tool=b.list().find(i=>i.slot<9&&/_sword$|_pickaxe$/.test(i.name));
+  const tool=b.list().find(i=>i.slot<9&&/_sword$|_pickaxe$|_axe$|_shovel$/.test(i.name))||b.list().find(i=>/_sword$|_pickaxe$/.test(i.name));
   if(charges>0&&tool){
    const done=await useAnchor(r,previous.q,tool,'detonate',signal,enemyId);
    if(done)r.anchorPlacement=null;
@@ -120,7 +120,7 @@ async function anchor(r,enemy,signal){
  const q=candidates.sort((a,b)=>b.score-a.score)[0]?.q;
  if(!q)return false;
  const dimension=b.dimensionId,generation=b.worldGeneration;
- await b.place(q,item,signal,{timeout:1400});
+ await b.place(q,item,signal,{timeout:1400,beforeSend:()=>{const live=b.actors.get(enemyId);if(!eligible(r,live)||!safeBlast(r,q,live)||!canPlace(b,q))throw Error('AnchorAura: 設置位置が変わりました');}});
  r.anchorPlacement={q,dimension,generation,enemyId};
  return true;
 }
@@ -147,24 +147,27 @@ async function cleanupAnvilSupport(r,signal){
  }
 }
 
-async function selfAnvil(r,enemy,signal){
+async function selfAnvil(r,signal){
  const b=r.bot,now=Date.now();
  if(!enabled(r,'SelfAnvil'))return false;
- const selfDefense=require('../defense/self-defense'),selfPosition=b.entity.position.floored(),onSelf=!!r.config.feettrap&&selfDefense.protectedHole(b,selfPosition);
- const target=onSelf?{position:b.entity.position,id:'self',self:true}:enabled(r,'AutoTrap')&&eligible(r,enemy)&&trappedTarget(b,enemy)?{position:enemy.position,id:String(enemy.id),self:false}:null;
- if(!target)return false;
- const p=target.position.floored();
+ const selfDefense=require('../defense/self-defense'),selfPosition=r.selfDefense.pose().floored(),onSelf=!!r.config.feettrap&&selfDefense.protectedHole(b,selfPosition);
+ if(!onSelf)return false;
+ const p=selfPosition;
  const range=r.worker.state.desktopSettings.SelfAnvil?.Range??5;
- if(!target.self&&b.entity.position.distanceTo(target.position)>range)return false;
  const q=p.offset(0,2,0),id=key(q),last=r.selfAnvilLast||{},settings=r.worker.state.desktopSettings.SelfAnvil||{};
  if(last.id===id&&now-last.at<(settings['Retry Delay']??1000))return false;
  const column=[p.offset(0,-1,0),p,p.offset(0,1,0),q];
  if(column.some(pos=>selfDefense.isAnvil(b.blockAt(pos))))return false;
  if(last.id===id&&now-last.at<Math.max(2200,(b.rttMs||200)*6))return false;
- if(!air(b.blockAt(q))||!b.reach({position:q}))return false;
+ if(!air(b.blockAt(q))||!b.reach({position:q},range))return false;
  const item=b.find('anvil');if(!item)return false;
- const guard=()=>{if(target.self){if(signal.aborted||!r.config.feettrap||!b.entity.position.floored().equals(p)||!selfDefense.protectedHole(b,p))throw Error('SelfAnvil: 自分のホールが変わりました');return;}const current=b.actors.get(String(target.id));if(signal.aborted||!eligible(r,current)||!current.position.floored().equals(p)||!trappedTarget(b,current))throw Error('SelfAnvil: 対象の位置かトラップが変わりました');};
+ const guard=()=>{
+  if(signal.aborted||!enabled(r,'SelfAnvil')||!r.config.feettrap||!r.selfDefense.pose().floored().equals(p)||!selfDefense.protectedHole(b,p)){
+   throw Error('SelfAnvil: 自分のホールが変わりました');
+  }
+ };
  let temporary=null;
+ r.selfAnvilBusy=true;
  try{
   if(!placementSupport(b,q)){
    const name='obsidian',block=b.find(name);
@@ -177,18 +180,18 @@ async function selfAnvil(r,enemy,signal){
     for(const position of steps){
      await b.place(position,b.find(name),signal,{timeout:1400,beforeSend:guard});
      temporary.push(position);
-     (r.anvilSupport??=[]).push({position,stateId:b.blockAt(position)?.stateId,generation:b.worldGeneration,dimension:b.dimensionId});
+     if(settings['Reuse Support']===false)(r.anvilSupport??=[]).push({position,stateId:b.blockAt(position)?.stateId,generation:b.worldGeneration,dimension:b.dimensionId});
     }
     break;
    }
    if(!temporary||!placementSupport(b,q))return false;
   }
-  r.selfAnvilLast={id,at:now,enemyId:target.id};
+  r.selfAnvilLast={id,at:Date.now()};
   await b.place(q,b.find(item.name),signal,{timeout:Math.max(1000,(b.rttMs||150)*4),beforeSend:guard,confirmPlacement:()=>column.some(pos=>selfDefense.isAnvil(b.blockAt(pos)))});
   delete r.featureErrors?.SelfAnvil;
   return true;
  }catch(error){if(!signal.aborted){r.featureErrors??={};r.featureErrors.SelfAnvil={message:error.message,at:Date.now(),retryAt:Date.now()+1000};}return false;}
- finally{if(temporary?.length)await cleanupAnvilSupport(r,signal);}
+ finally{try{if(temporary?.length&&settings['Reuse Support']===false)await cleanupAnvilSupport(r,signal);}finally{r.selfAnvilBusy=false;}}
 }
 
 function watchOwnHole(r){
@@ -254,18 +257,27 @@ async function tick(r,enemy,signal){
   r.nextAnvilCleanup=now+1000;
   await cleanupAnvilSupport(r,signal);
  }
- if(enabled(r,'SelfAnvil')&&await selfAnvil(r,enemy,signal))return true;
+ if(enabled(r,'SelfAnvil')&&await selfAnvil(r,signal))return true;
  if(enabled(r,'AutoCity')&&b.entity.position.distanceTo(enemy.position)<=range('AutoCity')&&b.tool()){
   const center=enemy.position.floored(),self=b.entity.position.floored(),aim=require('../../world/mining/mining-reach').aim;
-  if(self.equals(center))return false;
-  const options=sides.map(([x,z])=>b.blockAt(center.offset(x,0,z))).filter(block=>['obsidian','crying_obsidian'].includes(block?.name)&&!occupied(b,block.position)&&aim(b,block,range('AutoCity')));
+  const {protectedHole}=require('../defense/self-defense'), own=r.selfDefense.pose().floored();
+  if(self.equals(center)||!protectedHole(b,center,{anvil:true}))return false;
+  const nearSelf=q=>[own,self].some(p=>Math.abs(p.y-q.y)<=1&&Math.abs(p.x-q.x)+Math.abs(p.z-q.z)<=1);
+  const crystalBase=q=>b.blockAt(q.offset(0,-1,0));
+  const validBase=q=>['obsidian','bedrock'].includes(crystalBase(q)?.name)&&air(b.blockAt(q.offset(0,1,0)));
+  const options=sides.map(([x,z])=>b.blockAt(center.offset(x,0,z))).filter(block=>['obsidian','crying_obsidian'].includes(block?.name)&&!occupied(b,block.position)&&!nearSelf(block.position)&&validBase(block.position)&&aim(b,block,range('AutoCity')));
   const block=options.sort((a,c)=>a.position.distanceTo(self)-c.position.distanceTo(self))[0];
   if(block){
    const guard=()=>{
     const current=b.actors.get(String(enemy.id));
-    if(!enabled(r,'AutoCity')||!eligible(r,current)||!current.position.floored().equals(center)||current.position.distanceTo(b.entity.position)>range('AutoCity')||occupied(b,block.position))throw Error('AutoCity: 対象の状況が変わりました');
+    if(!enabled(r,'AutoCity')||!eligible(r,current)||!current.position.floored().equals(center)||current.position.distanceTo(b.entity.position)>range('AutoCity')||nearSelf(block.position)||[b.entity.position.floored(),r.selfDefense.pose().floored()].some(p=>Math.abs(p.y-block.position.y)<=1&&Math.abs(p.x-block.position.x)+Math.abs(p.z-block.position.z)<=1)||!validBase(block.position)||occupied(b,block.position))throw Error('AutoCity: 対象の状況が変わりました');
    };
    await b.dig(block,signal,undefined,{range:range('AutoCity'),beforeBreak:guard,whileBreaking:guard});
+   const current=b.actors.get(String(enemy.id));
+   if(r.config.crystalaura&&eligible(r,current)&&current.position.floored().equals(center)){
+    const placed=await r.crystals.crystalTick(current,signal,crystalBase(block.position));
+    if(!placed&&!signal.aborted)await r.crystals.crystalTick(current,signal);
+   }
    return true;
   }
  }

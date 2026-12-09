@@ -194,6 +194,13 @@ class Runtime {
           if (this.needsFood()) this.startUse('体力回復', this.bot.find('enchanted_golden_apple'));
         });
       }
+      if (this.pendingStrengthUntil && !this.destroyed) queueMicrotask(()=>{
+        if(this.pendingStrengthUntil<Date.now()){this.pendingStrengthUntil=0;return;}
+        if(!this.paused&&!this.needsFood()&&!this.bot.urgentOffhandPending&&this.chooseTarget()){
+          const item=equipment.strengthPotion(this.bot);
+          if(item)this.startUse('力のポーション',item);
+        }
+      });
       if (this.dirty && !this.destroyed) this.wakeEquipment();
     };
     this.bot.on('handAvailable', this.onHandAvailable);
@@ -222,6 +229,7 @@ class Runtime {
         this.shieldSwap?.tick();
         blockTactics.watchOwnHole(this);
         this.motionTick();
+        this.applyInputSprint();
       } catch (e) {
         this.combatWaiting = '経路確認待ち: ' + e.message;
       } finally {
@@ -306,6 +314,14 @@ class Runtime {
     return (this.bot.effects.get(12)?.expires || 0) > Date.now() + 8000;
   }
   startUse(kind, item) {
+    if(!item)return null;
+    if(kind==='力のポーション'){
+      if(this.needsFood()||this.consumeTask||this.bot.actionHandBusy||this.bot.pendingStackRequest||this.bot.urgentOffhandPending){
+        this.pendingStrengthUntil=Date.now()+2000;
+        return null;
+      }
+      this.pendingStrengthUntil=0;
+    }
     if (this.bot.manualInventoryBusy || this.bot.urgentOffhandPending && kind !== '体力回復') return null;
     if (this.consumeTask || this.bot.handUse || this.pearlEscapeTask) return this.consumeTask;
     if (kind === '体力回復' && this.bot.urgentOffhandPending) {
@@ -391,7 +407,7 @@ class Runtime {
     return !require('./realms').isIgn(this) && !!(this.config.anticrystal && !this.paused && !this.travel.route && !this.pendingMove && this.canFight() && (this.target && require('../../model/combat/targeting/tactics').eligible(this, this.target) || Date.now() - (this.engagedAt || 0) < 3000));
   }
   canFight() {
-    return !this.circle && !!(this.config.killaura || this.config.crystalaura || this.config.pistoncrystal || this.config.feettrap || blockTactics.modules.some(name => blockTactics.enabled(this, name)));
+    return !this.circle && !!(this.config.killaura || this.config.crystalaura || this.config.pistoncrystal || this.config.jetpack || this.config.feettrap || blockTactics.modules.some(name => blockTactics.enabled(this, name)));
   }
   chooseTarget(range = this.config.jetpack ? 48 : this.config.chaseRange) {
     const now = Date.now(), cache = this.targetCache;
@@ -402,6 +418,16 @@ class Runtime {
   }
   followingOwnsMovement() {
     return !!(this.follower?.config.enabled && !['killaura', 'crystalaura', 'pistoncrystal', 'pvp'].includes(this.latestFeature));
+  }
+  applyInputSprint() {
+    const b=this.bot, c=b.controlState;
+    if(!c)return;
+    const {isInWater,isInLava}=require('../../vendor/bedrockflayer/lib/physics/collision');
+    const active=!!(this.config.chaseSpeed>0&&this.worker.state.desktopSettings?.Speed?.['Input Sprint']!==false&&
+      !this.paused&&b.connected&&!b.dead&&!b.pilotApply&&b.entity?.onGround&&!isInWater(b,b.entity)&&
+      !isInLava(b,b.entity)&&!b.gliding&&!this.travel.flight&&!b.handUse&&!b.shieldSneaking&&!c.sneak&&c.forward&&!c.back);
+    if(active&&!c.sprint){b.setControlState('sprint',true);this.inputSprintOwned=true;}
+    if(!active&&this.inputSprintOwned){b.setControlState('sprint',false);this.inputSprintOwned=false;}
   }
   motionTick() {
     const b = this.bot;
@@ -860,6 +886,11 @@ class Runtime {
     if (this.consumeTask || b.handUse) {
       this.combatWaiting = '飲食しながら追尾中';
       return;
+    }
+    if (blockTactics.enabled(this,'AutoFill') && this.fillHole?.walls.some(q => require('../shared/util').air(b.blockAt(q)))) {
+      let filled=false;
+      await this.maintenance('AutoFill',async()=>{filled=await blockTactics.fill(this,null,signal);},signal);
+      if(filled)return;
     }
     if (!manualFollow && this.config.jetpack && this.crystals.boost) {
       await this.maintenance('Jetpack', () => this.crystals.jetpackTick(enemy, signal), signal);
