@@ -225,8 +225,10 @@ class Travel{
    return false;
   }
   if(this.runtime.protectAnti?.()||this.embed||this.flight)return false;
-  const active=w.running||this.route||this.walking||this.following||this.runtime.follower?.config.enabled||this.runtime.pendingMove;
-  if(!active||this.runtime.paused)return false;
+  const settings=w.state.desktopSettings||{};
+  const combatEscape=!w.running&&!this.route&&(settings.AutoBreak?.enabled||settings.AntiPiston?.enabled);
+  const normalActive=w.running||this.route||this.walking||this.following||this.runtime.follower?.config.enabled||this.runtime.pendingMove;
+  if(!(combatEscape||normalActive)||this.runtime.paused)return false;
   this.stopFollowing();
   if(this.floorEscape||this.prepareFloorEscape()){this.collisionRecovery={phase:'jump',at:Date.now(),reason:'浅い床の重なりからジャンプ'};return true;}
   if(!check.known){this.collisionRecovery={phase:'terrain',reason:'重なっている地形の受信待ち'};return true;}
@@ -235,13 +237,24 @@ class Travel{
   if(Date.now()<(this.collisionRetryAt||0))return true;
   const p=b.entity.position,blocks=[];
   for(let x=Math.floor(p.x-.3);x<=Math.floor(p.x+.3-1e-7);x++)for(let z=Math.floor(p.z-.3);z<=Math.floor(p.z+.3-1e-7);z++)for(let y=Math.floor(p.y);y<=Math.floor(p.y+1.8-1e-7);y++){
-   const block=b.blockAt(new Vec3(x,y,z)),owner=w.manager.claims?.get(`${b.dimensionId}:${x},${y},${z}`);if(block?.solid&&block.diggable&&block.hardness>=0&&(owner===undefined||owner===w.id)&&(this.canDig(block)||w.running&&block.position.y>w.state.floor&&w.owned(block.position)?.kind==='scaffold')&&b.reach(block)&&b.visible(block))blocks.push(block);
+   const block=b.blockAt(new Vec3(x,y,z)),owner=w.manager.claims?.get(`${b.dimensionId}:${x},${y},${z}`);
+   const escapeAllowed=combatEscape&&(
+    settings.AutoBreak?.enabled&&/^(?:chipped_|damaged_)?anvil$/.test(block?.name||'')||
+    settings.AntiPiston?.enabled&&/^(?:sticky_)?piston(?:_head)?$/.test(block?.name||''));
+   if(block?.solid&&block.diggable&&block.hardness>=0&&(owner===undefined||owner===w.id)&&(escapeAllowed||normalActive&&(this.canDig(block)||w.running&&block.position.y>w.state.floor&&w.owned(block.position)?.kind==='scaffold'))&&b.reach(block)&&b.visible(block))blocks.push({...block,escapeAllowed});
   }
   blocks.sort((a,c)=>p.offset(0,1.62,0).distanceTo(a.position.offset(.5,.5,.5))-p.offset(0,1.62,0).distanceTo(c.position.offset(.5,.5,.5)));
   if(!blocks.length||!b.tool()){this.collisionRecovery={phase:'blocked',reason:!b.tool()?'埋まり解除用のピッケルがありません':'床・採掘範囲・指定ブロックを守るため、この重なりは自動で壊せません'};this.waiting=this.collisionRecovery.reason;this.collisionRetryAt=Date.now()+2000;return true;}
   const block=blocks[0];this.collisionRecovery={phase:'dig',position:{...block.position},name:block.name,at:Date.now()};this.waiting='重なっている許可ブロックを掘って復帰中';
   const claim=`${b.dimensionId}:${block.position.x},${block.position.y},${block.position.z}`,existing=w.manager.claims?.get(claim);w.manager.claims??=new Map();w.manager.claims.set(claim,w.id);
-  try{await this.breakObstacle(block,signal);if(air(b.blockAt(block.position))&&w.owned(block.position)?.kind==='scaffold')w.removeOwned(block.position);this.collisionRecovery={phase:'recheck',at:Date.now()};}catch(e){if(signal?.aborted)throw e;this.collisionRecovery={phase:'retry',reason:e.message,at:Date.now()};this.collisionRetryAt=Date.now()+2000;}finally{if(existing===undefined)w.manager.claims.delete(claim);}return true;
+  try{
+   if(block.escapeAllowed)await b.dig(block,signal,b.miningTool(block),{beforeBreak:()=>{
+    const live=b.blockAt(block.position);
+    if(b.urgentOffhandPending||live?.stateId!==block.stateId||!inspect(b,b.entity.position).overlaps.length)
+      throw Error('脱出対象が変わりました');
+   }});
+   else await this.breakObstacle(block,signal);
+   if(air(b.blockAt(block.position))&&w.owned(block.position)?.kind==='scaffold')w.removeOwned(block.position);this.collisionRecovery={phase:'recheck',at:Date.now()};}catch(e){if(signal?.aborted)throw e;this.collisionRecovery={phase:'retry',reason:e.message,at:Date.now()};this.collisionRetryAt=Date.now()+2000;}finally{if(existing===undefined)w.manager.claims.delete(claim);}return true;
  }
  step(){const b=this.bot;b.straightTimerActive=false;if(!b.connected||b.dead)return false;
   if(this.floorEscape){const escape=this.floorEscape;if(Date.now()-escape.at>750||escape.expires&&Date.now()>=escape.expires){this.floorEscape=null;b.setControlState('jump',false);return false;}

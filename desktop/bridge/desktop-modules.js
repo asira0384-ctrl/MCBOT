@@ -3,7 +3,7 @@ const R=(n,v,lo,hi,step=1)=>[n,'range',v,lo,hi,step],T=(n,v='')=>[n,'text',v],B=
 const catalog={
  MobAura:{group:'Combat',settings:[R('Range',4,1,6,.1),R('Chase Range',16,4,32,1),R('Attack Delay',500,100,2000,25),E('Weapon','Auto',['Auto','Sword','Axe']),E('Targets','Hostile',['Hostile','All Mobs'])]},
  KillAura:{group:'Combat',cmd:'killaura',key:'killaura',settings:[R('Reach',5,2,6,.1),R('Attack Delay',75,25,1000)]},
- CrystalAura:{group:'Combat',cmd:'crystalaura',key:'crystalaura',settings:[R('Reach',5,2,6,.1),R('Place Delay',50,0,1000),R('Break Delay',25,0,1000)]},
+ CrystalAura:{group:'Combat',cmd:'crystalaura',key:'crystalaura',settings:[R('Reach',5,2,6,.1),R('Place Delay',50,0,1000),R('Break Delay',25,0,1000),R('PlaceRange',5,2,6,.1),R('BreakRange',5,2,6,.1)]},
  PistonCrystal:{group:'Combat',cmd:'pistoncrystal',key:'pistoncrystal',settings:[R('Reach',5,2,6,.1)]},
  AntiCrystal:{group:'Combat',cmd:'anticrystal',key:'anticrystal',settings:[R('Depth',.55,.05,.8,.05)]},
  FeetTrap:{group:'Combat',cmd:'feettrap',key:'feettrap',settings:[]},
@@ -35,8 +35,8 @@ const catalog={
  AutoEmote:{group:'Misc',settings:[R('Interval',10,1,120)]},
  SkinStealer:{group:'Misc',settings:[T('Player')]}
 };
-const runtimeFields={'Reach':['range',2,6],'Attack Delay':['attackDelay',25,1000],'Place Delay':['crystalPlaceDelay',0,1000],'Break Delay':['crystalBreakDelay',0,1000],'Depth':['burrowDepth',.05,.8],'Horizontal':['velocityHorizontal',0,100],'Vertical':['velocityVertical',0,100]};
-const allowedRuntime={KillAura:['Reach','Attack Delay'],CrystalAura:['Reach','Place Delay','Break Delay'],PistonCrystal:['Reach'],AntiCrystal:['Depth'],Velocity:['Horizontal','Vertical']};
+const runtimeFields={'Reach':['range',2,6],'Attack Delay':['attackDelay',25,1000],'Place Delay':['crystalPlaceDelay',0,1000],'Break Delay':['crystalBreakDelay',0,1000],'PlaceRange':['crystalPlaceRange',2,6],'BreakRange':['crystalBreakRange',2,6],'Depth':['burrowDepth',.05,.8],'Horizontal':['velocityHorizontal',0,100],'Vertical':['velocityVertical',0,100]};
+const allowedRuntime={KillAura:['Reach','Attack Delay'],CrystalAura:['Reach','Place Delay','Break Delay','PlaceRange','BreakRange'],PistonCrystal:['Reach'],AntiCrystal:['Depth'],Velocity:['Horizontal','Vertical']};
 
 const extraSettings={KillAura:[R('Chase Range',30,5,64,.5),R('Chase Speed',.27,0,.5,.01),R('Block Reach',5,2,6,.1)],CrystalAura:[R('Block Reach',5,2,6,.1),R('Predict Packets',10,0,10),R('Chase Range',30,5,64,.5)],PistonCrystal:[R('Block Reach',5,2,6,.1),R('Break Delay',25,0,1000),R('Place Delay',50,0,1000),R('Predict Packets',10,0,10)],FeetTrap:[R('Block Reach',5,2,6,.1)]};
 Object.assign(runtimeFields,{'Chase Range':['chaseRange',5,64],'Chase Speed':['chaseSpeed',0,.5],'Block Reach':['blockReach',2,6],'Predict Packets':['crystalPredict',0,10]});
@@ -61,9 +61,11 @@ for(const n of ['KillAura','CrystalAura','PistonCrystal'])catalog[n].settings.pu
 for(const n of ['KillAura','CrystalAura','PistonCrystal']){catalog[n].settings.push(B('Rotate',true),R('Rotation Delay',0,0,500,5));}
 
 catalog.Offhand={...catalog.AutoTotem,settings:[B('Packet',true),B('Spam',false),R('Interval',0,0,2000,10)]};delete catalog.AutoTotem;
+catalog.AutoBreak={group:'Combat',settings:[]};
+catalog.AntiPiston={group:'Combat',settings:[]};
 catalog.PearlEscape={group:'Player',settings:[R('Health',12,6,20)]};
 catalog.AutoGG={group:'Chat',settings:[T('Message','GG')]};
-catalog.ShieldSwap={group:'Player',settings:[B('InHole',true),B('AutoSneak',true),R('Heart',8,1,20),B('AntiPiston',true),B('AntiAnchor',true),B('AntiCrystal',true),B('AntiBreak',true)]};
+catalog.ShieldSwap={group:'Player',settings:[B('RequireBackWall',false),B('AutoSneak',true),R('Heart',8,1,20),B('AntiPiston',true),B('AntiAnchor',true),B('AntiCrystal',true),B('AntiBreak',true)]};
 catalog.NukerPlus={group:'World',settings:[...catalog.Nuke.settings]};
 catalog.StairsNuker={group:'World',settings:[...catalog.Nuke.settings,T('Center X','0'),T('Center Z','0'),T('Inner Radius','128'),T('Inner Y','72'),T('Tread Width','1'),T('Steps','8'),E('Slope','Rise Outward',['Rise Outward','Fall Outward']),T('Fill Block','obsidian')]};
 for(const name of ['Glide','Flight'])catalog[name]={group:'Movement',settings:[R('Speed',.1,.02,.3,.01)]};
@@ -81,12 +83,13 @@ function validate(name,raw){const c=catalog[name];if(!c)throw fail('Unsupported 
 function snapshot(m){return [...m.names.keys()].map(id=>{const s=m.store.bot(id),w=m.workers.get(id),cfg={...require('../../src/app/runtime').defaults,...s.runtime},states={},values={};for(const [n,c]of Object.entries(catalog)){states[n]=c.key?!!cfg[c.key]:false;let v=values[n]={};for(const k of allowedRuntime[n]||[])v[k]=cfg[runtimeFields[k][0]];}
  Object.assign(states,{ChatSuffix:require('../../model/chat/delivery/chat-suffix').settings(s).enabled,Spam:!!s.desktopSpam?.enabled,TellSpam:!!s.desktopTellSpam?.enabled,Scaffold:s.scaffoldEnabled!==false,Supply:s.autoSupply!==false,Follow:!!s.follow?.enabled,AutoWalk:!!w?.runtime?.travel?.route&&w.runtime.travel.route.mode==='walk',ElytraFly:!!w?.runtime?.travel?.route&&w.runtime.travel.route.mode==='fly',Speed:cfg.chaseSpeed>0,Timer:cfg.straightTimer>0,AutoRespawn:s.respawn!==false,AutoKit:!!s.ignActions?.autoKit,AutoBack:!!s.ignActions?.autoBack,AutoWorld:!!s.ignActions?.autoWorld,Nuke:!!(s.nukeEnabled||w?.running||w?.startRequested),AutoEmote:!!s.cosmetic?.seconds,SkinStealer:!!s.cosmetic?.target,Greeter:!!s.greeting?.enabled,AutoReply:!!s.replies?.enabled,ChatLog:require('../../src/diagnostics/game-logs').settings(s).enabled!==false,Gemini:m.store.data.desktopAIEnabled!==false,AutoTPA:!!m.tpJobs?.[m.realm(id)]?.active&&(!m.tpJobs[m.realm(id)].ids||m.tpJobs[m.realm(id)].ids.includes(id))});
  for(const n of ['Circle','Orbit']){const c=m.circles?.[m.realm(id)];states[n]=!!c&&!!c.orbit===(n==='Orbit')&&!c.excluded.has(id);if(c)values[n]={Center:c.centerMode||'Player',Target:c.name||'',X:String(c.x??0),Y:String(c.y??64),Z:String(c.z??0),Radius:c.radius,'Angular Speed':c.speed||.5,Direction:c.direction===-1?'Counterclockwise':'Clockwise',Jump:!!c.jump};}
+ values.CrystalAura.PlaceRange=cfg.crystalPlaceRange??cfg.blockReach;values.CrystalAura.BreakRange=cfg.crystalBreakRange??cfg.blockReach;
  Object.assign(values.AutoEat,{Health:cfg.healHearts*2});Object.assign(values.AutoLog,{Health:cfg.logHearts*2,Condition:cfg.logMode||'empty-health',Absorption:!!cfg.logAbsorption});
  values.Speed={Speed:cfg.chaseSpeed,'Input Sprint':s.desktopSettings?.Speed?.['Input Sprint']!==false};values.Timer={Multiplier:cfg.straightTimer};values.LavaWalk={'Lava Speed':cfg.lavaSpeed};values.NoSlow={'Eat Speed':cfg.eatSpeed};values.AutoKit={Kit:s.ignActions?.kitName||''};values.AutoWorld={World:s.ignActions?.worldName||''};values.ElytraFly={...values.ElytraFly,Horizontal:cfg.flyHorizontal,Vertical:cfg.flyVertical};values.AutoEmote={Interval:s.cosmetic?.seconds||10,'Emote ID':s.cosmetic?.emoteId||''};states.EmoteStealer=!!s.cosmetic?.observeEmote;values.EmoteStealer={Player:s.cosmetic?.observeEmotePlayer||'','Last Emote ID':w?.bot?.lastObservedEmote?.id||''};values.FeetTrap['Rear Upper']=s.desktopSettings?.FeetTrap?.['Rear Upper']!==false;values.SkinStealer={Player:s.cosmetic?.target||''};values.Follow={Target:s.follow?.name||'',Mode:s.follow?.mode||'direct',Distance:s.follow?.distance||2};
  states.MobAura=!!s.mobAura?.enabled;values.MobAura={Range:s.mobAura?.range??4,'Chase Range':s.mobAura?.chaseRange??16,'Attack Delay':s.mobAura?.delay??500,Weapon:s.mobAura?.weapon||'Auto',Targets:s.mobAura?.targets||'Hostile'};
  values.Nuke=require('../../model/world/nuke').values(s);
- for(const n of ['PearlEscape','AutoGG']){const settings=s.desktopSettings?.[n]||{};states[n]=!!settings.enabled;values[n]={...settings};delete values[n].enabled;}
- states.ShieldSwap=!!s.desktopSettings?.ShieldSwap?.enabled;values.ShieldSwap={AutoSneak:s.desktopSettings?.ShieldSwap?.AutoSneak??s.desktopSettings?.AutoSneak?.enabled??true,InHole:s.desktopSettings?.ShieldSwap?.InHole!==false,Heart:s.desktopSettings?.ShieldSwap?.Heart??8,AntiPiston:s.desktopSettings?.ShieldSwap?.AntiPiston!==false,AntiAnchor:s.desktopSettings?.ShieldSwap?.AntiAnchor!==false,AntiCrystal:s.desktopSettings?.ShieldSwap?.AntiCrystal!==false,AntiBreak:s.desktopSettings?.ShieldSwap?.AntiBreak!==false};
+ for(const n of ['PearlEscape','AutoGG','AutoBreak','AntiPiston']){const settings=s.desktopSettings?.[n]||{};states[n]=!!settings.enabled;values[n]={...settings};delete values[n].enabled;}
+ states.ShieldSwap=!!s.desktopSettings?.ShieldSwap?.enabled;values.ShieldSwap={AutoSneak:s.desktopSettings?.ShieldSwap?.AutoSneak??s.desktopSettings?.AutoSneak?.enabled??true,RequireBackWall:!!s.desktopSettings?.ShieldSwap?.RequireBackWall,Heart:s.desktopSettings?.ShieldSwap?.Heart??8,AntiPiston:s.desktopSettings?.ShieldSwap?.AntiPiston!==false,AntiAnchor:s.desktopSettings?.ShieldSwap?.AntiAnchor!==false,AntiCrystal:s.desktopSettings?.ShieldSwap?.AntiCrystal!==false,AntiBreak:s.desktopSettings?.ShieldSwap?.AntiBreak!==false};
  const job=s.miningModule||'Nuke',active=states.Nuke;
  for(const name of ['Nuke','NukerPlus','StairsNuker']){
   states[name]=active&&name===job;
@@ -145,7 +148,7 @@ async function apply(web,session,d){
   (s.desktopSettings??={})[n]={...v,enabled:on===null?!!s.desktopSettings?.[n]?.enabled:on};
   if(on!==null&&w?.runtime){w.runtime.targetCache=null;if(on)w.runtime.wakeCombat();else w.runtime.combatAbort?.abort();}
  }
- if(['PearlEscape','AutoGG'].includes(n))(s.desktopSettings??={})[n]={...v,enabled:on===null?!!s.desktopSettings?.[n]?.enabled:on};
+ if(['PearlEscape','AutoGG','AutoBreak','AntiPiston'].includes(n))(s.desktopSettings??={})[n]={...v,enabled:on===null?!!s.desktopSettings?.[n]?.enabled:on};
  if(n==='ShieldSwap'){
   (s.desktopSettings??={}).ShieldSwap={...v,enabled:on===null?!!s.desktopSettings?.ShieldSwap?.enabled:on};
   if(w?.runtime){w.runtime.shieldSwap.lastDesired=null;w.runtime.shieldSwap.tick();}
@@ -181,7 +184,7 @@ async function apply(web,session,d){
  if(n==='SkinStealer'&&(on!==null||s.cosmetic?.target))lines.push(await cmd(id,'skinstealer '+(on===false?'off':v.Player)));
  if(n==='Greeter'||n==='AutoReply'){const section=n==='Greeter'?'greeting':'replies',old=require('../../model/chat/greetings/messaging').config(m,id,section,w?.bot),enabled=on===null?old.enabled:on;require('../../model/chat/greetings/messaging').configure(m,[id],section,n==='Greeter'?{enabled,targets:v.Players,join:v.Join,leave:v.Leave,chat:v.Chat,delivery:v.Delivery}:{enabled,targets:v.Players,messages:v.Messages});lines.push('Chat settings saved');}
  if(n==='CustomCommand'){if(on===true){require('../../model/server/actions/fleet-teleport').send(m.worker(id).bot,v.Command);lines.push('Command queued');}}
- if(!require('../../model/combat/block-tactics').modules.includes(n)&&!['ShieldSwap','PearlEscape','AutoGG'].includes(n))(s.desktopSettings??={})[n]=v;results.push({id,ok:true,result:lines.join(' / ')||'Settings saved'});m.changed?.(id,'desktop');
+ if(!require('../../model/combat/block-tactics').modules.includes(n)&&!['ShieldSwap','PearlEscape','AutoGG','AutoBreak','AntiPiston'].includes(n))(s.desktopSettings??={})[n]=v;results.push({id,ok:true,result:lines.join(' / ')||'Settings saved'});m.changed?.(id,'desktop');
  }catch(e){results.push({id,ok:false,result:e.message});}}
  m.store.save();return {ok:results.every(r=>r.ok),results,result:results.map(r=>'Bot'+r.id+': '+r.result).join('\n')};
 }

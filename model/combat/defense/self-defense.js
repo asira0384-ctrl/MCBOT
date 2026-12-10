@@ -27,8 +27,7 @@ class SelfDefense{
     if(!this.rear?.center.equals(p)){
      const dx=Math.abs(delta.x)>=Math.abs(delta.z)?-(Math.sign(delta.x)||1):0;
      const dz=dx?0:-(Math.sign(delta.z)||1);
-     const side=dx?(Math.sign(delta.z)||1):(Math.sign(delta.x)||1);
-     this.rear={center:p,positions:[p.offset(dx,1,dz),p.offset(dx+(dz?side:0),1,dz+(dx?side:0))]};
+     this.rear={center:p,positions:[p.offset(dx,1,dz)]};
     }
     const upper=this.rear.positions.find(q=>air(b.blockAt(q))&&!this.occupied(q)&&placementSupport(b,q));
     if(upper&&!r.selfAnvilBusy)this.placeWall(p,upper,'背面の上段を設置');
@@ -36,7 +35,7 @@ class SelfDefense{
    if(!this.task)this.state='自分のホール内で防御';
    return true;
   }
-  this.rear=null;
+  if(this.rear&&!this.rear.center.equals(p))this.rear=null;
   if(r.config.feettrap||this.goal&&!protectedHole(b,this.goal)){this.goal=null;if(r.travel.following?.kind==='self-hole')r.travel.stopFollowing();}
   if(!r.config.feettrap&&!this.goal&&now-this.lastScan>=1000){this.lastScan=now;this.goal=this.nearest(p);}
   if(this.goal&&this.goal.distanceTo(p)>.1){r.travel.follow(this.goal.offset(.5,0,.5),.21,'self-hole',.25);this.state='近くの空いているホールへ移動';return true;}

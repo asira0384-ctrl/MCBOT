@@ -25,7 +25,14 @@ const itemName=(bot,i)=>i&&i.network_id?(bot.name?.(i)||'id'+i.network_id)+'x'+i
 function describe(bot,list){return list.map(c=>c.type+'['+c.slot+'] expected='+itemName(bot,c.item)+' actual='+itemName(bot,current(bot,c))).join(' / ');}
 // Same item type and count. Ignores metadata/NBT wording differences between client and server.
 const looseSame=(a,b)=>!a?.network_id&&!b?.network_id||!!a&&!!b&&a.network_id===b.network_id&&a.count===b.count;
-const looseMatches=(bot,changes)=>changes.every(c=>looseSame(current(bot,c),c.item));
+function confirmedSlots(bot,list,before){
+ return list.every((change,index)=>{
+  const actual=current(bot,change);
+  if(same(actual,change.item))return true;
+  // Equal IDs and counts cannot prove a swap between different variants.
+  return !looseSame(before[index],change.item)&&looseSame(actual,change.item);
+ });
+}
 function trace(bot,event,detail){const rows=bot.inventoryTrace??=[];rows.push({at:new Date().toISOString().slice(11,23),event,...detail});if(rows.length>40)rows.splice(0,rows.length-40);}
 function requestSync(bot){
  if(!bot.connected||bot.ended)return false;bot.inventoryResyncs=(bot.inventoryResyncs||0)+1;
@@ -71,17 +78,17 @@ async function transact(bot,action,changes,signal,force){signal??=bot.operationS
  // the grace window therefore means "accepted". A full inventory that still shows the old
  // slots counts as a rejection and falls through to the normal timeout/fallback path.
  const timeoutMs=bot.inventoryTimeoutMs||(bot.urgentOffhandPending?1800:7000);
- const optimistic=legacy&&bot.inventoryOptimistic!==false&&!bot.urgentOffhandPending&&list.every(c=>c.type==='inventory');
- const graceMs=Math.min(Math.max(400,(bot.rttMs||100)*3+200),Math.floor(timeoutMs*0.8));
- const settleMs=Math.min(Math.max(120,bot.rttMs||100),Math.floor(graceMs/3));
+ const optimistic=legacy&&bot.inventoryOptimistic!==false&&!bot.urgentOffhandPending&&list.every((c,i)=>c.type==='inventory'&&(!looseSame(before[i],c.item)||same(before[i],c.item)));
+ const rtt=Number.isFinite(bot.rttMs)&&bot.rttMs>0?bot.rttMs:100;
+ const graceMs=Math.min(Math.max(150,rtt*2+50),Math.floor(timeoutMs*.8));
+ const settleMs=Math.min(rtt,Math.floor(graceMs/2));
  const stats={attempts:0,refreshes:0,fullSnapshots:0};
- const mainSwap=legacy&&action.type_id==='swap'&&list.length===2&&list.every(c=>c.type==='inventory');
  const sendLegacy=()=>{
   const items=list.map(c=>current(bot,c));
   const actions=list.map((c,index)=>{
    const window=windowId(bot,c.type);
    if(window===undefined)throw Error('コンテナの番号を確認できません');
-   return legacyAction('container',window,c.slot,legacyItem(items[index]),legacyItem(mainSwap?items[1-index]:c.item));
+   return legacyAction('container',window,c.slot,legacyItem(items[index]),legacyItem(c.item));
   });
   if(action.type_id==='drop')actions.push(legacyAction('world_interaction',undefined,0,legacyItem(null),{...before[0],count:action.count},0));
   stats.attempts++;
@@ -90,10 +97,10 @@ async function transact(bot,action,changes,signal,force){signal??=bot.operationS
   trace(bot,'send-legacy',{attempt:stats.attempts,actions:actions.map(a=>({window:a.window_id,slot:a.slot,old:itemName(bot,a.old_item),new:itemName(bot,a.new_item)}))});
  };
  try{
-  const response=await new Promise((resolve,reject)=>{let timer,refreshTimer,silentTimer,finished=false,contradicted=false;
+  const response=await new Promise((resolve,reject)=>{let timer,refreshTimer,silentTimer,finished=false,contradicted=false,partial=false;
    const clean=()=>{finished=true;clearTimeout(timer);clearTimeout(refreshTimer);clearTimeout(silentTimer);bot.client.removeListener('item_stack_response',onResponse);bot.removeListener('inventorySnapshot',onSnapshot);bot.removeListener('inventoryContents',onContents);bot.removeListener('end',ended);signal?.removeEventListener('abort',aborted);};
    const fail=e=>{clean();reject(e);},done=r=>{clean();resolve(r);},ended=()=>fail(Error('切断')),aborted=()=>fail(Error('停止しました'));
-   const onSnapshot=()=>{if(epoch!==bot.abortVersion||signal?.aborted){aborted();return;}if(matches(bot,list)||looseMatches(bot,list))done({status:'ok',request_id:id,containers:[],verifiedSnapshot:true});};
+   const onSnapshot=()=>{if(epoch!==bot.abortVersion||signal?.aborted){aborted();return;}if(confirmedSlots(bot,list,before))done({status:'ok',request_id:id,containers:[],verifiedSnapshot:true});else if(!unchanged())partial=true;};
    const unchanged=()=>list.every((c,i)=>same(current(bot,c),before[i]));
    const onContents=wid=>{
     if(!playerInventory(wid)||finished)return;
@@ -101,15 +108,8 @@ async function transact(bot,action,changes,signal,force){signal??=bot.operationS
     trace(bot,'contents',{state:describe(bot,list)});
     // A full inventory that still shows the old slots, received after the server could have
     // processed the move, is an explicit rejection (not silence).
-    if(Date.now()-started>settleMs&&unchanged()&&!looseMatches(bot,list))contradicted=true;
-    // A full server snapshot verifies both slots together. Never replay
-    // a swap if the first request might have succeeded or only partly echoed.
-    if(!mainSwap||stats.attempts!==1||stats.refreshes<2||stats.fullSnapshots<2||
-       Date.now()-started<450||!unchanged()||signal?.aborted||epoch!==bot.abortVersion)return;
-    try{
-     sendLegacy();
-     if(!finished){stats.refreshes++;requestSync(bot);bot.client._tick?.();}
-    }catch(error){fail(error);}
+    if(Date.now()-started>settleMs&&unchanged()&&!confirmedSlots(bot,list,before))contradicted=true;
+
    };
    const onResponse=p=>{if(legacy)return;const r=p.responses?.find(r=>r.request_id===id);if(!r)return;trace(bot,'stack-response',{status:r.status});
     if(r.status!=='ok'&&r.status!==0){fail(Error('サーバーがアイテム操作を拒否しました'));return;}
@@ -123,21 +123,15 @@ async function transact(bot,action,changes,signal,force){signal??=bot.operationS
    try{
     if(legacy){
      sendLegacy();
-     // Successful Nukkit moves may only update other viewers. Request
-     // authoritative inventory contents right after the ordered move.
-     const refresh=()=>{
-      if(finished||stats.refreshes>=5||signal?.aborted||!bot.connected||epoch!==bot.abortVersion)return;
-      try{
-       stats.refreshes++;
-       requestSync(bot);
-       bot.client._tick?.();
-       if(!finished&&stats.refreshes<5)refreshTimer=setTimeout(refresh,[250,300,500,800][stats.refreshes-1]);
-      }catch(e){fail(e);}
-     };
-     if(!finished)refreshTimer=setTimeout(refresh,0);
+     // Let ordinary slot echoes finish the request first. Ask once if they do not arrive.
+     if(!finished)refreshTimer=setTimeout(()=>{
+      if(finished||signal?.aborted||!bot.connected||epoch!==bot.abortVersion)return;
+      try{stats.refreshes++;requestSync(bot);bot.client._tick?.();}
+      catch(e){fail(e);}
+     },Math.min(Math.max(40,rtt),Math.floor(timeoutMs/3)));
       if(optimistic)silentTimer=setTimeout(()=>{
-       if(finished||contradicted||signal?.aborted||!bot.connected||epoch!==bot.abortVersion)return;
-       if(!matches(bot,list)&&!looseMatches(bot,list))applyResponse(bot,list,{containers:[]});
+       if(finished||contradicted||partial||signal?.aborted||!bot.connected||epoch!==bot.abortVersion)return;
+       if(!confirmedSlots(bot,list,before))applyResponse(bot,list,{containers:[]});
        trace(bot,'no-correction',{waitedMs:Date.now()-started,state:describe(bot,list)});
        stats.optimistic=true;
        done({status:'ok',request_id:id,containers:[],optimistic:true});
@@ -155,9 +149,9 @@ async function transact(bot,action,changes,signal,force){signal??=bot.operationS
  }catch(e){bot.lastStackResponse={id,status:'failed',mode:type,...stats,at:Date.now(),reason:e.message};
    if(e.inventoryUnconfirmed&&legacy&&!force&&bot.inventoryMode==='auto'&&bot.inventoryAutoFallback!==false&&bot.connected&&!bot.ended&&!signal?.aborted&&epoch===bot.abortVersion){
     const recovered=await stackFallback(bot,action,list,before,signal).catch(()=>null);
-    if(recovered)return recovered;
+    if(recovered){if(recovered.verifiedSnapshot)bot.lastStackResponse={id,status:'ok',mode:type,...stats,at:Date.now(),durationMs:Date.now()-started,confirmedBy:'late_inventory_snapshot'};return recovered;}
    }
-   if(bot.connected&&!bot.ended)try{requestSync(bot);bot.client._tick?.();}catch{}throw e;}
+   if(!legacy&&bot.connected&&!bot.ended)try{requestSync(bot);bot.client._tick?.();}catch{}throw e;}
  finally{if(bot.pendingStackRequest?.id===id)bot.pendingStackRequest=null;bot.inventoryRevision=(bot.inventoryRevision||0)+1;bot.emit('inventorySnapshot');}
 }
 // The legacy transaction got no confirmation. Ask for a fresh full snapshot first: replaying
@@ -172,7 +166,7 @@ async function stackFallback(bot,action,list,before,signal){
   try{requestSync(bot);bot.client._tick?.();}catch{finish();}
  });
  if(!bot.connected||bot.ended||signal?.aborted)return null;
- if(looseMatches(bot,list)){trace(bot,'late-confirmed',{state:describe(bot,list)});return {status:'ok',request_id:0,containers:[],verifiedSnapshot:true};}
+ if(confirmedSlots(bot,list,before)){trace(bot,'late-confirmed',{state:describe(bot,list)});return {status:'ok',request_id:0,containers:[],verifiedSnapshot:true};}
  if(!refreshed||!list.every((c,i)=>looseSame(current(bot,c),before[i]))){trace(bot,'fallback-skipped',{reason:'slots changed unexpectedly',state:describe(bot,list)});return null;}
  trace(bot,'fallback-stack',{state:describe(bot,list)});
  const response=await transact(bot,action,list.map(c=>({type:c.type,slot:c.slot,item:c.item})),signal,'stack');

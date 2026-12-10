@@ -370,6 +370,19 @@ function _sendPositionPacket(bot, inputX, inputZ) {
     if (bot.shieldSneaking) bot.controlState.sneak = true
     if (!bot.entity || !bot.client) return
 
+    if ((bot.shieldSneaking || bot._lastShieldSneak) && require('../../../../src/bedrock/movement-wire').mode(bot) === 'legacy') {
+        const desired = !!bot.controlState.sneak
+        if (desired !== !!bot._lastShieldSneak) {
+            const position = { x: 0, y: 0, z: 0 }
+            bot.client.queue('player_action', {
+                runtime_entity_id: BigInt(bot._runtimeEntityId),
+                action: desired ? 'start_sneak' : 'stop_sneak',
+                position, result_position: position, face: 0
+            })
+            bot._lastShieldSneak = desired
+        }
+    }
+
     const entity = bot.entity
     const cs = bot.controlState
 

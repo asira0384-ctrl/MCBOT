@@ -3,7 +3,16 @@
 const {protectedHole}=require('./self-defense');
 
 class ShieldSwap{
- constructor(runtime){this.runtime=runtime;this.bot=runtime.bot;this.lastThreatUntil=0;this.lastDesired=null;this.lastScan=0;this.onPop=()=>{if(this.enabled){this.lastThreatUntil=Date.now()+1000;this.tick();}};this.bot.on('totemUsed',this.onPop);}
+ constructor(runtime){this.runtime=runtime;this.bot=runtime.bot;this.lastThreatUntil=0;this.lastDesired=null;this.lastScan=0;this.onPop=()=>{if(this.enabled){this.lastThreatUntil=Date.now()+1000;this.tick();}};this.bot.on('totemUsed',this.onPop);
+  this.onCooldown=packet=>{
+   if(!/^(?:minecraft:)?shield$/i.test(String(packet.item_category??'')))return;
+   const ticks=Number(packet.cooldown_duration);
+   if(!Number.isFinite(ticks)||ticks<0||ticks>12000)return;
+   this.cooldownUntil=Date.now()+ticks*50;
+   this.tick();
+  };
+  this.bot.client?.on?.('player_start_item_cooldown',this.onCooldown);
+ }
  get settings(){return this.runtime.worker.state.desktopSettings?.ShieldSwap||{};}
  get enabled(){return !!this.settings.enabled;}
  usableShield(){const b=this.bot,items=b.list().filter(item=>item.name==='shield'),offhand=b.offhand?.[0];if(offhand&&b.name(offhand)==='shield')items.push({name:'shield',raw:offhand});return items.some(item=>336-b.damage(item.raw||item)>3);}
@@ -22,12 +31,22 @@ class ShieldSwap{
  }
  desired(){
   if(!this.enabled||!this.bot.entity||!this.bot.connected||this.bot.dead)return null;
-  const b=this.bot,cfg=this.settings,current=b.name(b.offhand?.[0]);
-  if(/totem/.test(current)||!current&&(b.find('totem_of_undying')||b.find('totem')))return 'totem';
-  const low=(Number(b.health||0)+Number(b.absorption||0))/2<=(cfg.Heart??8);
-  if(low||this.threat())return 'totem';
-  const inHole=cfg.InHole===false||protectedHole(b,this.runtime.selfDefense.pose().floored(),{anvil:true});
-  return inHole&&(cfg.AntiBreak===false||this.usableShield())?'shield':'totem';
+  const b=this.bot,cfg=this.settings, p=this.runtime.selfDefense.pose().floored();
+  const hard=block=>block?.solid&&['obsidian','bedrock'].includes(block.name);
+  const inHole=protectedHole(b,p,{anvil:true})&&hard(b.blockAt(p.offset(0,-1,0)))&&
+   [[1,0],[-1,0],[0,1],[0,-1]].every(([x,z])=>hard(b.blockAt(p.offset(x,0,z))));
+  const rear=this.runtime.selfDefense.rear;
+  const yaw=b.entity.yaw||0, dx=Math.sin(yaw), dz=-Math.cos(yaw);
+  const rearBlock=rear?.center.equals(p)?rear.positions[0]:
+   p.offset(Math.abs(dx)>Math.abs(dz)?Math.sign(dx):0,1,Math.abs(dx)>Math.abs(dz)?0:Math.sign(dz));
+  const backWall=hard(b.blockAt(rearBlock))&&hard(b.blockAt(rearBlock.offset(0,-1,0)));
+  const cooldown=Date.now()<(this.cooldownUntil||0);
+  this.decision={inHole,backWall,cooldown};
+  const reason=cooldown?'shield_cooldown':!inHole?'unsafe_hole':cfg.RequireBackWall&&!backWall?'missing_back_wall':
+   !this.usableShield()?'shield_missing_or_worn':
+   (Number(b.health||0)+Number(b.absorption||0))/2<=(cfg.Heart??8)?'low_health':this.threat()?'nearby_threat':null;
+  this.decision.reason=reason;
+  return reason?'totem':'shield';
  }
  shouldUseTotem(){return !this.enabled||this.desired()==='totem';}
  tick(){
@@ -42,8 +61,8 @@ class ShieldSwap{
    b.lookAt(target.position.offset(0,1.4,0),false);
   if(desired!==this.lastDesired){this.lastDesired=desired;this.runtime.wakeEquipment?.();}
  }
- snapshot(){return {enabled:this.enabled,desired:this.desired(),threatUntil:this.lastThreatUntil};}
- destroy(){this.bot.removeListener('totemUsed',this.onPop);}
+ snapshot(){return {enabled:this.enabled,desired:this.desired(),threatUntil:this.lastThreatUntil,cooldownUntil:this.cooldownUntil||0,...this.decision};}
+ destroy(){this.bot.removeListener('totemUsed',this.onPop);this.bot.client?.removeListener?.('player_start_item_cooldown',this.onCooldown);}
 }
 
 module.exports={ShieldSwap};
