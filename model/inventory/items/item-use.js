@@ -2,7 +2,13 @@
 const {setTimeout:wait}=require('node:timers/promises');
 const {useItem,emptyItem}=require('../../../src/bedrock/protocol');
 function busy(){return Object.assign(Error('飲食中の手の操作が完了するまで待機します'),{code:'HAND_BUSY'});}
-function protects(bot,type,slot){return !!bot.handUse&&(['hotbar_and_inventory','inventory','hotbar'].includes(type))&&(bot.handUse.slot===undefined||bot.handUse.slot===slot);}
+function protects(bot,type,slot){
+ const use=bot.handUse;
+ if(!use||!['hotbar_and_inventory','inventory','hotbar'].includes(type))return false;
+ if(use.slot!==undefined)return use.slot===slot;
+ if(use.phase!=='selecting'||use.originalSlot===undefined)return true;
+ return [use.originalSlot,use.selectingTarget,bot.quickBarSlot].includes(slot);
+}
 async function consume(bot,item,kind,signal){
  if(bot.handUse||bot.actionHandBusy)throw busy();if(!item)throw Error('飲食アイテムがありません');
  const state={kind,phase:'selecting',name:item.name,originalSlot:item.slot,startedAt:Date.now(),attempt:0};bot.handUse=state;bot.straightTimerActive=false;
@@ -35,7 +41,11 @@ async function consume(bot,item,kind,signal){
    }
    state.phase='confirming';bot.usingItem=false;
    // Some peers don't echo the consumed stack. Ask for the actual inventory.
-   if(legacy&&!confirmed())require('./inventory').requestSync(bot);
+   if(legacy&&!confirmed()){
+    // Process a consumption echo already queued by the network adapter.
+    await Promise.resolve();
+    if(!confirmed()&&!signal?.aborted)require('./inventory').requestSync(bot);
+   }
    await pause(timeout);if(confirmed())break;
    // A refreshed server effect may precede its inventory echo. Wait for that
    // echo instead of starting a second apple/potion while it is already active.

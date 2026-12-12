@@ -7,7 +7,16 @@ function wanted(name){return /_sword$|_axe$|_pickaxe$|_helmet$|_chestplate$|_leg
 function equipSlot(bot,name){const pa=!!bot.motion?.runtime?.config.pistoncrystal;const preferred=name.endsWith('_sword')?0:name.endsWith('_pickaxe')?1:/apple/.test(name)?2:name==='potion'?3:/totem/.test(name)?4:name==='end_crystal'?6:/^(sticky_)?piston$/.test(name)?7:name==='redstone_block'?8:name==='obsidian'?(pa?5:7):5;
  for(const slot of [preferred,...[5,8,7,6,4,3].filter(n=>n!==preferred)]){if(require('../items/inventory').touches(bot,slot)||require('../items/item-use').protects(bot,'inventory',slot)&&!(bot.handUse.phase==='selecting'&&bot.handUse.name===name))continue;const existing=bot.name(bot.items[slot]);const category=n=>n.endsWith('_sword')?'sword':n.endsWith('_pickaxe')?'pickaxe':/apple/.test(n)?'food':null;const protectedItem=category(existing);if(!existing||!protectedItem||protectedItem===category(name))return slot;}return -1;
 }
-function slotChoices(bot,{pistoncrystal=false}={}){return [[0,best(bot,'_sword')],[1,bot.tool()],[2,bot.find('enchanted_golden_apple')],[3,strengthPotion(bot)],[4,bot.find('totem')||bot.find('totem_of_undying')],[5,pistoncrystal?bot.find('obsidian'):bot.find('shield')],...(pistoncrystal?[[6,bot.find('end_crystal')],[7,bot.find('piston')||bot.find('sticky_piston')],[8,bot.find('redstone_block')]]:[[6,bot.find('end_crystal')||bot.find('firework_rocket')],[7,bot.find('obsidian')],...(bot.find('end_crystal')?[[8,bot.find('firework_rocket')]]:[])])].filter(([,item])=>item);}
+function slotChoices(bot,{pistoncrystal=false}={}){return [[0,best(bot,'_sword')],[1,bot.tool()],[2,bot.find('enchanted_golden_apple')],[3,strengthPotion(bot)],[4,bot.find('totem')||bot.find('totem_of_undying')],[5,pistoncrystal?bot.find('obsidian'):bot.find('shield')],...(pistoncrystal?[[6,bot.find('end_crystal')],[7,bot.find('piston')||bot.find('sticky_piston')],[8,bot.find('redstone_block')]]:[[6,bot.find('end_crystal')||bot.find('firework_rocket')],[7,bot.find('obsidian')],...(bot.find('end_crystal')?[[8,bot.find('firework_rocket')]]:[])])].filter(([dest,item])=>{
+ if(!item)return false;
+ const controller=bot.offhandController;
+ if(!controller)return true;
+ if(controller.reserved(dest)||controller.reserved(item.slot))return false;
+ // A direct refill can use any player slot. Do not pre-move its stock via
+ // a speculative hotbar transaction while the server still owns the swap.
+ if(controller.enabled()&&controller.state.mode==='Packet'&&/^(totem|totem_of_undying|shield)$/.test(item.name))return false;
+ return true;
+});}
 async function urgentOffhand(bot,signal){
  if(bot.offhandController){bot.offhandController.request();return false;}
  if(!bot.motion?.runtime?.config.autototem||bot.motion.runtime.shieldSwap?.desired()==='shield'||bot.manualInventoryBusy||/totem/.test(bot.name(bot.offhand[0])))return false;const held=bot.find('totem_of_undying')||bot.find('totem');if(!held||require('../items/hand').protects(bot,'inventory',held.slot)||require('../items/item-use').protects(bot,'inventory',held.slot))return false;

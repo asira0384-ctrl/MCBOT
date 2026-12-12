@@ -19,10 +19,12 @@ function fixture(t,item,mode,stock){
   if(data.transaction.transaction_type!=='normal')return;
   sends++;
   const slot=data.transaction.actions[0].slot;
-  setTimeout(()=>{
+  const echo=()=>{
    [b.items[slot],b.offhand[0]]=[b.offhand[0],b.items[slot]];
    b.inventoryRevision++;b.emit('inventorySnapshot');
-  },8);
+  };
+  if(b.holdEcho)b.releaseEcho=echo;
+  else setTimeout(echo,8);
  };
  b._swapContainer=(from,slot,to,dst,signal)=>transact(b,{type_id:'swap',confirmed:true},[{array:b.items,slot,item:b.offhand[0]},{array:b.offhand,slot:0,item:b.items[slot]}],signal);
  const r={bot:b,config:{autototem:true,offhandItem:item,offhandMode:mode}};
@@ -32,11 +34,16 @@ function fixture(t,item,mode,stock){
 for(const mode of ['Packet','Normal','2b2e'])for(const item of ['Totem','Shield']){
  test(mode+' '+item,async t=>{
   const f=fixture(t,item,mode,[item]);f.b.handUse={kind:'food',slot:0};
+  // Explicitly release the server echo: under load setImmediate can run after an 8ms timer.
+  f.b.holdEcho=true;
   const task=f.c.request();await new Promise(setImmediate);
-  assert.equal(f.c.state.success,0);await task;assert.equal(f.c.state.success,1);
+  assert.equal(f.c.state.success,0);
+  assert.equal(f.sends,1);
+  f.b.releaseEcho();
+  await task;assert.equal(f.c.state.success,1);
   assert.equal(f.opens,mode==='Packet'?0:1);assert.equal(f.b.handUse.slot,0);
   f.c.request(true);assert.equal(f.sends,1);
-  t.diagnostic('queue to slot confirmation '+f.c.state.durationMs.toFixed(2)+' ms');
+  assert.equal(f.c.state.last.proof,'both_slots');
  });
 }
 test('Auto switches on pickup, replenishes after consumption and respects shield decision',async t=>{
