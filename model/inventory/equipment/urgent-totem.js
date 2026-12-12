@@ -1,21 +1,83 @@
 'use strict';
-class UrgentTotem{
- constructor(runtime){this.runtime=runtime;this.bot=runtime.bot;this.state={phase:'idle'};this.onPop=()=>{if(runtime.config.offhandPacket===false||!runtime.config.autototem)return;runtime.combatAbort?.abort();if(this.task)this.bot.urgentOffhandPending=true;clearTimeout(this.retryTimer);this.retryAt=0;this.spamAt=0;this.popAt=Date.now();this.popSequence=(this.popSequence||0)+1;this.request();};this.onChange=()=>this.request();this.onHand=()=>{if(!this.notifyingHand)this.request();};this.pulse=setInterval(()=>{if(runtime.config.offhandPacket!==false&&!this.task)this.request();},50);this.pulse.unref?.();this.bot.on('totemUsed',this.onPop);for(const event of ['inventorySnapshot','spawn'])this.bot.on(event,this.onChange);this.bot.on('handAvailable',this.onHand);}
- needsTotem(){
-  const b=this.bot,s=this.runtime.shieldSwap,name=b.name(b.offhand?.[0]);
-  if(/totem/.test(name))return false;
-  if(name)return name==='shield'&&!!s?.enabled&&s.shouldUseTotem();
-  return !s?.enabled||s.shouldUseTotem();
+const inventory=require('../items/inventory');
+const hand=require('../items/hand');
+const use=require('../items/item-use');
+const kind=name=>['totem','totem_of_undying'].includes(name)?'Totem':name==='shield'?'Shield':null;
+
+class UrgentTotem {
+ constructor(runtime){
+  this.runtime=runtime;
+  this.bot=runtime.bot;
+  this.bot.offhandController=this;
+  this.state={phase:'idle',success:0,failed:0};
+  this.sent=[];
+  this.controller=new AbortController();
+  this.change=()=>this.request();
+  this.events=['inventorySnapshot','spawn','totemUsed','handAvailable'];
+  for(const event of this.events)this.bot.on(event,this.change);
+  this.pulse=setInterval(()=>this.request(true),50);
+  this.pulse.unref();
  }
- request(){const r=this.runtime,b=this.bot;if(!this.needsTotem())return this.task;if(this.closed||r.config.offhandPacket===false||this.task||r.destroyed||!b.connected||b.dead||!r.config.autototem||b.manualInventoryBusy||b.handUse&&!b.inventoryOpen&&!(b.handUse.kind==='food'&&b.inventoryMode==='stack')||!(b.find('totem_of_undying')||b.find('totem'))||Date.now()<(this.retryAt||0))return this.task;
- this.state={phase:'requested',requestedAt:Date.now(),popAt:this.popAt||null};b.urgentOffhandPending=true;b.offhandRefreshPending=false;r.combatAbort?.abort();if(r.worker.running){r.resumeMining=true;r.worker.stop();}const controller=this.controller=new AbortController(),popSequence=this.popSequence||0;
- this.task=Promise.resolve().then(async()=>{if(b.dead||!b.connected||!r.config.autototem)return;if(b.pendingStackRequest)await b.waitUntil(()=>!b.pendingStackRequest,1200,controller.signal);if(b.manualInventoryBusy||!r.config.autototem)return;if(b.handUse&&!b.inventoryOpen&&!(b.handUse.kind==='food'&&b.inventoryMode==='stack'))return;if(!b.handUse&&!b.inventoryOpen)await b.openInventory(controller.signal);const item=b.find('totem_of_undying')||b.find('totem');if(!item||!this.needsTotem())return;if(require('../items/item-use').protects(b,'inventory',item.slot)||require('../items/hand').protects(b,'inventory',item.slot))return;this.state.phase='sent';this.state.sentAt=Date.now();this.state.dispatchMs=this.state.sentAt-this.state.requestedAt;await b.swapContainer('hotbar_and_inventory',item.slot,'offhand',0,controller.signal);this.state.phase='confirmed';this.state.confirmedAt=Date.now();this.state.durationMs=this.state.confirmedAt-this.state.requestedAt;this.retryAt=0;}).catch(error=>{this.state.phase=/totem/.test(b.name(b.offhand?.[0]))?'equipped_source_unconfirmed':'retry';this.state.error=error.message;this.retryAt=Date.now()+100;
- if(!this.closed&&this.needsTotem()){
-  clearTimeout(this.retryTimer);
-  this.retryTimer=setTimeout(()=>this.request(),110);
-  this.retryTimer.unref?.();
+ recordPacket(){this.sent.push(performance.now());}
+ evaluate(){
+  const b=this.bot,c=this.runtime.config,s=this.runtime.shieldSwap,state=this.state;
+  this.sent=this.sent.filter(t=>performance.now()-t<1000);
+  state.packetsPerSecond=this.sent.length;
+  const current=kind(b.name(b.offhand?.[0]));
+  if(this.revision!==b.inventoryRevision||!this.stock){
+   const list=b.list?b.list():['totem_of_undying','shield'].map(n=>b.find(n)).filter(Boolean);
+   this.stock=list.filter(i=>kind(i.name));
+   this.revision=b.inventoryRevision;
+  }
+  const total=this.stock.reduce((n,i)=>n+(kind(i.name)==='Totem'?(i.count??1):0),0);
+  const override=s?.enabled?s.desired?.():null;
+  const item=c.offhandItem||'Totem';
+  const desired=override==='shield'?'Shield':override==='totem'?'Totem':item==='Auto'?(current==='Totem'||total?'Totem':'Shield'):item;
+  Object.assign(state,{item,mode:c.offhandMode||(c.offhandPacket===false?'Normal':'Packet'),spam:c.offhandSpam??true,delay:Math.min(1000,Math.max(0,Number(c.offhandInterval)||0)),desired,current,totemStock:total,eating:b.handUse?.kind==='food',shieldSwapOverride:override||false,inventoryQueue:b.inventoryQueue?.length||0});
+  return this.stock.find(i=>kind(i.name)===desired&&!hand.protects(b,'inventory',i.slot)&&!use.protects(b,'inventory',i.slot));
  }
- r.featureErrors??={};r.featureErrors['オフハンド装着']={message:error.message,at:Date.now(),retryAt:this.retryAt};}).finally(()=>{b.urgentOffhandPending=false;b.offhandRefreshPending=false;this.spamAt=Date.now()+Math.max(100,r.config.offhandInterval??0);this.task=null;if(!b.handUse&&!r.config.offhandSpam&&!b.manualInventoryBusy&&!b.pendingStackRequest)try{b.closeContainer();}catch{}this.notifyingHand=true;try{b.emit('handAvailable');}finally{this.notifyingHand=false;}if((this.popSequence||0)>popSequence&&!/totem/.test(b.name(b.offhand?.[0]))){this.retryAt=0;queueMicrotask(()=>this.request());}});return this.task;}
- destroy(){this.closed=true;clearInterval(this.pulse);clearTimeout(this.retryTimer);this.controller?.abort();this.bot.removeListener('totemUsed',this.onPop);this.bot.removeListener('handAvailable',this.onHand);for(const event of ['inventorySnapshot','spawn'])this.bot.removeListener(event,this.onChange);}
+ request(tick=false){
+  const b=this.bot,r=this.runtime,state=this.state;
+  if(this.closed||r.destroyed||!b.connected||b.dead||!(r.config.autototem||r.shieldSwap?.enabled))return;
+  const source=this.evaluate();
+  if(this.task)return this.task;
+  if(state.current===state.desired){state.phase='equipped';return;}
+  if(!source||b.manualInventoryBusy){state.phase=source?'manual_inventory':'no_available_source';return;}
+  if(Date.now()<(this.next||0))return;
+  if(tick&&state.phase==='retry'&&!state.spam&&this.failedRevision===b.inventoryRevision)return;
+  this.next=Date.now()+state.delay;
+  state.phase='queued';
+  const start=performance.now(),signal=this.controller.signal;
+  this.task=inventory.serial(b,async()=>{
+   let fresh=this.evaluate();
+   if(signal.aborted||b.dead||!b.connected||!(r.config.autototem||r.shieldSwap?.enabled)||!fresh||state.current===state.desired||b.manualInventoryBusy)return;
+   const mode=state.mode;
+   const opened=mode!=='Packet'&&!b.inventoryOpen;
+   try{
+    if(mode==='2b2e'||opened)await b.openInventory(signal);
+    fresh=this.evaluate();
+    if(!fresh||state.current===state.desired||signal.aborted||!(r.config.autototem||r.shieldSwap?.enabled))return;
+    const desired=state.desired;
+    this.direct=mode==='Packet';
+    state.phase='sent';
+    await (b._swapContainer||b.swapContainer).call(b,'hotbar_and_inventory',fresh.slot,'offhand',0,signal,true);
+    if(kind(b.name(b.offhand?.[0]))!==desired)throw Error('Offhand更新を確認できません');
+    state.phase='confirmed';state.success++;state.lastError=null;
+    state.durationMs=performance.now()-start;
+    state.averageMs=(state.averageMs||0)+(state.durationMs-(state.averageMs||0))/state.success;
+   }finally{this.direct=false;if(opened&&!b.handUse&&!b.manualInventoryBusy)b.closeContainer();}
+  },signal,true).catch(error=>{
+   r.featureErrors??={};r.featureErrors['オフハンド装着']={message:error.message,at:Date.now()};
+   state.failed++;state.phase='retry';state.lastError=error.message;this.stock=null;
+   this.failedRevision=b.inventoryRevision;
+   this.next=Date.now()+Math.max(50,state.delay,Math.min(1000,b.rttMs||100));
+  }).finally(()=>{this.task=null;});
+  return this.task;
+ }
+ destroy(){
+  this.closed=true;this.controller.abort();clearInterval(this.pulse);
+  for(const event of this.events)this.bot.removeListener(event,this.change);
+  if(this.bot.offhandController===this)delete this.bot.offhandController;
+ }
 }
 module.exports={UrgentTotem};

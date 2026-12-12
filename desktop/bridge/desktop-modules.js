@@ -60,7 +60,7 @@ for(const n of ['KillAura','CrystalAura','PistonCrystal'])catalog[n].settings.pu
 
 for(const n of ['KillAura','CrystalAura','PistonCrystal']){catalog[n].settings.push(B('Rotate',true),R('Rotation Delay',0,0,500,5));}
 
-catalog.Offhand={...catalog.AutoTotem,settings:[B('Packet',true),B('Spam',false),R('Interval',0,0,2000,10)]};delete catalog.AutoTotem;
+catalog.Offhand={...catalog.AutoTotem,settings:[E('Item','Totem',['Totem','Shield','Auto']),E('Mode','Packet',['Packet','Normal','2b2e']),B('Spam',true),R('Delay',0,0,1000)]};delete catalog.AutoTotem;
 const positionModules=['WallHold','TacticalStep','AutoHole'];
 catalog.WallHold={group:'Movement',settings:[R('Offset',.17,.01,.25,.01),B('CornerPriority',true),B('BackWallPriority',true)]};
 catalog.TacticalStep={group:'Movement',settings:[E('Mode','Smart',['Attack','Escape','Smart']),R('Range',3.5,1,3.5,.1),R('Cooldown',500,350,5000,50),B('DamageTrigger',true),B('KnockbackTrigger',true)]};
@@ -108,7 +108,7 @@ function snapshot(m){return [...m.names.keys()].map(id=>{const s=m.store.bot(id)
  states.Lyrics=!!w?.bot.lyrics;values.Lyrics=s.desktopSettings?.Lyrics||{};
  values.AdminUser={'Gamertags or XUIDs':(m.store.data.lumisAdmins||[]).map(user=>user.name||user.xuid).join(', ')};
  const ai=require('../../model/chat/ai/game-ai').settings(m.store);values.Gemini={Access:ai.mode,'Allowed Players':ai.allow.join('\n'),City:ai.city,Debug:ai.debug};
- states.Offhand=!!cfg.autototem;values.Offhand={Packet:cfg.offhandPacket!==false,Spam:!!cfg.offhandSpam,Interval:cfg.offhandInterval??0};values.ChatSuffix={Suffix:require('../../model/chat/delivery/chat-suffix').settings(s).suffix,'Fancy Text':!!s.chatSuffix?.fancy,'Green Text':!!s.chatSuffix?.green,'Random Text':!!s.chatSuffix?.random,'Min Length':s.chatSuffix?.min||4,'Max Length':s.chatSuffix?.max||8,'Private Chat':!!s.chatSuffix?.whisper};for(const [n,k] of [['Spam','desktopSpam'],['TellSpam','desktopTellSpam']]){const a=s[k]||{};values[n]={Player:a.player||'',Messages:a.messages?.join('\n')||'',Interval:a.interval||10,'Random Text':!!a.random,'Random Length':a.randomLength||6,'Random Only':!!a.randomOnly,'Random Interval':!!a.randomInterval,'Max Interval':a.maxInterval||2};}
+ states.Offhand=!!cfg.autototem;values.Offhand={Item:cfg.offhandItem||'Totem',Mode:cfg.offhandMode||(cfg.offhandPacket===false?'Normal':'Packet'),Spam:cfg.offhandSpam??true,Delay:Math.min(1000,cfg.offhandInterval||0)};values.ChatSuffix={Suffix:require('../../model/chat/delivery/chat-suffix').settings(s).suffix,'Fancy Text':!!s.chatSuffix?.fancy,'Green Text':!!s.chatSuffix?.green,'Random Text':!!s.chatSuffix?.random,'Min Length':s.chatSuffix?.min||4,'Max Length':s.chatSuffix?.max||8,'Private Chat':!!s.chatSuffix?.whisper};for(const [n,k] of [['Spam','desktopSpam'],['TellSpam','desktopTellSpam']]){const a=s[k]||{};values[n]={Player:a.player||'',Messages:a.messages?.join('\n')||'',Interval:a.interval||10,'Random Text':!!a.random,'Random Length':a.randomLength||6,'Random Only':!!a.randomOnly,'Random Interval':!!a.randomInterval,'Max Interval':a.maxInterval||2};}
  values.AutoTPA=s.desktopSettings?.AutoTPA||{Target:''};values.ChatQueue={'Send Interval':s.desktopChatQueue?.interval||5,Maximum:s.desktopChatQueue?.maximum||6};
  values.Jetpack={Speed:cfg.jetpackSpeed??1.4,'Minimum Health':cfg.jetpackHealth??12,Rotate:s.desktopSettings?.Jetpack?.Rotate!==false};
  for(const n of ['KillAura','CrystalAura','PistonCrystal'])values[n].Targets=cfg.attackAll?'All Players':'Enemies';for(const n of ['KillAura','CrystalAura','PistonCrystal']){values[n].Rotate=cfg[n==='KillAura'?'rotateKA':n==='CrystalAura'?'rotateCA':'rotatePA']!==false;values[n]['Rotation Delay']=cfg[n==='KillAura'?'rotateDelayKA':n==='CrystalAura'?'rotateDelayCA':'rotateDelayPA']??0;}return {id,states,values};});}
@@ -158,7 +158,7 @@ async function apply(web,session,d){
   if(w?.runtime){w.runtime.shieldSwap.lastDesired=null;w.runtime.shieldSwap.tick();}
   lines.push('ShieldSwap updated');
  }
- if(n==='Offhand'){const cfg=s.runtime??={};Object.assign(cfg,{offhandPacket:v.Packet,offhandSpam:v.Spam,offhandInterval:v.Interval});}
+ if(n==='Offhand'){const cfg=s.runtime??={};Object.assign(cfg,{offhandItem:v.Item,offhandMode:v.Mode,offhandPacket:v.Mode==='Packet',offhandSpam:v.Spam,offhandInterval:v.Delay});}
  if(n==='AntiCrystal'&&on===false){
   (s.runtime??={}).anticrystal=false;
   if(w?.runtime){w.runtime.config.anticrystal=false;w.runtime.prioritize('anticrystal',false);}

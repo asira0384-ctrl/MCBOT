@@ -38,7 +38,24 @@ function requestSync(bot){
  if(!bot.connected||bot.ended)return false;bot.inventoryResyncs=(bot.inventoryResyncs||0)+1;
  bot.client.queue('inventory_transaction',{transaction:{legacy:{legacy_request_id:0},transaction_type:'inventory_mismatch',actions:[]}});return true;
 }
-function serial(bot,fn,signal){const result=(bot.inventoryTail||Promise.resolve()).catch(()=>{}).then(()=>{if(signal?.aborted)throw Error('停止しました');return fn();});bot.inventoryTail=result.catch(()=>{});return result;}
+function serial(bot,fn,signal,priority=false){
+ const queue=bot.inventoryQueue??=[];
+ const result=new Promise((resolve,reject)=>{
+  const entry={fn,signal,resolve,reject};
+  if(priority)queue.unshift(entry);else queue.push(entry);
+ });
+ if(!bot.inventoryDraining){
+  bot.inventoryDraining=true;
+  bot.inventoryTail=Promise.resolve().then(async()=>{
+   try{while(queue.length){
+    const entry=queue.shift();
+    try{if(entry.signal?.aborted)throw Error('停止しました');entry.resolve(await entry.fn());}
+    catch(error){entry.reject(error);}
+   }}finally{bot.inventoryDraining=false;}
+  });
+ }
+ return result;
+}
 async function openInventory(bot,signal){signal??=bot.operationSignal;
  if(signal?.aborted||!bot.connected)throw Error('停止・切断しました');if(bot.inventoryOpening)return bot.inventoryOpening;if(bot.inventoryOpen)return;
  bot.closeContainer();bot.inventoryOpen=true;bot.inventoryOpenRequests++;bot.inventoryOpenState={phase:'opening',requestedAt:Date.now(),acknowledged:false};
@@ -65,12 +82,13 @@ async function transact(bot,action,changes,signal,force){signal??=bot.operationS
  // Capture container identities before openInventory can replace their arrays.
  // A full inventory_content often arrives while the screen is opening.
  const list=changesWithTypes(bot,changes),before=list.map(c=>clone(current(bot,c)));
- if(signal?.aborted||!bot.connected)throw Error('停止・切断しました');if(bot.inventoryOpening)await bot.inventoryOpening;else if(!bot.inventoryOpen&&!bot.window&&!(bot.handUse?.kind==='food'&&bot.inventoryMode==='stack'&&action.type_id==='swap'&&list.length===2&&list[0].type==='inventory'&&list[1].type==='offhand'&&!require('./item-use').protects(bot,'inventory',list[0].slot)))await bot.openInventory(signal);
+ if(signal?.aborted||!bot.connected)throw Error('停止・切断しました');const directOffhand=bot.offhandController?.direct===true&&list.length===2&&list[0].type==='inventory'&&list[1].type==='offhand';if(!directOffhand&&bot.inventoryOpening)await bot.inventoryOpening;else if(!directOffhand&&!bot.inventoryOpen&&!bot.window&&!(bot.handUse?.kind==='food'&&bot.inventoryMode==='stack'&&action.type_id==='swap'&&list.length===2&&list[0].type==='inventory'&&list[1].type==='offhand'&&!require('./item-use').protects(bot,'inventory',list[0].slot)))await bot.openInventory(signal);
  if(signal?.aborted||!bot.connected)throw Error('停止・切断しました');
  if(!list.every((c,i)=>same(current(bot,c),before[i])))throw Error('インベントリを開く間に所持品が変わりました。最新の枠で再実行してください');
  const needsConfirmation=action.confirmed===true;
  action={...action};delete action.confirmed;for(const field of ['source','destination'])if(action[field]){const ref=action[field],type=canonical(typeof ref.slot_type==='string'?ref.slot_type:ref.slot_type?.container_id);action[field]={...ref,stack_id:bot.array(type)?.[ref.slot]?.stack_id||0};}
  const id=bot.requestId--,epoch=bot.abortVersion,legacy=force?force==='legacy':bot.inventoryMode==='legacy'||bot.inventoryMode!=='stack'&&bot.serverAuthoritativeInventory===false&&!bot.inventoryFallbackStack;
+ if(directOffhand&&!legacy&&list.some(c=>{const item=current(bot,c);return item?.network_id&&!(item.stack_id>0);}))throw Error('有効なStack IDを待っています');
  bot.pendingStackRequest={id,action:action.type_id,mode:legacy?'legacy':'stack',at:Date.now(),source:action.source,destination:action.destination};
  const type=legacy?'legacy':'stack';
  const started=Date.now();
@@ -78,7 +96,7 @@ async function transact(bot,action,changes,signal,force){signal??=bot.operationS
  // inventory back when they correct a failed one. For plain inventory-slot moves, silence for
  // the grace window therefore means "accepted". A full inventory that still shows the old
  // slots counts as a rejection and falls through to the normal timeout/fallback path.
- const timeoutMs=bot.inventoryTimeoutMs||(bot.urgentOffhandPending?1800:7000);
+ const timeoutMs=bot.inventoryTimeoutMs||(directOffhand?Math.max(300,Math.min(3000,(bot.rttMs||100)*4+100)):bot.urgentOffhandPending?1800:7000);
  const optimistic=!needsConfirmation&&legacy&&bot.inventoryOptimistic!==false&&!bot.urgentOffhandPending&&list.every((c,i)=>c.type==='inventory'&&(!looseSame(before[i],c.item)||same(before[i],c.item)));
  const rtt=Number.isFinite(bot.rttMs)&&bot.rttMs>0?bot.rttMs:100;
  const graceMs=Math.min(Math.max(150,rtt*2+100),Math.floor(timeoutMs*.8));
@@ -94,6 +112,7 @@ async function transact(bot,action,changes,signal,force){signal??=bot.operationS
   if(action.type_id==='drop')actions.push(legacyAction('world_interaction',undefined,0,legacyItem(null),{...before[0],count:action.count},0));
   stats.attempts++;
   bot.client.queue('inventory_transaction',{transaction:{legacy:{legacy_request_id:0},transaction_type:'normal',actions}});
+  if(list.some(c=>c.type==='offhand'))bot.offhandController?.recordPacket();
   bot.client._tick?.();
   trace(bot,'send-legacy',{attempt:stats.attempts,actions:actions.map(a=>({window:a.window_id,slot:a.slot,old:itemName(bot,a.old_item),new:itemName(bot,a.new_item)}))});
  };
@@ -116,6 +135,8 @@ async function transact(bot,action,changes,signal,force){signal??=bot.operationS
     if(r.status!=='ok'&&r.status!==0){fail(Error('サーバーがアイテム操作を拒否しました'));return;}
     const proof=new Map();for(const container of r.containers||[]){const t=canonical(typeof container.slot_type==='string'?container.slot_type:container.slot_type?.container_id);for(const slot of container.slots||[])proof.set(`${t}:${slot.slot}`,slot);}
     if(!matches(bot,list)&&!list.every(c=>proof.get(`${c.type}:${c.slot}`)?.count===(c.item?.count||0))){fail(Error('変更したスロットのサーバー確認がありません'));return;}
+    // With equal counts the response alone cannot identify either swapped item.
+    if(directOffhand&&!matches(bot,list)&&before[0]?.count===before[1]?.count)return;
     applyResponse(bot,list,r);done(r);
    };
    timer=setTimeout(()=>{const error=Error('アイテム移動のサーバー確認がありません ['+type+' '+describe(bot,list)+']');error.inventoryUnconfirmed=true;trace(bot,'timeout',{mode:type,state:describe(bot,list)});fail(error);},timeoutMs);
@@ -141,6 +162,7 @@ async function transact(bot,action,changes,signal,force){signal??=bot.operationS
      stats.attempts++;
      trace(bot,'send-stack',{action:action.type_id,source:action.source?.slot,destination:action.destination?.slot});
      bot.client.queue('item_stack_request',request(id,[action]));
+     if(list.some(c=>c.type==='offhand'))bot.offhandController?.recordPacket();
      bot.client._tick?.();
     }
    }catch(e){fail(e);}
