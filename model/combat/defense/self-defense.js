@@ -22,7 +22,7 @@ class SelfDefense{
   const b=this.bot,r=this.runtime,p=this.pose().floored(),now=Date.now();
   if(protectedHole(b,p,{anvil:true})){
    this.goal=p;r.travel.stopFollowing();
-   if(r.config.feettrap&&r.worker.state.desktopSettings?.FeetTrap?.['Rear Upper']!==false){
+   if(r.config.feettrap&&r.worker.state.desktopSettings?.FeetTrap?.['Rear Upper']===true){
     const delta=enemy.position.minus(this.pose());
     if(!this.rear?.center.equals(p)){
      const dx=Math.abs(delta.x)>=Math.abs(delta.z)?-(Math.sign(delta.x)||1):0;
@@ -36,35 +36,38 @@ class SelfDefense{
    return true;
   }
   if(this.rear&&!this.rear.center.equals(p))this.rear=null;
-  if(r.config.feettrap||this.goal&&!protectedHole(b,this.goal)){this.goal=null;if(r.travel.following?.kind==='self-hole')r.travel.stopFollowing();}
-  if(!r.config.feettrap&&!this.goal&&now-this.lastScan>=1000){this.lastScan=now;this.goal=this.nearest(p);}
+  if(this.goal&&(!protectedHole(b,this.goal)||this.occupied(this.goal))){this.goal=null;if(r.travel.following?.kind==='self-hole')r.travel.stopFollowing();}
+  if(!this.goal&&now-this.lastScan>=1000){this.lastScan=now;this.goal=this.nearest(p);}
   if(this.goal&&this.goal.distanceTo(p)>.1){r.travel.follow(this.goal.offset(.5,0,.5),.21,'self-hole',.25);this.state='近くの空いているホールへ移動';return true;}
   if(!clear(b,p)||!solid(b.blockAt(p.offset(0,-1,0)))){this.state='足元と頭上の空間・床の受信を待機';return false;}
   const item=b.find('obsidian');if(!item){this.state='ホール作成用の黒曜石がありません';return false;}
   r.travel.stopFollowing();if(this.task||b.actionHandBusy||b.pendingStackRequest)return true;
   const delay=50;if(now-this.lastBuild<delay)return true;
   const candidates=[];for(const [x,z]of offsets){const wall=p.offset(x,0,z),existing=b.blockAt(wall);if(full(existing))continue;if(!air(existing)||this.occupied(wall))continue;const below=wall.offset(0,-1,0),floor=b.blockAt(below);if(!solid(floor)){if(!air(floor)||!placementSupport(b,below))continue;candidates.push({position:below,floor:true});}else if(placementSupport(b,wall))candidates.push({position:wall,floor:false});}
-  const plan=candidates.find(v=>b.reach({position:v.position}));if(!plan){this.state='自分の囲いに置ける面がありません';return false;}
-  this.placeWall(p,plan.position,plan.floor?'自分のホールの床を作成':'自分の足元の囲いを作成');return true;
+  const plans=candidates.filter(v=>b.reach({position:v.position}));if(!plans.length){this.state='自分の囲いに置ける面がありません';return false;}
+  this.placeWall(p,plans.map(plan=>plan.position),'自分の足元の囲いを作成');return true;
  }
  placeWall(center,position,label){
   const b=this.bot,item=b.find('obsidian');
   if(!item||this.task||b.handUse||b.actionHandBusy||b.pendingStackRequest||b.urgentOffhandPending||Date.now()-this.lastBuild<50)return;
   this.state=label;this.lastBuild=Date.now();this.controller=new AbortController();
   const signal=this.controller.signal;
-  this.task=b.place(position,item,signal,{
+  this.task=require('../block-tactics/placement-batch').placeBatch(b,Array.isArray(position)?position:[position],'obsidian',signal,{
    timeout:Math.max(700,Math.min(2000,(b.rttMs||150)*3+200)),
-   beforeSend:()=>{
-    if(!this.pose().floored().equals(center)||!air(b.blockAt(position))||this.occupied(position))throw Error('囲いの位置が変わりました');
+   guard:position=>{
+    const body=b.entity.position;
+    const overlapsSelf=body.x+.3>position.x&&body.x-.3<position.x+1&&body.z+.3>position.z&&body.z-.3<position.z+1&&body.y+1.8>position.y&&body.y<position.y+1;
+    if(overlapsSelf||!this.pose().floored().equals(center)||!air(b.blockAt(position))||this.occupied(position))throw Error('囲いの位置が変わりました');
    }
-  }).then(()=>{
-   this.walls.push({x:position.x,y:position.y,z:position.z});this.walls=this.walls.slice(-32);
+  }).then(results=>{
+   this.lastBatch=results;
+   for(const {position,ok} of results)if(ok)this.walls.push({x:position.x,y:position.y,z:position.z});this.walls=this.walls.slice(-32);
    this.state='設置を確認・次の面を確認';
   }).catch(e=>{if(!signal.aborted)this.state='ホール設置の確認待ち: '+e.message;})
    .finally(()=>{this.task=null;this.controller=null;});
  }
  stop(){this.controller?.abort();if(this.runtime.travel.following?.kind==='self-hole')this.runtime.travel.stopFollowing();this.goal=null;this.state='OFF';}
- snapshot(){return {required:this.required,state:this.state,goal:this.goal,placing:!!this.task,walls:this.walls};}
+ snapshot(){return {required:this.required,state:this.state,goal:this.goal,placing:!!this.task,lastBatch:this.lastBatch,walls:this.walls};}
  destroy(){this.destroyed=true;this.stop();}
 }
 module.exports={SelfDefense,protectedHole,isAnvil};

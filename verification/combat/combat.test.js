@@ -11,7 +11,8 @@ function pistonAdapter(t,options={}){
  b.blockAt=p=>options.wirePiston&&b.worldMirror.overrides.has(key(p))?b.worldMirror.get(p):blocks.get(key(p))||{name:'air',position:p.floored(),solid:false,isAir:true,boundingBox:'empty',stateId:0};
  b.entity.position=new Vec3(options.support ? .5 : 4.5,64,options.support ? .5 : 4.5);b.health=20;b.reach=()=>true;b.visible=()=>true;b.actors.set('10',enemy);
  set(hole.offset(0,-1,0),'bedrock');for(const [x,z]of [[1,0],[-1,0],[0,1],[0,-1]])set(hole.offset(x,0,z),'obsidian');
- const support=hole.offset(2,0,0);set(support.offset(0,-1,0),'stone');if(options.support)set(support,options.support);
+ const [dx,dz]=options.side||[1,0];if(options.side)b.entity.position=enemy.position.offset(-dz*4,0,dx*4);
+ const support=hole.offset(2*dx,0,2*dz);set(support.offset(0,-1,0),'stone');if(options.support)set(support,options.support);
  if(!options.noObsidian)b.items[5]=item('obsidian',50);b.items[6]=item('end_crystal',60);b.items[7]=item('piston',70);b.items[8]=item('redstone_block',80);
  const runtime={bot:b,manager:{workers:new Map(),store:{data:{enemies:[{name:enemy.name}]}}},config:{crystalaura:true,pistoncrystal:true}},combat=new CrystalCombat(runtime);
  const original=c.queue,faces=[[0,-1,0],[0,1,0],[0,0,-1],[0,0,1],[-1,0,0],[1,0,0]];
@@ -75,3 +76,12 @@ test('PA waits for its own crystal to be pushed and ignores another crystal in t
 test('PA continues to crystal and power using the actual live piston update packet instead of injected properties',async t=>{
  const {b,combat,enemy,trace}=pistonAdapter(t,{support:'obsidian',wirePiston:true});assert(await combat.tick(enemy));assert.equal(Number(b.blockAt(combat.piston.pistonPos).properties.facing_direction),4);assert(trace.includes('redstone_block'));assert(trace.includes('attack:100'));assert.equal(combat.piston.error,undefined);
 });
+
+for(const [side,facing] of [[[1,0],4],[[-1,0],5],[[0,1],2],[[0,-1],3]]){
+ test('PA verifies piston direction for '+side,async t=>{
+  const {combat,enemy,support}=pistonAdapter(t,{side,facing,support:'stone'});
+  assert.equal(await combat.tick(enemy),true);
+  assert.equal(combat.piston.receivedFacing,facing);
+  assert(combat.piston.pistonPos.equals(support.offset(0,1,0)));
+ });
+}

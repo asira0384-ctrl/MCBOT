@@ -7,7 +7,7 @@ function buried(bot,enemy){const p=enemy.position.offset(0,.5,0);return contains
 function ownClear(runtime,point){const b=runtime.bot;if(b.health===null||b.health<16||point.distanceTo(b.entity.position)<3)return false;const realm=b.config;for(const w of runtime.manager.workers?.values()||[]){const other=w.bot;if(other===b||!other.connected||other.dimensionId!==b.dimensionId||other.config?.host!==realm?.host||other.config?.port!==realm?.port)continue;const distance=other.entity?.position.distanceTo(point);if(distance<3.5||distance<8&&other.health!==undefined&&other.health<12)return false;}return true;}
 function crystalBase(bot,enemy,runtime){
  const p=enemy.position.floored(),options=[],actors=[...(bot.actors?.values()||[])].filter(a=>a.player||/end(?:er)?_crystal/.test(a.name));
- for(let x=-3;x<=3;x++)for(let z=-3;z<=3;z++)for(const y of [-1,0]){
+ for(let x=-3;x<=3;x++)for(let z=-3;z<=3;z++)for(const y of [-1,0,-2,1]){
   const q=p.offset(x,y,z),base=bot.blockAt(q),center=q.offset(.5,1,.5);
   if(!base||!['obsidian','bedrock'].includes(base.name)||!air(bot.blockAt(q.offset(0,1,0)))||!air(bot.blockAt(q.offset(0,2,0)))||!bot.reach(base,runtime?.config.crystalPlaceRange)||!rayClear(bot,bot.entity.position.offset(0,1.62,0),facePoint(base,1),{ignore:[q]})||center.distanceTo(enemy.position)>4)continue;
   if(runtime?.crystals?.failedBases?.get(`${q.x},${q.y},${q.z}`)>Date.now())continue;
@@ -112,7 +112,7 @@ class CrystalCombat{
   const exit=from.offset(horizontal?toward.x/horizontal*1.15:0,.45,horizontal?toward.z/horizontal*1.15:0);
   if(!sweptClear(b,from,exit)){this.state='Jetpack: 発進方向が塞がっています';return false;}
   const p=b.entity.position.floored(),options=[];
-  for(let x=-3;x<=3;x++)for(let z=-3;z<=3;z++)for(const y of [-1,0]){
+  for(let x=-3;x<=3;x++)for(let z=-3;z<=3;z++)for(const y of [-1,0,-2,1]){
    const q=p.offset(x,y,z),center=q.offset(.5,1,.5),distance=center.distanceTo(b.entity.position),block=b.blockAt(q);
    if(distance<1.5||distance>3.5||!air(b.blockAt(q.offset(0,1,0)))||!air(b.blockAt(q.offset(0,2,0))))continue;
    if([...(b.actors?.values()||[])].some(a=>a.player&&friend(r,a.name)&&a.position.distanceTo(center)<8))continue;
@@ -184,7 +184,7 @@ class CrystalCombat{
    p.placed=['piston','sticky_piston'].includes(b.blockAt(p.pistonPos)?.name);
   }
   const block=b.blockAt(p.pistonPos),facing=pistonDirection(b,block);p.receivedFacing=Number.isFinite(facing)?facing:null;
-  if(!Number.isFinite(facing)&&['piston','sticky_piston'].includes(block?.name))this.record('pa_direction_unknown',{properties:block.properties||{},wanted:p.facing});
+  if(!Number.isFinite(facing)&&['piston','sticky_piston'].includes(block?.name)){this.state='PA: 向きの確定待ち';this.paRetryAt=Date.now()+150;this.record('pa_direction_unknown',{properties:block.properties||{},wanted:p.facing});return false;}
   if(!['piston','sticky_piston'].includes(block?.name)||Number.isFinite(facing)&&facing!==p.facing){this.paRetryAt=Date.now()+600;p.error='ピストンが敵を向いていません';const opposite={2:3,3:2,4:5,5:4};
    if(p.ownedPiston&&!p.learnedFacing&&facing===opposite[p.facing]){p.learnedFacing=true;b.pistonFacingMode=b.pistonFacingMode==='look'?'opposite':'look';const w=this.runtime.worker;if(w){w.state.pistonFacingMode=b.pistonFacingMode;this.runtime.manager.store?.save();}this.record('pa_orientation_learned',{wanted:p.facing,received:facing,mode:b.pistonFacingMode});}
    if(p.ownedPiston&&b.tool()&&!p.power&&['piston','sticky_piston'].includes(block?.name)){await b.dig(block,signal,undefined,{timeout:2500});this.piston=null;this.state='PA: 自分の逆向きピストンを回収して配置を再試行';return false;}if(p.ownedPiston&&!b.tool()){this.record('pa_stopped',{stage:p.stage,reason:'回収用ピッケル不足'});this.piston=null;}this.state='PA: ピストンが敵を向いていません。回収用ピッケルが必要です';return false;}

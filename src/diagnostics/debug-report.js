@@ -23,6 +23,13 @@ function report(manager,ids){
    nukeLog:w?.nukeLog||[],mining:{area:s.area,floor:s.floor,ceiling:s.ceiling,range:s.miningRange,scaffold:s.scaffoldEnabled!==false,maxDrop:s.maxDrop,filter:s.miningFilter,status:w?.miningStatus?.(),totals:s.stats,sessionTotals:s.session},
    connection:manager.connectionKeeper?.snapshot(id),lastExit:s.lastConnectionExit?{kind:s.lastConnectionExit.kind,reason:s.lastConnectionExit.reason,at:s.lastConnectionExit.at,packets:packets(s.lastConnectionExit.packets),packetIssue:s.lastConnectionExit.packetIssue,requests:s.lastConnectionExit.requests,evidence:s.lastConnectionExit.evidence}:null,
    packets:packets(exit?.packets),requests:exit?.requests,evidence:exit?.evidence,packetIssue:exit?.issue,rejectedBlockActions:b?.rejectedBlockActions||0,runtimeErrors:w?.runtime?.featureErrors});
+  if(w?.runtime)row.combat=clean({
+   autoTrap:w.runtime.lastTrapBatch,pendingInventory:b?.pendingStackRequest,anvilExit:w.runtime.travel?.anvilExit,ownAnvil:w.runtime.ownAnvil,paHistory:w.runtime.crystals?.history?.slice(-12),
+   shield:w.runtime.shieldSwap?.snapshot(),offhand:w.runtime.urgentTotem?.state,
+   reposition:w.runtime.holePosition?.status,recovery:w.runtime.travel?.collisionRecovery,
+   feetTrap:w.runtime.selfDefense?.snapshot(),placement:b?.lastPlacement,
+   crystal:w.runtime.crystals?.state,crystalScore:w.runtime.crystals?.placementScore
+  });
   row.xboxFriends=clean(manager.xboxFriends?.diagnostics?.(id)||null);
   row.selectedVersion=s.builderVersion||'auto';
   if(b){
@@ -39,6 +46,6 @@ function report(manager,ids){
   }
   return row;
  });
- return {format:'asira-debug-v1',build:'7.18',chatRevision:'fleet-2',chatRequests:(manager.chatRequestsLog||[]).map(row=>({...row,results:row.results.filter(r=>ids.includes(r.id))})).filter(row=>row.results.length),processCrash:clean(require('./join-journal').crash(manager.store)),dependencies:{bedrockProtocol:require('bedrock-protocol/package.json').version,minecraftData:require('minecraft-data/package.json').version,prismarineChunk:require('prismarine-chunk/package.json').version},generatedAt:new Date().toISOString(),summary:{selected:rows.length,connected:rows.filter(r=>r.connected).length,mining:rows.filter(r=>r.running).length},bots:rows};
+ return {format:'asira-debug-v1',build:'7.25',chatRevision:'fleet-2',chatRequests:(manager.chatRequestsLog||[]).map(row=>({...row,results:row.results.filter(r=>ids.includes(r.id))})).filter(row=>row.results.length),processCrash:clean(require('./join-journal').crash(manager.store)),dependencies:{bedrockProtocol:require('bedrock-protocol/package.json').version,minecraftData:require('minecraft-data/package.json').version,prismarineChunk:require('prismarine-chunk/package.json').version},generatedAt:new Date().toISOString(),summary:{selected:rows.length,connected:rows.filter(r=>r.connected).length,mining:rows.filter(r=>r.running).length},bots:rows};
 }
 module.exports={report,clean};

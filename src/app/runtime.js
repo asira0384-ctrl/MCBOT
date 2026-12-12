@@ -117,6 +117,7 @@ class Runtime {
     this.ignActions = new(require('../../model/server/actions/ign-actions').IgnActions)(this);
     this.follower = new(require('../../model/movement/follow/follow').TrailFollower)(this);
     this.selfDefense = new(require('../../model/combat/defense/self-defense').SelfDefense)(this);
+    this.holePosition = new(require('../../model/movement/navigation/hole-position').HolePosition)(this);
     this.shieldSwap = new(require('../../model/combat/defense/shield-swap').ShieldSwap)(this);
     this.urgentTotem = new(require('../../model/inventory/equipment/urgent-totem').UrgentTotem)(this);
     this.onEquipment = () => this.wakeEquipment();
@@ -226,8 +227,8 @@ class Runtime {
       this.loopTiming.lagMs = lag;
       this.loopTiming.maxLagMs = Math.max(this.loopTiming.maxLagMs, lag);
       try {
-        this.shieldSwap?.tick();
-        blockTactics.watchOwnHole(this);
+        try{this.shieldSwap?.tick();}catch(error){(this.featureErrors??={}).ShieldSwap={at:Date.now(),message:error.message};}
+        try{blockTactics.watchOwnHole(this);}catch(error){(this.featureErrors??={}).AutoFill={at:Date.now(),message:error.message};}
         this.motionTick();
         this.applyInputSprint();
       } catch (e) {
@@ -237,7 +238,7 @@ class Runtime {
       }
     }, 50);
     this.motionTimer.unref?.();
-    this.timer = setInterval(() => this.tick().catch(e => {
+    this.timer = setInterval(() => this.tick({parallelCombat:true}).catch(e => {
       if (e.code === 'PATH_WAIT') {
         this.lastError = e.message;
         this.travel.waiting = e.message + '（経路を再確認）';
@@ -429,6 +430,10 @@ class Runtime {
     if(active&&!c.sprint){b.setControlState('sprint',true);this.inputSprintOwned=true;}
     if(!active&&this.inputSprintOwned){b.setControlState('sprint',false);this.inputSprintOwned=false;}
   }
+  holdCombatHole(){
+    const cfg=this.worker.state.desktopSettings?.AutoHole;
+    return !!cfg?.enabled&&cfg.HoleLock!==false&&require('../../model/movement/navigation/hole-position').hardHole(this.bot,this.selfDefense.pose().floored());
+  }
   motionTick() {
     const b = this.bot;
     this.telemetry.sample();
@@ -460,7 +465,15 @@ class Runtime {
       this.combatWaiting = '食事中は戦闘機能を一時停止';
       return;
     }
-    const enemy = this.canFight() && !this.travel.route ? this.chooseTarget() : null;
+    const features=this.worker.state.desktopSettings||{};
+    const positionEnabled=features.WallHold?.enabled||features.TacticalStep?.enabled||features.AutoHole?.enabled;
+    const enemy = (this.canFight()||positionEnabled) && !this.travel.route ? this.chooseTarget() : null;
+    if (positionEnabled&&!healing&&!this.followingOwnsMovement()&&!this.paOwnsHand(enemy)) {
+      if(this.holePosition.motion(enemy)){
+        if(enemy&&!this.combatBusy&&this.canFight()&&!this.holePosition.plan)this.meleeTick(enemy);
+        return;
+      }
+    } else this.holePosition.cancel();
     if (healing && enemy) {
       this.target = enemy;
       if (Date.now() - (this.retreatAt || 0) > 500 || !this.retreatGoal) {
@@ -486,7 +499,8 @@ class Runtime {
       this.engagedAt = Date.now();
       if (!this.combatBusy) this.meleeTick(enemy);
       if (this.selfDefense.motion(enemy)) return;
-      this.travel.follow(enemy.position, Date.now() < (this.speedBlockedUntil || 0) ? 0 : this.config.chaseSpeed, 'chase', this.canSeeEnemy(enemy) ? this.config.range * .8 : .6);
+      if(this.holdCombatHole())this.travel.stopFollowing();
+      else this.travel.follow(enemy.position, Date.now() < (this.speedBlockedUntil || 0) ? 0 : this.config.chaseSpeed, 'chase', this.canSeeEnemy(enemy) ? this.config.range * .8 : .6);
     } else if (this.travel.route && ['walk', 'dig'].includes(this.travel.route.mode) && this.travel.route.dimension === b.dimensionId) return;
     else if (!this.travel.route && this.follower.tick()) return;
     else if (this.travel.following) this.travel.stopFollowing();
@@ -633,6 +647,7 @@ class Runtime {
       followingPlayer: this.follower.snapshot(),
       selfDefense: this.selfDefense.snapshot(),
       shieldSwap: this.shieldSwap.snapshot(),
+      holePosition: this.holePosition.status,
       rollbackRecovery: {
         movementSpeedCap: this.travel.recovery?.until > Date.now() ? this.travel.recovery.speed : null,
         antiPaused: Date.now() < (this.burrowBlockedUntil || 0),
@@ -675,7 +690,7 @@ class Runtime {
       lastEvent: this.events.at(-1) || null
     };
   }
-  async tick() {
+  async tick({parallelCombat=false}={}) {
     require('../../desktop/bridge/desktop-spam').tick(this);
     require('../../model/chat/delivery/lyrics').tick(this.bot);
     const b = this.bot,
@@ -723,7 +738,7 @@ class Runtime {
       finally { this.pearlEscapeTask = null; }
     }
     if (low && !this.paused && b.find('enchanted_golden_apple')) this.startUse('体力回復', b.find('enchanted_golden_apple'));
-    if (!low && !this.paused && !this.travel.route && !this.pendingMove) await this.combatPulse();
+    if (!low && !this.paused && !this.travel.route && !this.pendingMove) {if(parallelCombat)this.wakeCombat();else await this.combatPulse();}
     if (w.running || w.cleanupRequested && !low && !this.travel.route && !this.travel.flight) return;
     if (this.busy || Date.now() < (this.retryAt || 0)) return;
     if (low && w.running) {
@@ -845,7 +860,7 @@ class Runtime {
     const b = this.bot;
     if (this.worker.running || this.worker.startRequested || this.worker.cleanupRequested || this.combatBusy || this.destroyed || !b.connected || b.ended || b.loggingOut || b.dead || this.paused || this.safety.active || this.travel.route || this.pendingMove || !this.canFight() || this.restock.running || this.receiving || b.manualInventoryBusy) return;
     const low = this.needsFood();
-    if (low || b.handUse || this.consumeTask) return;
+    if (low || b.handUse || this.consumeTask || this.holePosition.plan) return;
     const enemy = this.chooseTarget();
     const cleanupAnvil = this.anvilSupport?.length && Date.now() > (this.nextAnvilCleanup || 0);
     if (!enemy && !cleanupAnvil && !(this.fillHole && blockTactics.enabled(this,'AutoFill'))) {
@@ -910,7 +925,7 @@ class Runtime {
       }
       return;
     }
-    if (!manualFollow && this.config.jetpack && (this.crystals.boost || b.entity.position.distanceTo(enemy.position) > 8)) {
+    if (!manualFollow && this.config.jetpack && (this.crystals.boost || !this.holdCombatHole() && b.entity.position.distanceTo(enemy.position) > this.config.range)) {
       await this.maintenance('Jetpack', () => this.crystals.jetpackTick(enemy, signal), signal);
       if (this.travel.flight?.jetpack) return;
     }
@@ -920,11 +935,12 @@ class Runtime {
       }), signal);
     };
     const distance = b.entity.position.distanceTo(enemy.position);
-    if (this.config.killaura && distance <= this.config.range && this.canSeeEnemy(enemy)) {
+    if (this.config.killaura && this.meleeDistance(enemy) <= this.config.range && this.canSeeEnemy(enemy)) {
       if (this.meleeTask) await this.meleeTask;
       else await this.performMelee(enemy, signal);
     } else if (!manualFollow && (this.config.killaura || this.config.crystalaura || this.config.pistoncrystal)) {
-      this.travel.follow(enemy.position, Date.now() < (this.speedBlockedUntil || 0) ? 0 : this.config.chaseSpeed, 'chase', this.canSeeEnemy(enemy) ? this.config.range * .8 : .6);
+      if(this.holdCombatHole())this.travel.stopFollowing();
+      else this.travel.follow(enemy.position, Date.now() < (this.speedBlockedUntil || 0) ? 0 : this.config.chaseSpeed, 'chase', this.canSeeEnemy(enemy) ? this.config.range * .8 : .6);
       if (distance <= this.config.range && !this.canSeeEnemy(enemy)) this.combatWaiting = '壁を避けて敵に接近中';
     }
     if (signal?.aborted || this.consumeTask || b.handUse) return;

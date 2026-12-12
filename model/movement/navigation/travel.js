@@ -216,6 +216,11 @@ class Travel{
  }
  async recoverCollision(signal){
   const b=this.bot,w=this.runtime.worker,inspect=require('../../../src/bedrock/positions').inspect,check=inspect(b,b.entity.position);
+  if(this.anvilExit&&(Date.now()-this.anvilExit.at>=350||!check.overlaps.length)){
+   if(this.anvilExit.jumping)b.setControlState('jump',false);
+   this.anvilExit.jumping=false;
+   if(!check.overlaps.length){this.anvilExit=null;this.runtime.ownAnvil=null;}
+  }
   if(!check.overlaps.length){
    if(this.collisionRecovery?.phase!=='idle'){
     this.collisionRecovery={phase:'idle'};
@@ -229,6 +234,16 @@ class Travel{
   const combatEscape=!w.running&&!this.route&&(settings.AutoBreak?.enabled||settings.AntiPiston?.enabled);
   const normalActive=w.running||this.route||this.walking||this.following||this.runtime.follower?.config.enabled||this.runtime.pendingMove;
   if(!(combatEscape||normalActive)||this.runtime.paused)return false;
+  const own=this.runtime.ownAnvil,cell=b.entity.position.floored();
+  const ownColumn=own&&own.dimension===b.dimensionId&&own.generation===b.worldGeneration&&own.cell.equals(cell);
+  if(ownColumn&&normalActive&&!this.anvilExit){
+   this.runtime.holePosition?.cancel();this.anvilExit={at:Date.now(),jumping:true};
+   b.setControlState('jump',true);this.collisionRecovery={phase:'anvil_exit_jump',at:this.anvilExit.at};return true;
+  }
+  if(this.anvilExit?.jumping)return true;
+  if(ownColumn&&!normalActive&&!this.anvilExit&&settings.SelfAnvil?.enabled&&[cell,cell.offset(0,1,0)].some(q=>require('../../combat/defense/self-defense').isAnvil(b.blockAt(q)))){
+   own.phase='landed';this.collisionRecovery={phase:'defending',reason:'self_anvil'};return false;
+  }
   this.stopFollowing();
   if(this.floorEscape||this.prepareFloorEscape()){this.collisionRecovery={phase:'jump',at:Date.now(),reason:'浅い床の重なりからジャンプ'};return true;}
   if(!check.known){this.collisionRecovery={phase:'terrain',reason:'重なっている地形の受信待ち'};return true;}
@@ -238,7 +253,7 @@ class Travel{
   const p=b.entity.position,blocks=[];
   for(let x=Math.floor(p.x-.3);x<=Math.floor(p.x+.3-1e-7);x++)for(let z=Math.floor(p.z-.3);z<=Math.floor(p.z+.3-1e-7);z++)for(let y=Math.floor(p.y);y<=Math.floor(p.y+1.8-1e-7);y++){
    const block=b.blockAt(new Vec3(x,y,z)),owner=w.manager.claims?.get(`${b.dimensionId}:${x},${y},${z}`);
-   const escapeAllowed=combatEscape&&(
+   const escapeAllowed=(ownColumn&&this.anvilExit&&require('../../combat/defense/self-defense').isAnvil(block))||combatEscape&&(
     settings.AutoBreak?.enabled&&/^(?:chipped_|damaged_)?anvil$/.test(block?.name||'')||
     settings.AntiPiston?.enabled&&/^(?:sticky_)?piston(?:_head)?$/.test(block?.name||''));
    if(block?.solid&&block.diggable&&block.hardness>=0&&(owner===undefined||owner===w.id)&&(escapeAllowed||normalActive&&(this.canDig(block)||w.running&&block.position.y>w.state.floor&&w.owned(block.position)?.kind==='scaffold'))&&b.reach(block)&&b.visible(block))blocks.push({...block,escapeAllowed});

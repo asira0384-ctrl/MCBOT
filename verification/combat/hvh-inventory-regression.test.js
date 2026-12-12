@@ -66,3 +66,8 @@ test('swapping equal counts of different variants needs distinguishable slot ech
  await assert.rejects(transact(bot,swap,[{array:bot.items,slot:0,item:bot.items[1]},{array:bot.items,slot:1,item:bot.items[0]}]));
  assert.deepEqual(bot.items.map(i=>i.metadata),[2,3]);
 });
+test('a confirmed equipment swap must not commit on silence',async()=>{
+ const bot=setup(()=>{}), original=structuredClone(bot.items);
+ await assert.rejects(transact(bot,{...swap,confirmed:true},[{array:bot.items,slot:0,item:original[1]},{array:bot.items,slot:1,item:original[0]}]));
+ assert.deepEqual(bot.items,original);
+});

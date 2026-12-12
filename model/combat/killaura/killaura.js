@@ -5,6 +5,11 @@ const {
 } = require('../../../src/bedrock/actors');
 // Methods use Runtime as `this`; lifecycle and scheduling stay in runtime.js.
 module.exports = {
+  meleeDistance(enemy){
+    const eye=this.bot.entity.position.offset(0,1.62,0), feet=enemy.position;
+    const half=(enemy.width>0?enemy.width:.6)/2,height=enemy.height>0?enemy.height:1.8;
+    return Math.hypot(Math.max(0,Math.abs(eye.x-feet.x)-half),Math.max(0,feet.y-eye.y,eye.y-feet.y-height),Math.max(0,Math.abs(eye.z-feet.z)-half));
+  },
   meleeTick(enemy) {
     if (this.meleeTask) return this.meleeTask;
     const task = this.performMelee(enemy).finally(() => {
@@ -24,7 +29,7 @@ module.exports = {
       this.meleeState = '手の操作・食事を優先';
       return false;
     }
-    if (b.entity.position.distanceTo(enemy.position) > this.config.range) {
+    if (this.meleeDistance(enemy) > this.config.range) {
       this.meleeState = '射程外';
       return false;
     }
@@ -32,7 +37,7 @@ module.exports = {
       this.meleeState = '壁で遮られています';
       return false;
     }
-    if (Date.now() - this.lastAttack < (this.config.attackDelay || 100)) return false;
+    if (Date.now() - this.lastAttack < (this.config.attackDelay ?? 100)) return false;
     const sword = this.combatSword();
     if (!sword || require('../../inventory/items/inventory').touches(b, sword.slot) || require('../../inventory/items/inventory').touches(b, b.quickBarSlot) || sword.slot >= 9 && b.pendingStackRequest) {
       this.meleeState = '剣の装填・サーバー確認待ち';
@@ -52,7 +57,7 @@ module.exports = {
       }
       await hand.settled(b, signal, 'combat');
       const current = b.actors.get(String(enemy.id));
-      if (!current || signal?.aborted || this.paused || b.manualInventoryBusy || b.urgentOffhandPending || this.paOwnsHand(current) || !this.config.killaura || b.handUse || this.needsFood() || !require('../targeting/tactics').eligible(this, current) || b.entity.position.distanceTo(current.position) > this.config.range || !this.canSeeEnemy(current) || !b.name(b.items[b.quickBarSlot]).endsWith('_sword')) return false;
+      if (!current || signal?.aborted || this.paused || b.manualInventoryBusy || b.urgentOffhandPending || this.paOwnsHand(current) || !this.config.killaura || b.handUse || this.needsFood() || !require('../targeting/tactics').eligible(this, current) || this.meleeDistance(current) > this.config.range || !this.canSeeEnemy(current) || !b.name(b.items[b.quickBarSlot]).endsWith('_sword')) return false;
       if (this.config.rotateKA !== false) b.lookAt(this.aimAtEnemy(current), false);
       if (b.attack(current) === false) return false;
       this.lastAttack = Date.now();

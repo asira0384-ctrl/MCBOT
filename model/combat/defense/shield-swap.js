@@ -54,12 +54,17 @@ class ShieldSwap{
   const b=this.bot, r=this.runtime;
   const shield=b.name(b.offhand?.[0])==='shield';
   const wasSneaking=b.shieldSneaking;
-  b.shieldSneaking=!!((this.settings.AutoSneak??r.worker.state.desktopSettings?.AutoSneak?.enabled??true)&&shield&&b.connected&&!b.dead&&!b.pilotApply);
+  b.shieldSneaking=!!(this.enabled&&(this.settings.AutoSneak??r.worker.state.desktopSettings?.AutoSneak?.enabled??true)&&shield&&b.connected&&!b.dead&&!b.pilotApply);
   if(b.shieldSneaking||wasSneaking)b.setControlState('sneak',b.shieldSneaking);
   const target=b.shieldSneaking&&(b.handUse||!b.actionHandBusy&&!r.combatBusy)?r.chooseTarget(8):null;
   if(target)
    b.lookAt(target.position.offset(0,1.4,0),false);
-  if(desired!==this.lastDesired){this.lastDesired=desired;this.runtime.wakeEquipment?.();}
+  const matched=desired==='shield'?shield:desired==='totem'?/totem/.test(b.name(b.offhand?.[0])):true;
+  const busy=r.equipmentBusy||b.pendingStackRequest||b.manualInventoryBusy||b.inventoryOpening;
+  if(this.decision)this.decision.equipment=matched?'equipped':busy?'inventory_busy':'swap_required';
+  if(desired!==this.lastDesired||!matched&&!busy&&Date.now()>=(this.nextEquipmentCheck||0)){
+   this.lastDesired=desired;this.nextEquipmentCheck=Date.now()+250;r.wakeEquipment?.();
+  }
  }
  snapshot(){return {enabled:this.enabled,desired:this.desired(),threatUntil:this.lastThreatUntil,cooldownUntil:this.cooldownUntil||0,...this.decision};}
  destroy(){this.bot.removeListener('totemUsed',this.onPop);this.bot.client?.removeListener?.('player_start_item_cooldown',this.onCooldown);}
