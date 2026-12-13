@@ -26,7 +26,11 @@ async function autoSlotsNow(bot,signal,options){
  if(bot.handUse||bot.urgentFoodPending||bot.urgentOffhandPending)return false;
  const needs=()=>slotChoices(bot,options).some(([dest,item])=>item.slot!==dest);if(!needs())return true;
  await bot.openInventory(signal);try{for(let dest=0;dest<9;dest++){if(bot.manualInventoryBusy||bot.handUse||bot.urgentFoodPending||bot.urgentOffhandPending)return false;await urgentOffhand(bot,signal);if(signal?.aborted)throw Error('停止しました');const choice=slotChoices(bot,options).find(([d])=>d===dest)?.[1];if(choice&&choice.slot!==dest&&![dest,choice.slot].some(slot=>require('../items/item-use').protects(bot,'inventory',slot)||require('../items/hand').protects(bot,'inventory',slot)))await bot.swap(choice.slot,dest,signal);}}finally{bot.closeContainer();}
- if(!bot.handUse&&!bot.actionHandBusy&&bot.name(bot.items[0]).endsWith('_sword'))bot.select(0);else if(!bot.handUse&&!bot.actionHandBusy&&bot.tool()?.slot<9)bot.select(bot.tool().slot);
+ const combat=bot.motion?.runtime;
+ if(!bot.handUse&&!bot.actionHandBusy&&combat&&require('../../combat/crystalaura/mainhand').preferCrystal(combat)){
+  const item=bot.find('end_crystal');
+  if(item&&item.slot<9&&!require('../items/inventory').touches(bot,item.slot))bot.select(item.slot);
+ }else if(!bot.handUse&&!bot.actionHandBusy&&bot.name(bot.items[0]).endsWith('_sword'))bot.select(0);else if(!bot.handUse&&!bot.actionHandBusy&&bot.tool()?.slot<9)bot.select(bot.tool().slot);
  if(slotChoices(bot,options).some(([dest,item])=>item.slot!==dest))return false;return true;
 }
 function serialEquipment(bot,run){const previous=bot.equipmentTail||Promise.resolve(),task=previous.catch(()=>{}).then(run);bot.equipmentTail=task;return task.finally(()=>{if(bot.equipmentTail===task)bot.equipmentTail=null;});}

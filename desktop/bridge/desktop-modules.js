@@ -3,7 +3,7 @@ const R=(n,v,lo,hi,step=1)=>[n,'range',v,lo,hi,step],T=(n,v='')=>[n,'text',v],B=
 const catalog={
  MobAura:{group:'Combat',settings:[R('Range',4,1,6,.1),R('Chase Range',16,4,32,1),R('Attack Delay',500,100,2000,25),E('Weapon','Auto',['Auto','Sword','Axe']),E('Targets','Hostile',['Hostile','All Mobs'])]},
  KillAura:{group:'Combat',cmd:'killaura',key:'killaura',settings:[R('Reach',5,2,6,.1),R('Attack Delay',75,0,1000)]},
- CrystalAura:{group:'Combat',cmd:'crystalaura',key:'crystalaura',settings:[R('Reach',5,2,6,.1),R('Place Delay',50,0,1000),R('Break Delay',25,0,1000),R('PlaceRange',5,2,6,.1),R('BreakRange',5,2,6,.1)]},
+ CrystalAura:{group:'Combat',cmd:'crystalaura',key:'crystalaura',settings:[R('Reach',5,2,6,.1),R('Place Delay',50,0,1000),R('Break Delay',25,0,1000),R('PlaceRange',8,2,8,.1),R('BreakRange',5,2,6,.1)]},
  PistonCrystal:{group:'Combat',cmd:'pistoncrystal',key:'pistoncrystal',settings:[R('Reach',5,2,6,.1)]},
  AntiCrystal:{group:'Player',cmd:'anticrystal',key:'anticrystal',settings:[R('Depth',.55,.05,.8,.05)]},
  FeetTrap:{group:'Combat',cmd:'feettrap',key:'feettrap',settings:[]},
@@ -35,15 +35,15 @@ const catalog={
  AutoEmote:{group:'Misc',settings:[R('Interval',10,1,120)]},
  SkinStealer:{group:'Misc',settings:[T('Player')]}
 };
-const runtimeFields={'Reach':['range',2,6],'Attack Delay':['attackDelay',0,1000],'Place Delay':['crystalPlaceDelay',0,1000],'Break Delay':['crystalBreakDelay',0,1000],'PlaceRange':['crystalPlaceRange',2,6],'BreakRange':['crystalBreakRange',2,6],'Depth':['burrowDepth',.05,.8],'Horizontal':['velocityHorizontal',0,100],'Vertical':['velocityVertical',0,100]};
+const runtimeFields={'Reach':['range',2,6],'Attack Delay':['attackDelay',0,1000],'Place Delay':['crystalPlaceDelay',0,1000],'Break Delay':['crystalBreakDelay',0,1000],'PlaceRange':['crystalPlaceRange',2,8],'BreakRange':['crystalBreakRange',2,6],'Depth':['burrowDepth',.05,.8],'Horizontal':['velocityHorizontal',0,100],'Vertical':['velocityVertical',0,100]};
 const allowedRuntime={KillAura:['Reach','Attack Delay'],CrystalAura:['Reach','Place Delay','Break Delay','PlaceRange','BreakRange'],PistonCrystal:['Reach'],AntiCrystal:['Depth'],Velocity:['Horizontal','Vertical']};
 
 catalog.CrystalAura.settings.push(E('Swap','Silent',['Silent','Switch']));
 catalog.KillAura.settings.push(E('CrystalSync','Off',['Off','PostPlace']),R('PostDelay',2,0,1000));
 allowedRuntime.KillAura.push('CrystalSync','PostDelay');
 runtimeFields.CrystalSync=['crystalSync'];runtimeFields.PostDelay=['crystalPostDelay'];
-const chainFields={Swap:'crystalSwap',"Chain": "chain", "ChainRange": "chainRange", "ChainTriggerRange": "chainTriggerRange", "MaxMyChainDamage": "maxMyChainDamage", "ChainFastPlace": "chainFastPlace", "ChainKAFirst": "chainKAFirst"};
-catalog.CrystalAura.settings.push(...[["Chain", "checkbox", false], ["ChainRange", "range", 3.07, 1, 6, 0.01], ["ChainTriggerRange", "range", 3.74, 1, 6, 0.01], ["MaxMyChainDamage", "range", 14, 0, 160, 0.1], ["ChainFastPlace", "checkbox", true], ["ChainKAFirst", "checkbox", true]]);
+const chainFields={Pipeline:'crystalPipeline',Swap:'crystalSwap',"Chain": "chain", "ChainRange": "chainRange", "ChainTriggerRange": "chainTriggerRange", "MaxMyChainDamage": "maxMyChainDamage", "ChainFastPlace": "chainFastPlace", "ChainKAFirst": "chainKAFirst"};
+catalog.CrystalAura.settings.push(...[["Pipeline","range",1,1,8,1],["Chain", "checkbox", false], ["ChainRange", "range", 3.07, 1, 6, 0.01], ["ChainTriggerRange", "range", 3.74, 1, 6, 0.01], ["MaxMyChainDamage", "range", 14, 0, 160, 0.1], ["ChainFastPlace", "checkbox", true], ["ChainKAFirst", "checkbox", true]]);
 for(const [label,field] of Object.entries(chainFields)){
  runtimeFields[label]=[field];allowedRuntime.CrystalAura.push(label);
 }

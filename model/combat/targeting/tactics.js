@@ -18,9 +18,10 @@ function target(runtime,range){
 function ray(bot,from,to){return require('../../../src/shared/geometry').rayClear(bot,from,to);}
 // Geometry estimate, not a promise of damage: server plugins, armor and effects
 // may change damage. Unknown terrain is occluded, never assumed to be air.
-function explosionDamage(bot,point,position){
+function explosionDamage(bot,point,position,sample){
  const distance=point.distanceTo(position.offset(0,.9,0))/12;if(distance>=1)return 0;
  let exposed=0,total=0;for(const y of [.1,.9,1.7])for(const [x,z]of [[-.24,-.24],[-.24,.24],[.24,-.24],[.24,.24]]){total++;if(ray(bot,point,position.offset(x,y,z)))exposed++;}
+ if(sample)Object.assign(sample,{exposed,total,visibility:exposed/total});
  const impact=(1-distance)*exposed/total;return impact<=0?0:(impact*impact+impact)*42+1;
 }
 function blastScore(runtime,point,enemy){

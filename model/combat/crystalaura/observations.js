@@ -32,14 +32,24 @@ class Observations{
     if(row)this.complete(row,'hurt_notification');
    }
   };
-  this.clear=()=>{this.pending=[];ca.chain?.reset();ca.pendingBreak=ca.pendingCrystal=null;ca.baseCache=null;};
+  this.health=new Map();this.samples=[];
+  this.attributes=p=>{
+    const id=String(p.runtime_entity_id);
+    const value=p.attributes?.find(a=>a.name==='minecraft:health')?.current;
+    if(!Number.isFinite(value))return;
+    if(this.health.size>=96&&!this.health.has(id))this.health.delete(this.health.keys().next().value);
+    this.health.set(id,{value,at:Date.now()});
+  };
+  this.clear=()=>{this.health.clear();this.samples=[];this.pending=[];ca.pipeline?.reset();ca.pendingBreak=ca.pendingCrystal=null;ca.baseCache=null;};
   for(const [k,f]of this.listeners())this.b.on?.(k,f);
+  this.b.client?.on?.('update_attributes',this.attributes);
   this.b.client?.on?.('entity_event',this.event);
   this.b.client?.on?.('inventory_slot',this.slot);
   this.b.client?.on?.('update_block',this.correction);
  }
  listeners(){return [['actorAdded',this.add],['actorRemoved',this.remove],['actorDied',this.remove],['dimensionChanged',this.clear]];}
  destroy(){for(const [k,f]of this.listeners())this.b.removeListener?.(k,f);this.b.client?.removeListener?.('entity_event',this.event);
+  this.b.client?.removeListener?.('update_attributes',this.attributes);
   this.b.client?.removeListener?.('inventory_slot',this.slot);
   this.b.client?.removeListener?.('update_block',this.correction);
  }
@@ -83,6 +93,17 @@ class Observations{
   const s=this.stats[row.kind],ms=Math.max(0,now-row.at);
   s.observed++;s.totalMs+=ms;push(s.events,now,128);
   if(row.expired)s.late++;
+  if(row.kind==='break'){
+    const sample=this.samples.find(x=>x.serial===row.serial);
+    if(sample){
+      const after=this.health.get(row.target);
+      sample.removedAt=now;
+      sample.hpDelta=sample.hpBefore!=null&&after?.at>row.at?sample.hpBefore-after.value:null;
+      sample.ownDelta=Number.isFinite(sample.ownBefore)&&Number.isFinite(this.b.health)?sample.ownBefore-this.b.health:null;
+      sample.error=sample.hpDelta==null?null:sample.hpDelta-sample.estimate.enemy;
+      sample.attribution='window only, healing and other attacks may overlap';
+    }
+  }
   const b=this.b;
   if(['place','break'].includes(row.kind)&&ms>=10&&ms<1500)
    b.combatResponseMs=Math.round((b.combatResponseMs||ms)*.75+ms*.25);
@@ -92,7 +113,7 @@ class Observations{
  spawn(a){
   if(!isCrystal(a)||!a.position||a.dimension!=null&&a.dimension!==this.b.dimensionId)return;
   const p=a.position;
-  const candidates=this.pending.filter(r=>r.kind==='place'&&r.prior!==idOf(a)).map(r=>{
+  const candidates=this.pending.filter(r=>r.kind==='place'&&r.prior!==idOf(a)&&!r.retiring?.includes(idOf(a))).map(r=>{
    const [x,y,z]=r.point;
    return {r,d:Math.hypot(x-p.x,z-p.z),dy:Math.abs(y-p.y)};
   }).sort((a,b)=>a.d+a.dy-b.d-b.dy);
@@ -101,14 +122,15 @@ class Observations{
    if(candidates.length&&candidates[0].d<2)push(this.history,{at:Date.now(),reason:'spawn_position_mismatch',point:coords(p),wanted:candidates[0].r.point,id:idOf(a)},32);
    return;
   }
-  const {r}=near;
+  const {r}=candidates.find(x=>x.d<.6&&x.dy<.8&&!x.r.expired)||near;
   if(r.prediction&&/^\d+$/.test(idOf(a))){
    const delta=BigInt(a.id)-BigInt(r.prediction.after);
    r.prediction.matched=delta>0n&&delta<=BigInt(r.prediction.count);
   }
   this.complete(r,'actor_added',idOf(a));
-  this.ca.chain.sent.delete(r.base);
+  for(const lane of this.ca.pipeline.lanes)lane.sent.delete(r.base);
   if(this.ca.pendingCrystal?.position.distanceTo(p)<.85)this.ca.pendingCrystal=null;
+  this.ca.pipeline.outcome(p,true);
   this.ca.failedBases.delete(r.base);this.ca.baseCache=null;
   this.ca.record('ca_spawn_received',{base:r.base,id:idOf(a),ms:Date.now()-r.at});
  }
@@ -124,8 +146,14 @@ class Observations{
    if(times.length===2&&Math.abs(times[0]-times[1])<=250)this.complete(chain,'both_removed_within_250ms',id);
   }
  }
- sentAttack(ids,target){
-  this.send('break',{id:ids[0],target});
+ sentAttack(ids,target,estimate){
+  const row=this.send('break',{id:ids[0],target});
+  if(estimate){
+    const before=this.health.get(target);
+    const entry={serial:row.serial,target,estimate,sent:row.at,
+      hpBefore:before&&row.at-before.at<=1500?before.value:null,ownBefore:this.b.health};
+    push(this.samples,entry,20);
+  }
   if(ids.length===2)this.send('chain',{ids,removed:{},target});
  }
  snapshot(){
@@ -134,7 +162,10 @@ class Observations{
   for(const [k,s] of Object.entries(this.stats))counters[k]={requests:s.requests,observed:s.observed,
    requestsPerSecond:rate(s.requestTimes,now),observedPerSecond:rate(s.events,now),
    expired:s.expired,late:s.late,averageMs:s.observed?s.totalMs/s.observed:null};
-  return {counters,blocked:this.blocked,timing:this.timing,pending:this.pending.slice(-8),history:this.history.slice(-24),
+  const c=this.ca.runtime.config,br=c.crystalBreakRange??c.blockReach??5;
+  const effectiveRanges={place:Math.min(8,c.crystalPlaceRange??8),break:br,trigger:Math.min(br,c.chainTriggerRange??3.74),
+    link:c.chainRange??3.07,blockReach:c.blockReach,serverLimit:null};
+  return {counters,damageWindows:this.samples,effectiveRanges,pipeline:this.ca.pipeline.snapshot(),blocked:this.blocked,timing:this.timing,pending:this.pending.slice(-8),history:this.history.slice(-24),
    confirmationWindowMs:this.timeout(),proof:'actor_added/removal, hurt and paired removals are observations, not kill or damage attribution',
    config:Object.fromEntries(Object.entries(this.ca.runtime.config).filter(([k])=>/^(chain|crystal|maxMyChain|rotate|killaura|range|attackDelay|blockReach|chase|attackAll)/.test(k)))};
  }

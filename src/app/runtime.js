@@ -44,6 +44,7 @@ const defaults = {
   flightClearance: 1,
   straightTimer: .24,
   crystalPredict: 10,
+  crystalPlaceRange: 8,
   crystalSwap: 'Silent',
   crystalSync: 'Off',
   crystalPostDelay: 2,
@@ -218,7 +219,7 @@ class Runtime {
       if(actor?.player){this.targetCache=null;this.emptyCombatUntil=0;}
       const ca=this.crystals;
       if(this.config.crystalaura && /end(?:er)?_crystal/.test(actor?.name) &&
-          (ca.pendingCrystal || ca.chain.sent.size || ca.chain.strike || ca.pendingBreak || ca.obs.lastNotice!=null)){
+          (ca.pendingCrystal || ca.pipeline.pending || ca.chain.sent.size || ca.chain.strike || ca.pendingBreak || ca.obs.lastNotice!=null)){
         this.expediteCombat(Date.now());
       } else this.wakeCombat();
     };
@@ -278,7 +279,7 @@ class Runtime {
     this.resumeCleanup = false;
     this.resumeMining = false;
     this.postMelee = null;
-    if(!on && ['crystalaura','pvp'].includes(feature))this.crystals.chain.reset();
+    if(!on && ['crystalaura','pvp'].includes(feature))this.crystals.pipeline.reset();
     if (!on && ['feettrap', 'pvp'].includes(feature)) {
       this.crystals.trapAbort?.abort();
       this.selfDefense.stop();
@@ -457,14 +458,14 @@ class Runtime {
     if (chain.strike && chain.strike.until>Date.now() && chain.strike.target===String(enemy.id)) return true;
     const p=chain.plan;
     if(p && p.target===String(enemy.id) && p.origin.distanceTo(enemy.position)<.45 && Date.now()-p.created<100)return true;
-    return !!chain.prepare(enemy);
+    return this.crystals.pipeline.pending||!!this.crystals.preparePlan(enemy);
   }
   holdCombatHole(enemy=this.target){
     if(this.chainHold(enemy))return true;
     if(enemy && this.config.crystalaura && !this.crystals.boost &&
        require('../../model/movement/navigation/hole-position').hardHole(this.bot,this.bot.entity.position.floored())){
       const ca=this.crystals;
-      if(ca.pendingCrystal||ca.pendingBreak||ca.chain.sent.size)return true;
+      if(ca.pendingCrystal||ca.pendingBreak||ca.pipeline.pending||ca.chain.sent.size)return true;
       if(!this.config.chain && (this.bot.find('end_crystal') && ca.bestBase(enemy) ||
          [...this.bot.actors.values()].some(a=>/end(?:er)?_crystal/.test(a.name)&&
            a.position.distanceTo(enemy.position)<=4 && a.position.distanceTo(this.bot.entity.position)<=(this.config.crystalBreakRange??this.config.blockReach??5)
@@ -996,8 +997,8 @@ class Runtime {
         allowPiston: !manualFollow
       }), signal);
     };
-    const plan = this.config.chain && this.config.crystalaura && !this.crystals.boost ?
-      this.crystals.chain.prepare(enemy) : null;
+    const plan = (this.config.chain || this.config.crystalPipeline>1) && this.config.crystalaura && !this.crystals.boost ?
+      this.crystals.preparePlan(enemy) : null;
     const chainReady = plan?.kind==='chain' && !plan.missing;
     const distance = b.entity.position.distanceTo(enemy.position);
     const inReach = this.config.killaura && this.meleeDistance(enemy)<=this.config.range && this.canSeeEnemy(enemy);

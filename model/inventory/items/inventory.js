@@ -34,8 +34,8 @@ function confirmedSlots(bot,list,before){
  });
 }
 function trace(bot,event,detail){const rows=bot.inventoryTrace??=[];rows.push({at:new Date().toISOString().slice(11,23),event,...detail});if(rows.length>40)rows.splice(0,rows.length-40);}
-function latency(bot) {
- const ms=bot.rttMs||bot.combatResponseMs||bot.inventoryEchoMs;
+function latency(bot,ordinary=false) {
+ const ms=bot.rttMs||(!ordinary&&bot.combatResponseMs)||bot.inventoryEchoMs;
  return Number.isFinite(ms)&&ms>0?Math.min(1200,ms):100;
 }
 function requestSync(bot){
@@ -118,12 +118,12 @@ async function transact(bot,action,changes,signal,force){signal??=bot.operationS
  // inventory back when they correct a failed one. For plain inventory-slot moves, silence for
  // the grace window therefore means "accepted". A full inventory that still shows the old
  // slots counts as a rejection and falls through to the normal timeout/fallback path.
- const rtt=latency(bot);
  const localSwap=legacy&&list.length===2&&list.every(c=>c.type==='inventory');
+ const rtt=latency(bot,localSwap&&!needsConfirmation);
  bot.lastInventoryStage={id,started,window:type,managed,source:list[0]?.slot,target:list[1]?.slot};
  const timeoutMs=bot.inventoryTimeoutMs||(managed?Math.min(3000,Math.max(650,3*rtt+100)):bot.urgentOffhandPending?1800:localSwap?Math.min(4500,Math.max(850,3*rtt+150)):7000);
  const optimistic=!needsConfirmation&&legacy&&bot.inventoryOptimistic!==false&&!bot.urgentOffhandPending&&list.every((c,i)=>c.type==='inventory'&&(!looseSame(before[i],c.item)||same(before[i],c.item)));
- const graceMs=Math.min(Math.max(270,rtt*1.9+60),Math.floor(timeoutMs*.8));
+ const graceMs=Math.min(Math.max(270,rtt*1.9+60),optimistic?300:Infinity,Math.floor(timeoutMs*.8));
  Object.assign(bot.lastInventoryStage,{timeoutMs,graceMs,rtt});
  const settleMs=Math.min(rtt,Math.floor(graceMs/2));
  const stats={attempts:0,refreshes:0,fullSnapshots:0};

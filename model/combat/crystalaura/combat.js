@@ -36,6 +36,7 @@ class CrystalCombat{
  }
  constructor(runtime){this.runtime=runtime;this.bot=runtime.bot;this.lastPlace=0;this.lastBreak=0;this.placementSerial=0;this.state='OFF';this.piston=null;this.pendingCrystal=null;this.lastAction=null;this.predictedPackets=0;this.boost=null;this.failedBases=new Map();this.history=[];
   this.chain=new (require('./chain').Chain)(this,ownClear);
+  this.pipeline=new (require('./pipeline').Pipeline)(this,ownClear);
   this.obs=new (require('./observations').Observations)(this);
   this.onMotion=p=>{if(this.boost?.attackedAt&&String(p.runtime_entity_id)===String(this.bot._runtimeEntityId)&&p.velocity&&Date.now()-this.boost.attackedAt<1000&&Math.hypot(p.velocity.x,p.velocity.y,p.velocity.z)>.1){this.boost.knockbackAt=Date.now();this.boost.knockback={...p.velocity};this.runtime.wakeCombat?.();}};this.bot.client?.on?.('set_entity_motion',this.onMotion);
  }
@@ -54,6 +55,10 @@ class CrystalCombat{
  async rotate(b,position,force,pa=false,signal){
   const start=performance.now();
   try{const key=pa?'rotatePA':'rotateCA';if(this.runtime.config[key]!==false){b.lookAt(position,pa?force:true);const delay=this.runtime.config[pa?'rotateDelayPA':'rotateDelayCA']||0;if(delay>0)await require('node:timers/promises').setTimeout(delay,undefined,{signal});}}finally{this.obs.time(pa?'paRotation':'rotation',start);}}
+ preparePlan(enemy){
+  return this.pipeline.limit>1||this.pipeline.lanes.length>1?
+    this.pipeline.prepare(enemy):this.chain.prepare(enemy);
+ }
  async crystalTick(enemy,signal,base){
   const b=this.bot,r=this.runtime,now=Date.now();this.lastAction=null;
   if(this.obs.lastNotice!=null){this.obs.time('noticeToTick',this.obs.lastNotice);this.obs.lastNotice=null;}
@@ -62,15 +67,16 @@ class CrystalCombat{
    return false;
   }
   this.obs.blocked=null;
-  if(r.config.crystalaura&&r.config.chain&&!this.piston&&!this.boost){
+  if(r.config.crystalaura&&(r.config.chain||this.pipeline.limit>1)&&!this.piston&&!this.boost&&!base){
    if(this.pendingCrystal){
     const seen=[...b.actors.values()].some(a=>/end(?:er)?_crystal/.test(a.name)&&a.position.distanceTo(this.pendingCrystal.position)<.8);
     if(!seen&&now-this.pendingCrystal.at<this.obs.timeout())return false;
     this.pendingCrystal=null;
    }
-   const result=await this.chain.run(enemy,signal);
+   const controller=this.pipeline.limit>1||this.pipeline.lanes.length>1?this.pipeline:this.chain;
+   const result=await controller.run(enemy,signal);
    if(result!==null)return result;
-  }else if(!r.config.chain&&this.chain.debug.phase!=='off')this.chain.reset();
+  }else if(!r.config.chain&&this.pipeline.limit===1&&this.chain.debug.phase!=='off')this.pipeline.reset();
   if(this.pendingBreak){
    const {id,until}=this.pendingBreak;
    if(b.actors.has(id)&&now<until)return false;
@@ -87,7 +93,7 @@ class CrystalCombat{
    if(signal?.aborted||b.handUse||b.actionHandBusy)return false;
    const hand=require('../../inventory/items/hand'),lease=hand.claim(b,'crystal-break');
    try{
-   require('./mainhand').restoreSword(r);
+   require('./mainhand').restoreSword(r,enemy);
    await this.rotate(b,crystals[0].position.offset(0,.5,0),false,false,signal);
    const id=String(crystals[0].id),live=b.actors.get(id),target=b.actors.get(String(enemy.id));
    if(signal?.aborted||b.urgentOffhandPending||b.handUse||b.dead||r.paused||live!==crystals[0]||
@@ -118,7 +124,7 @@ class CrystalCombat{
   if(!support||support.position.offset(.5,1,.5).distanceTo(b.entity.position)>(r.config.crystalBreakRange??r.config.blockReach??5)||!b.reach(support,r.config.crystalPlaceRange)||!ownClear(r,support.position.offset(.5,1,.5))){this.state='安全で届くCrystal設置面がありません';return false;}
   if(!air(b.blockAt(support.position.offset(0,1,0)))||!air(b.blockAt(support.position.offset(0,2,0)))||!rayClear(b,b.entity.position.offset(0,1.62,0),facePoint(support,1),{ignore:[support.position]})){this.baseCache=null;this.state='CA: 設置面が変化したため再選択';return false;}
   const hand=require('../../inventory/items/hand'),lease=hand.claim(b);try{
-  if(!await require('./mainhand').prepare(r,lease,require('./mainhand').stock(b).stack,signal)){
+  if(!await require('./mainhand').prepare(r,lease,require('./mainhand').stock(b).stack,signal,enemy)){
    this.state='Crystalの持ち替えを再確認';return false;
   }
   const live=b.blockAt(support.position),point=support.position.offset(.5,1,.5),blast=blastScore(r,point,enemy);
