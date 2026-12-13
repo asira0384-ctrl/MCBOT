@@ -38,6 +38,7 @@ class UrgentTotem {
         if (!this.active && this.late && kind(this.bot.name(this.bot.offhand?.[0])) === this.late.desired) {
           const op = this.late;
           this.late = null;
+          op.lateAttribution='subsequent_equipment_observed_not_proof_of_original_request';
           op.lateEquipAt = now();
           op.emptyMs = elapsed(op.emptyAt, op.lateEquipAt);
           op.popToEquipMs = elapsed(op.popAt, op.lateEquipAt);
@@ -211,7 +212,12 @@ class UrgentTotem {
       }
       return;
     }
-    if (tick && !state.spam && this.failedRevision != null && this.failedRevision === b.inventoryRevision) return;
+    if (tick && !state.spam && this.failedRevision != null && this.failedRevision === b.inventoryRevision) {
+      // Permit a bounded retry on a different slot after partial or missing
+      // updates, even if no new inventory revision arrives.
+      if (startAt < this.recheckAt) return;
+      state.retryReason='fresh_check_after_missing_update';
+    }
     state.phase = 'queued';
     const signal = this.controller.signal;
     const run = () => this.execute(startAt,signal);
@@ -235,6 +241,7 @@ class UrgentTotem {
     const b = this.bot, state = this.state;
     const queueMs = elapsed(startAt, now());
     const opened = state.mode !== 'Packet' && !b.inventoryOpen;
+    const openingAt=now();
     try {
       if (state.mode === '2b2e' || opened) await b.openInventory(signal);
       if (!this.enabled()) return;
@@ -243,7 +250,7 @@ class UrgentTotem {
       this.direct = state.mode === 'Packet';
       if (!this.direct) b.urgentOffhandPending = true;
       const op = this.active = state.active = {
-        slot:source.slot, desired:state.desired, startAt, queueMs, popAt:this.popAt ?? null,
+        slot:source.slot, desired:state.desired, startAt, queueMs, openMs:elapsed(openingAt,now()), mode:state.mode, popAt:this.popAt ?? null,
         emptyAt:this.emptyAt ?? null, eating:state.eating, sentAt:null, responseAt:null, confirmedAt:null
       };
       state.phase = 'sent';
@@ -304,6 +311,7 @@ class UrgentTotem {
     state.lastError = error.message;
     this.stock = null;
     this.failedRevision = b.inventoryRevision;
+    this.recheckAt=now()+(op.sentAt?Math.max(250,b.inventoryEchoMs||0):500);
     this.retryAt = op.consumed ? 0 : now() + Math.max(50, Math.min(1000,b.rttMs || 100));
     this.runtime.featureErrors ??= {};
     this.runtime.featureErrors['オフハンド装着'] = {message:error.message,at:Date.now()};

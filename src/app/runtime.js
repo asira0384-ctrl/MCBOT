@@ -218,7 +218,7 @@ class Runtime {
       if(actor?.player){this.targetCache=null;this.emptyCombatUntil=0;}
       const ca=this.crystals;
       if(this.config.crystalaura && /end(?:er)?_crystal/.test(actor?.name) &&
-          (ca.pendingCrystal || ca.chain.sent.size || ca.chain.strike || ca.pendingBreak)){
+          (ca.pendingCrystal || ca.chain.sent.size || ca.chain.strike || ca.pendingBreak || ca.obs.lastNotice!=null)){
         this.expediteCombat(Date.now());
       } else this.wakeCombat();
     };
@@ -461,6 +461,15 @@ class Runtime {
   }
   holdCombatHole(enemy=this.target){
     if(this.chainHold(enemy))return true;
+    if(enemy && this.config.crystalaura && !this.crystals.boost &&
+       require('../../model/movement/navigation/hole-position').hardHole(this.bot,this.bot.entity.position.floored())){
+      const ca=this.crystals;
+      if(ca.pendingCrystal||ca.pendingBreak||ca.chain.sent.size)return true;
+      if(!this.config.chain && (this.bot.find('end_crystal') && ca.bestBase(enemy) ||
+         [...this.bot.actors.values()].some(a=>/end(?:er)?_crystal/.test(a.name)&&
+           a.position.distanceTo(enemy.position)<=4 && a.position.distanceTo(this.bot.entity.position)<=(this.config.crystalBreakRange??this.config.blockReach??5)
+           && lineOfSight(this.bot,a.position.offset(0,.5,0)))))return true;
+    }
     const cfg=this.worker.state.desktopSettings?.AutoHole;
     return !!cfg?.enabled&&cfg.HoleLock!==false&&require('../../model/movement/navigation/hole-position').hardHole(this.bot,this.selfDefense.pose().floored());
   }

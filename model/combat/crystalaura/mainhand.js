@@ -39,10 +39,14 @@ function stock(b) {
 async function prepare(runtime,lease,stack,signal) {
   const b=runtime.bot;
   if (!stack || signal?.aborted || busy(b) || inventory.touches(b,stack.slot)) return false;
+  lease.metrics=runtime.crystals?.obs;
+  lease.prepareAt=performance.now();
   let slot=stack.slot;
   const silent=runtime.config.crystalSwap!=='Switch';
   if (!silent || slot>=9) {
-    await b.equip(slot,signal);
+    const start=performance.now();
+    try{await b.equip(slot,signal);}
+    finally{lease.metrics?.time(slot>=9?'inventory':'select',start);}
     slot=b.quickBarSlot;
   }
   if (busy(b) || signal?.aborted || b.actionHandBusy!==lease) return false;
@@ -69,7 +73,11 @@ function finish(runtime,lease) {
       b.select(b.quickBarSlot,true);
       hand.flush(b);
     } else if (!lease.silent) restoreSword(runtime);
-  } finally { hand.release(b,lease); }
+  } finally {
+    if(lease.prepareAt!=null)lease.metrics?.time(lease.silent?'silentLease':'switchLease',lease.prepareAt);
+    if(lease.swapAt!=null)lease.metrics?.time('silentSwap',lease.swapAt);
+    hand.release(b,lease);
+  }
 }
 
 // Shared by standalone CA and both Chain endpoints. A send is not an ACK.
@@ -78,14 +86,24 @@ function dispatch(bot,base) {
   if (!valid(bot,lease))return false;
   const slot=lease.crystalSlot;
   if (lease.silent && !lease.wireSelected) {
+    lease.swapAt=performance.now();
     bot.client.queue('mob_equipment',{runtime_entity_id:bot._runtimeEntityId,
       item:bot.items[slot],slot,selected_slot:slot,window_id:'inventory'});
     lease.wireSelected=true;
+    hand.flush(bot);
   }
   const tx=useItem(bot,'click_block',base.position,1,base.stateId);
   tx.transaction.transaction_data.hotbar_slot=slot;
   tx.transaction.transaction_data.held_item=bot.items[slot];
+  if(!valid(bot,lease))return false;
+  const {x,y,z}=base.position;
+  const start=performance.now();
   bot.client.queue('inventory_transaction',tx);
+  lease.metrics?.send('place',{base:[x,y,z].join(','),point:[x+.5,y+1,z+.5],slot,stackId:lease.stack,
+    item:bot.name(bot.items[slot]),face:1,click:tx.transaction.transaction_data.click_pos,
+    block:base.name,blockRuntime:base.stateId,swap:lease.silent?'Silent':'Switch',
+    yaw:bot.entity.yaw,pitch:bot.entity.pitch});
+  lease.metrics?.time('placeQueue',start);
   hand.flush(bot);
   return true;
 }

@@ -75,8 +75,9 @@ module.exports = {
       if (!hand.flush(b)) await hand.settled(b, signal, 'combat');
       const current = b.actors.get(String(enemy.id));
       if (!current || b.dead || b.ended || this.destroyed || signal?.aborted || this.paused || b.manualInventoryBusy || b.urgentOffhandPending || this.paOwnsHand(current) || !this.config.killaura || b.handUse || this.needsFood() || !require('../targeting/tactics').eligible(this, current) || this.meleeDistance(current) > this.config.range || !this.canSeeEnemy(current) || !b.name(b.items[b.quickBarSlot]).endsWith('_sword')) return false;
-      if (this.config.rotateKA !== false) b.lookAt(this.aimAtEnemy(current), false);
+      if (this.config.rotateKA !== false) b.lookAt(this.aimAtEnemy(current), true);
       if (b.attack(current) === false) return false;
+      this.crystals?.obs?.send('ka',{id:String(current.id),slot:b.quickBarSlot});
       this.lastAttack = Date.now();
       this.attacks++;
       this.meleeState = '剣の選択後に攻撃要求を送信';

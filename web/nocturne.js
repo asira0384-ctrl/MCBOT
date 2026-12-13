@@ -5,6 +5,9 @@ remoteCatalog.CrystalAura.settings.push(...[["Chain", "checkbox", false], ["Chai
 remoteCatalog.CrystalAura.settings.push(['Swap','select','Silent',['Silent','Switch']],
  ['PlaceRange','range',5,2,6,.1],['BreakRange','range',5,2,6,.1]);
 remoteCatalog.KillAura.settings.push(['CrystalSync','select','Off',['Off','PostPlace']],['PostDelay','range',2,0,1000,1]);
+for(const n of ['KillAura','CrystalAura']){
+ remoteCatalog[n].settings.push(['Targets','select','Enemies',['Enemies','All Players']],['Rotation Delay','range',0,0,500,5]);
+}
 remoteCatalog.AdminUser={group:'Control',action:true,settings:[['Gamertags or XUIDs','text','']]};
 remoteCatalog.Gemini.settings=remoteCatalog.Gemini.settings.filter(([name])=>name!=='Model');
 const groups={"Account": ["All Bots", "IGN PvP", "2b2e"], "Control": ["AdminUser","RecoveryLog","Config", "Connect", "Disconnect", "Stop", "MicrosoftLogin", "KitNow", "WorldNow", "BackNow", "TPA", "AutoTPA", "Players", "Inventory"], "Combat": ["Friendlist", "EnemyList", "KillAura", "CrystalAura", "PistonCrystal", "FeetTrap", "Assist", "AttackAll", "MobAura"], "Movement": ["Follow", "AutoWalk", "Jetpack", "Scaffold", "Orbit", "Circle", "Velocity", "Speed", "Timer", "LavaWalk", "NoSlow", "ElytraFly"], "Player": ["AntiCrystal", "AutoArmor", "AutoSlot", "AutoEat", "EatStop", "AutoLog", "AutoRespawn", "AutoKit", "AutoBack", "AutoWorld", "Offhand"], "HUD": ["MapHUD", "HealthHUD", "BpsHUD", "HotbarHUD", "PlayerListHUD"], "GUI": ["ClickGUI", "Weather", "NameTags"], "World": ["Nuke", "Supply"], "Chat": ["PublicChat", "PrivateChat", "ChatQueue", "CustomCommand", "Gemini", "Greeter", "AutoReply", "ChatLog", "ChatSuffix", "Spam"], "Misc": ["ToggleSound", "AutoEmote", "SkinStealer"]};
@@ -218,13 +221,31 @@ for(let p of v.players||[]){let x=ox+(p.position.x-v.x)/v.step*scale,z=oy+(p.pos
 // Share only preferences and module values, never session credentials.
 let configDirectory;
 function configDocument(){const values={};for(let[m,ds]of Object.entries(defs))for(let[k]of ds)if(S.val[m+'/'+k]!==undefined)(values[m]??={})[k]=S.val[m+'/'+k];return {format:'asira-nocturne-config',version:1,name:'Asira',values,positions:S.pos,hud:S.hudPos,localEnabled:Object.fromEntries([...localModules].map(m=>[m,!!S.on[m]]))}}
+let importedSettings=null;
 function importConfig(data){if(data?.format!=='asira-nocturne-config'||data.version!==1||!data.values||typeof data.values!=='object')throw Error('Asira設定JSONを指定してください');const applied={};for(let[m,ds]of Object.entries(defs))for(let[k,type,def,lo,hi]of ds){let v=data.values[m]?.[k];if(v===undefined)continue;if(type==='range'&&!(typeof v==='number'&&Number.isFinite(v)&&v>=lo&&v<=hi)||type==='checkbox'&&typeof v!=='boolean'||type==='select'&&!lo.includes(v)||type==='color'&&!(typeof v==='string'&&/^#[0-9a-f]{6}$/i.test(v))||type==='text'&&!(typeof v==='string'&&v.length<=1000))throw Error(m+'/'+k+' の値が不正です');applied[m+'/'+k]=v}
+importedSettings={};
+for(const [label,value] of Object.entries(applied)){
+ const i=label.indexOf('/'),m=label.slice(0,i);
+ if(remoteCatalog[m]&&!remoteCatalog[m].action)(importedSettings[m]??={})[label.slice(i+1)]=value;
+}
 Object.assign(S.val,applied);for(let[k,v]of Object.entries(data.positions||{}))if(panels.some(x=>x[0]===k)&&Array.isArray(v)&&v.length===2&&v.every(x=>Number.isFinite(x)&&x>=0))S.pos[k]=v;for(let[k,v]of Object.entries(data.hud||{}))if(k.endsWith('HUD')&&Array.isArray(v)&&v.length===2&&v.every(x=>Number.isFinite(x)&&x>=0))S.hudPos[k]=v;for(let m of localModules)if(typeof data.localEnabled?.[m]==='boolean')S.on[m]=data.localEnabled[m];saved();appearance();layout();paint();renderHUD();status('設定を読み込みました。BotのON/OFFは変更していません');return applied}
 async function readConfig(file){if(!file||file.size>1048576)throw Error('1MB以下の設定JSONを指定してください');return importConfig(JSON.parse(await file.text()))}
 function configUI(){tools('Config / Share',p=>{let name=field(p,'Config name','text','Asira'),drop=document.createElement('div');drop.className='dropzone';drop.textContent='ここに設定JSONをドラッグ / Drop config here';drop.tabIndex=0;drop.ondragover=e=>{e.preventDefault();drop.classList.add('over')};drop.ondragleave=()=>drop.classList.remove('over');drop.ondrop=async e=>{e.preventDefault();drop.classList.remove('over');try{await readConfig(e.dataTransfer.files[0]);drop.textContent='✓ Config loaded'}catch(e){drop.textContent=e.message}};p.append(drop);let file=field(p,'Import JSON','file');file.accept='.json,application/json';file.onchange=async()=>{try{await readConfig(file.files[0])}catch(e){status(e.message,true)}};
 button(p,'Export / Save',async()=>{let safe=name.value.replace(/[^a-z0-9_-]/ig,'_').slice(0,60)||'Asira',text=JSON.stringify({...configDocument(),name:safe},null,2);if(configDirectory){let h=await configDirectory.getFileHandle(safe+'.json',{create:true}),w=await h.createWritable();await w.write(text);await w.close();status('config/'+safe+'.json を保存しました')}else{let a=document.createElement('a'),url=URL.createObjectURL(new Blob([text],{type:'application/json'}));a.href=url;a.download=safe+'.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000)}});
 button(p,'Choose config folder',async()=>{if(!window.showDirectoryPicker)throw Error('この環境ではフォルダーを選べません。Exportで保存できます');let root=await window.showDirectoryPicker({mode:'readwrite'});configDirectory=await root.getDirectoryHandle('config',{create:true});status('保存先configフォルダーを設定しました')});
-button(p,'Send imported settings to selected bots',async()=>{for(let[m,c]of Object.entries(remoteCatalog))if(!c.action)await saveModule(m,null);status('選択Botへ設定の反映処理を完了しました')});let hint=document.createElement('small');hint.textContent='認証情報・壁紙画像は含めません。インポートでBotを自動起動しません。';p.append(hint)})}
+button(p,'Send imported settings to selected bots',async()=>{
+ if(!importedSettings||!Object.keys(importedSettings).length)return status('送信するBot設定を読み込んでください',true);
+ try{
+  const selectedTarget=target();
+  for(const [m,v] of Object.entries(importedSettings)){
+   if(saving.has(m)||moduleIntents.has(m))throw Error(m+' 更新中');
+   const values={...moduleValues(m),...v};
+   const result=await api('/api/module',{module:m,target:selectedTarget,enabled:null,values});
+   if(result.ok===false)throw Error(result.result||m+' 更新失敗');
+  }
+  await session();syncRemote(true);status('読み込んだ設定を反映しました。BotのON/OFFは維持しています');
+ }catch(e){status(e.message,true);showResults(e.message)}
+});let hint=document.createElement('small');hint.textContent='認証情報・壁紙画像は含めません。インポートでBotを自動起動しません。';p.append(hint)})}
 
 
 let toolPanels=[],pointer={x:200,y:100};document.addEventListener('pointerdown',e=>pointer={x:e.clientX,y:e.clientY});
