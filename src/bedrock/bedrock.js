@@ -66,7 +66,7 @@ class BedrockBot extends EventEmitter {
   physics(this);controls(this);pathfinder(this);
   require('./session').installSession(this);
   require('./actors').trackActors(this);
-  this.client.on('move_player',p=>{const following=this.motion?.following;if(this.advertisedMovement==='未指定'&&this.terrainEstablished&&following&&!this.motion.flight&&this.entity.position.distanceTo(following.destination)>following.stopRadius&&String(p.runtime_id)===String(this._runtimeEntityId)&&['reset','teleport',1,2].includes(p.mode)){this.walkRejections=(this.walkRejections||0)+1;if(this.walkRejections>=3)this.legacyMovementFallback=true;}this.lastMovePacket={runtimeId:String(p.runtime_id),mode:p.mode,position:p.position,own:String(p.runtime_id)===String(this._runtimeEntityId)};if(this.dead&&this.lastMovePacket.own&&p.position&&['reset','teleport',1,2].includes(p.mode)){this.respawnPositionConfirmed=true;this.completeRespawn();}});
+  this.client.on('move_player',p=>{const following=this.motion?.following||(this.motion?.lastRejectedRoute?.until>Date.now()?this.motion.lastRejectedRoute:null);if(this.advertisedMovement==='未指定'&&this.terrainEstablished&&following&&!this.motion.flight&&this.entity.position.distanceTo(following.destination)>following.stopRadius&&String(p.runtime_id)===String(this._runtimeEntityId)&&['reset','teleport',1,2].includes(p.mode)){this.walkRejections=(this.walkRejections||0)+1;if(this.walkRejections>=3)this.legacyMovementFallback=true;}this.lastMovePacket={runtimeId:String(p.runtime_id),mode:p.mode,position:p.position,own:String(p.runtime_id)===String(this._runtimeEntityId)};if(this.dead&&this.lastMovePacket.own&&p.position&&['reset','teleport',1,2].includes(p.mode)){this.respawnPositionConfirmed=true;this.completeRespawn();}});
   this.client.on('set_movement_authority',p=>{this.advertisedMovement=p.movement_authority;this.emit('diagnostic',`移動方式: ${this.advertisedMovement}`);});
   const updateFlightPermission=layers=>{
    if(!Array.isArray(layers))return;
@@ -84,7 +84,7 @@ class BedrockBot extends EventEmitter {
   this.client.on('start_game',p=>{try{this.flightEntityId=String(p.entity_id);this.creativeFlightAllowed=[1,'creative'].includes(p.player_gamemode);if(p.abilities?.length)updateFlightPermission(p.abilities);
    this.serverAuthoritativeInventory=p.server_authoritative_inventory;this.advertisedMovement=p.movement_authority??p.player_movement_settings?.movement_type??'未指定';this.serverPosition={...p.player_position};
    this._runtimeEntityId=p.runtime_entity_id;this.serverBreak=p.server_authoritative_block_breaking===true;this.dimensionId=typeof p.dimension==='number'?p.dimension:({overworld:0,nether:1,end:2,the_nether:1,the_end:2}[p.dimension]??0);
-   this.worldMirror.init(p);this.entity={position:require('./positions').serverPosition(this,p.player_position,'start_game'),velocity:new Vec3(0,0,0),yaw:(p.rotation?.y||0)*Math.PI/180,pitch:(p.rotation?.x||0)*Math.PI/180,onGround:false,effects:{}};this.position=this.entity.position;this.terrainReady=false;this.emit('diagnostic',`start_game: world=${p.world_name||p.level_id||'不明'} dimension=${this.dimensionId} 座標=${JSON.stringify(p.player_position)} entity=${String(this._runtimeEntityId)} movement=${this.advertisedMovement}`);
+   this.worldMirror.init(p);this.entity={position:require('./positions').serverPosition(this,p.player_position,'start_game'),velocity:new Vec3(0,0,0),yaw:(p.rotation?.y||0)*Math.PI/180,pitch:(p.rotation?.x||0)*Math.PI/180,onGround:false,effects:{}};this.position=this.entity.position;this.terrainReady=false;require('./positions').transition(this,'start_game',false);this.emit('diagnostic',`start_game: world=${p.world_name||p.level_id||'不明'} dimension=${this.dimensionId} 座標=${JSON.stringify(p.player_position)} entity=${String(this._runtimeEntityId)} movement=${this.advertisedMovement}`);
    this.client.queue('client_cache_status',{enabled:false});
   }catch(e){this.emit('error',e);this.disconnect();}});
   this.client.on('item_registry',p=>{if(this.registry&&p.itemstates)this.registry.handleStartGame({...this.client.startGameData,itemstates:p.itemstates});});
@@ -116,7 +116,7 @@ class BedrockBot extends EventEmitter {
   };
   this.client.on('set_health',p=>updateHealth(p.health));
   this.client.on('update_attributes',p=>{if(String(p.runtime_entity_id)!==String(this._runtimeEntityId))return;for(const a of p.attributes||[])if(['minecraft:absorption','minecraft:absorption_health'].includes(a.name)){this.absorption=Math.max(0,Number(a.current)||0);this.emit('health');}else if(a.name==='minecraft:health') updateHealth(a.current);});
-  this.client.on('respawn',p=>{if(p.runtime_entity_id!==undefined&&String(p.runtime_entity_id)!==String(this._runtimeEntityId))return;const waiting=p.state===0||p.state==='searching',ready=p.state===1||p.state==='ready';if(!waiting&&!ready)return;if(!this.dead)this.markDead('respawn_packet');if(waiting){this.respawnRequested=false;return;}if(p.position&&this.entity){this.entity.position=require('./positions').serverPosition(this,p.position,'respawn');this.entity.velocity=new Vec3(0,0,0);this.position=this.entity.position;}this.respawnPacket=p;this.respawnRequested=false;this.emit('respawnReady');});
+  this.client.on('respawn',p=>{if(p.runtime_entity_id!==undefined&&String(p.runtime_entity_id)!==String(this._runtimeEntityId))return;const waiting=p.state===0||p.state==='searching',ready=p.state===1||p.state==='ready';if(!waiting&&!ready)return;if(!this.dead)this.markDead('respawn_packet');if(waiting){this.respawnRequested=false;return;}if(p.position&&this.entity){this.entity.position=require('./positions').serverPosition(this,p.position,'respawn');this.entity.velocity=new Vec3(0,0,0);this.position=this.entity.position;require('./positions').transition(this,'respawn',false);}this.respawnPacket=p;this.respawnRequested=false;this.emit('respawnReady');});
   this.client.on('error',e=>this.emit('error',e));this.client.on('kick',p=>{require('../diagnostics/packet-safety').captureDisconnect(this);this.lastDisconnect=String(p.message||p.reason||'サーバーが理由を表示せず切断');try{this.emit('error',Error(this.lastDisconnect));}finally{queueMicrotask(()=>this.disconnect());}});
   this.client.on('close',reason=>{if(config.world&&!this.connected&&!this.lastDisconnect)this.lastDisconnect='NetherNet closed before spawn / '+this.connectionPhase+(typeof reason==='string'?' / '+reason:'');this.finish();});
  }
@@ -184,12 +184,15 @@ class BedrockBot extends EventEmitter {
    const orient=options.builder?(desired?()=>this.look(desired.yaw,desired.pitch,false):null):
     orientation?()=>this.lookAt(this.entity.position.offset(orientation[0]*sign,1.62,orientation[1]*sign),false):null;
    if(orient||options.builder===true){
-    orient?.();const yaw=this.entity.yaw,pitch=this.entity.pitch;if(orientation)state.rotation={requestedFacing:options.facing,yaw,pitch};
+    orient?.();if(orientation&&!options.builder)this._sendLook?.();const yaw=this.entity.yaw,pitch=this.entity.pitch;if(orientation)state.rotation={requestedFacing:options.facing,yaw,pitch};
     if(this._physicsInterval)await this.waitUntil(()=>this.sentInputs+this.sentLegacyMoves>before&&Math.abs(Math.atan2(Math.sin(this.lastInputYaw-yaw),Math.cos(this.lastInputYaw-yaw)))<.02&&(!options.builder||Math.abs(this.lastInputPitch-pitch)<.02&&this.lastSneak===sneak),900,signal);
-    else{this._sendLook?.();await sleep(80);}
+    else if(!orientation||options.builder){this._sendLook?.();await sleep(80);}
     // Legacy-movement peers do not receive the auth-input sneak flags.
     if(options.builder&&require('./movement-wire').mode(this)==='legacy'&&sneak!==wasSneaking){const position={x:0,y:0,z:0};this.client.queue('player_action',{runtime_entity_id:BigInt(this._runtimeEntityId),action:sneak?'start_sneak':'stop_sneak',position,result_position:position,face:0});}
-    orient?.();hand.flush(this);
+    orient?.();
+    if(orientation&&!options.builder&&(!Number.isFinite(this.lastInputPitch)||
+       Math.abs(this.lastInputPitch-pitch)>.001||Math.abs(this.lastInputYaw-yaw)>.001))this._sendLook?.();
+    hand.flush(this);
    }
   if(signal?.aborted)throw Error('停止');if(this.handUse)throw require('../../model/inventory/items/item-use').busy();if(this.name(this.items[this.quickBarSlot])!==item.name)throw Error('設置アイテムが手から変わりました');if(options.builder){const current=this.blockAt(support.position);if(!current||current.stateId!==support.stateId||!air(this.blockAt(target)))throw Error('設置直前にブロックが変化しました');}options.beforeSend?.();const packet=useItem(this,'click_block',support.position,face,support.stateId);
   if(face>=2&&Number.isFinite(options.clickHeight))packet.transaction.transaction_data.click_pos.y=options.clickHeight;

@@ -73,7 +73,7 @@ class HolePosition{
   this.lastImpulse=impulse;
   const threatened=(tacticalTrigger(s.TacticalStep,'DamageTrigger')&&now-(this.hitAt||0)<1200)||
       (tacticalTrigger(s.TacticalStep,'KnockbackTrigger')&&now-(this.knockbackAt||0)<1200);
-  const unavailable=r.paused||r.travel.route||r.travel.flight||r.travel.embed||r.pendingMove||b.pilotApply||b.handUse||b.actionHandBusy||b.urgentOffhandPending||!b.entity.onGround&&!this.plan||b.collisionState?.held;
+  const unavailable=b.settling||now<(r.travel.blockFlightUntil||0)||r.paused||r.travel.route||r.travel.flight||r.travel.embed||r.pendingMove||b.pilotApply||b.handUse||b.actionHandBusy||b.urgentOffhandPending||!b.entity.onGround&&!this.plan||b.collisionState?.held;
   if(unavailable){this.plan=null;this.release();this.status={phase:'waiting',reason:'movement_or_hand_busy'};return false;}
   if(this.plan&&(this.plan.dimension!==b.dimensionId||this.plan.generation!==b.worldGeneration||now>=this.plan.expires||
       !s[this.plan.feature]?.enabled||from.distanceTo(this.plan.goal)>this.plan.range||

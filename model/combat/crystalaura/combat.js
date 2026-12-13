@@ -4,7 +4,17 @@ function contains(block,point){if(!block?.solid||block.name==='unknown')return f
 function fullWall(bot,p){const b=bot.blockAt(p);return [.1,.9].every(x=>[.1,.9].every(y=>[.1,.9].every(z=>contains(b,p.offset(x,y,z)))));}
 function inHole(bot,enemy){const p=enemy.position.floored();return air(bot.blockAt(p))&&air(bot.blockAt(p.offset(0,1,0)))&&solid(bot.blockAt(p.offset(0,-1,0)))&&[[1,0],[-1,0],[0,1],[0,-1]].every(([x,z])=>fullWall(bot,p.offset(x,0,z)));}
 function buried(bot,enemy){const p=enemy.position.offset(0,.5,0);return contains(bot.blockAt(p),p);}
-function ownClear(runtime,point){const b=runtime.bot;if(b.health===null||b.health<16||point.distanceTo(b.entity.position)<3)return false;const realm=b.config;for(const w of runtime.manager.workers?.values()||[]){const other=w.bot;if(other===b||!other.connected||other.dimensionId!==b.dimensionId||other.config?.host!==realm?.host||other.config?.port!==realm?.port)continue;const distance=other.entity?.position.distanceTo(point);if(distance<3.5||distance<8&&other.health!==undefined&&other.health<12)return false;}return true;}
+function safetyReason(runtime,point,minRange=3){
+ const b=runtime.bot;
+ if(!Number.isFinite(b.health))return 'unknown_health';
+ if(b.health<16)return 'low_health';
+ if(point.distanceTo(b.entity.position)<minRange)return 'trigger_too_close';
+ const realm=b.config;for(const w of runtime.manager.workers?.values()||[]){const other=w.bot;if(other===b||!other.connected||other.dimensionId!==b.dimensionId||other.config?.host!==realm?.host||other.config?.port!==realm?.port)continue;const distance=other.entity?.position.distanceTo(point);if(distance<3.5)return 'near_ally';
+ if(distance<8&&other.health!==undefined&&other.health<12)return 'injured_ally';}
+ return null;
+}
+function ownClear(runtime,point){return !safetyReason(runtime,point);}
+ownClear.reason=safetyReason;
 function crystalBase(bot,enemy,runtime){
  const p=enemy.position.floored(),options=[],actors=[...(bot.actors?.values()||[])].filter(a=>a.player||/end(?:er)?_crystal/.test(a.name));
  for(let x=-3;x<=3;x++)for(let z=-3;z<=3;z++)for(const y of [-1,0,-2,1]){
@@ -53,15 +63,36 @@ class CrystalCombat{
   return this.crystalTick(enemy,signal);
  }
  async rotate(b,position,force,pa=false,signal){
-  const start=performance.now();
-  try{const key=pa?'rotatePA':'rotateCA';if(this.runtime.config[key]!==false){b.lookAt(position,pa?force:true);const delay=this.runtime.config[pa?'rotateDelayPA':'rotateDelayCA']||0;if(delay>0)await require('node:timers/promises').setTimeout(delay,undefined,{signal});}}finally{this.obs.time(pa?'paRotation':'rotation',start);}}
+  const start=performance.now(),epoch=b.positionEpoch,owner=b.actionHandBusy;
+  const cfg=this.runtime.config;
+  try{
+   if(cfg[pa?'rotatePA':'rotateCA']===false)return;
+   const delay=cfg[pa?'rotateDelayPA':'rotateDelayCA']||0;
+   if(delay>0){
+    await require('node:timers/promises').setTimeout(delay,undefined,{signal});
+   }
+   if(signal?.aborted||b.positionEpoch!==epoch||owner!==b.actionHandBusy||
+       b.dead||b.ended||b.pilotApply)throw Object.assign(Error('視点の操作元または座標が変更されました'),{code:'HAND_BUSY'});
+   // Recompute from the current eye after the wait, just before item use.
+   const before=b.wireLook?.sequence||0;
+   b.lookAt(position,true);
+   if(b.lastMovementWire&&(!(b.wireLook?.sequence>before)||
+      Math.abs(b.lastInputYaw-b.entity.yaw)>.001||Math.abs(b.lastInputPitch-b.entity.pitch)>.001))
+     throw Object.assign(Error('視点送信を確認できません'),{code:'HAND_BUSY'});
+   this.obs.lastRotation={module:pa?'PA':'CA',point:{...position},wire:b.wireLook};
+  }finally{this.obs.time(pa?'paRotation':'rotation',start);}
+ }
  preparePlan(enemy){
   return this.pipeline.limit>1||this.pipeline.lanes.length>1?
     this.pipeline.prepare(enemy):this.chain.prepare(enemy);
  }
  async crystalTick(enemy,signal,base){
   const b=this.bot,r=this.runtime,now=Date.now();this.lastAction=null;
-  if(this.obs.lastNotice!=null){this.obs.time('noticeToTick',this.obs.lastNotice);this.obs.lastNotice=null;}
+  if(this.obs.lastNotice!=null){
+   this.obs.time('noticeToTick',this.obs.lastNotice);
+   this.obs.lastWait={...this.obs.waitReasons,elapsedMs:this.obs.timing.noticeToTick.lastMs};
+   this.obs.waitReasons={};this.obs.lastNotice=null;
+  }
   if(b.urgentOffhandPending||signal?.aborted||!enemy||b.handUse||b.actionHandBusy){
    this.obs.blocked=b.urgentOffhandPending?'offhand':b.handUse?'consuming':b.actionHandBusy?'hand_busy':'inactive';
    return false;
@@ -262,8 +293,10 @@ class CrystalCombat{
    p.stage='crystal';
    await this.prepareCrystal(item,signal);
    if(!this.active(enemy,signal)){this.releaseCrystalHand();await this.cleanup(signal);return false;}
-   await this.rotate(b,p.base.position.offset(.5,1,.5),false,true,signal);
-   try{b.client.queue('inventory_transaction',useItem(b,'click_block',p.base.position,1,p.base.stateId));}finally{this.releaseCrystalHand();}
+   try{
+    await this.rotate(b,p.base.position.offset(.5,1,.5),false,true,signal);
+    if(!this.active(enemy,signal)||b.urgentOffhandPending||b.blockAt(p.base.position)?.stateId!==p.base.stateId)return false;
+    b.client.queue('inventory_transaction',useItem(b,'click_block',p.base.position,1,p.base.stateId));}finally{this.releaseCrystalHand();}
    this.lastPlace=Date.now();this.state='PA: Crystalの受信待ち';
    try{await b.waitUntil(()=>!!this.placedCrystal(p)||!this.active(enemy,signal),1500,signal);}
    catch(e){if(signal?.aborted||b.ended)throw e;p.retryAt=Date.now()+300;p.error='Crystalの生成パケットが届いていません';this.record('pa_crystal_unconfirmed',{position:p.base.position,error:e.message});this.state='PA: Crystal設置が未確認';return false;}
@@ -285,7 +318,7 @@ class CrystalCombat{
   }
   if(!this.active(enemy,signal)){await this.cleanup(signal);return false;}
   const pushed=this.pushedCrystal(p)||(b.serverAuthoritativeInventory===false&&p.power?this.placedCrystal(p):null);
-  if(pushed&&ownClear(this.runtime,pushed.position)&&pushed.position.distanceTo(b.entity.position)<=(this.runtime.config.blockReach||5)&&lineOfSight(b,pushed.position.offset(0,.5,0))&&Date.now()-this.lastBreak>=(this.runtime.config.crystalBreakDelay??50)){await this.rotate(b,pushed.position.offset(0,.5,0),false,true,signal);if(b.attack(pushed)!==false){p.stage='break';this.record('pa_break',{id:String(pushed.id)});this.lastBreak=Date.now();this.state=this.pushedCrystal(p)?'PA: 押し込みを確認して起爆要求':'PA: エンティティ押し込み未対応・受信済みCrystalを起爆';}}
+  if(pushed&&ownClear(this.runtime,pushed.position)&&pushed.position.distanceTo(b.entity.position)<=(this.runtime.config.blockReach||5)&&lineOfSight(b,pushed.position.offset(0,.5,0))&&Date.now()-this.lastBreak>=(this.runtime.config.crystalBreakDelay??50)){await this.rotate(b,pushed.position.offset(0,.5,0),false,true,signal);if(this.active(enemy,signal)&&b.actors.get(String(pushed.id))===pushed&&b.attack(pushed)!==false){p.stage='break';this.record('pa_break',{id:String(pushed.id)});this.lastBreak=Date.now();this.state=this.pushedCrystal(p)?'PA: 押し込みを確認して起爆要求':'PA: エンティティ押し込み未対応・受信済みCrystalを起爆';}}
   return true;
  }
  async prepareCrystal(item,signal){const b=this.bot;if(signal?.aborted)throw Error('停止しました');this.crystalLease=require('../../inventory/items/hand').claim(b);try{await b.equip(item.slot,signal);if(signal?.aborted||b.dead||b.handUse)throw Error('Crystal設置を停止');if(b.name(b.items[b.quickBarSlot])!=='end_crystal')throw Error('手に持ったCrystalを確認できません');}catch(e){this.releaseCrystalHand();throw e;}}

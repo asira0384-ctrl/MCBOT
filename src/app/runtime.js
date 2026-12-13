@@ -189,11 +189,13 @@ class Runtime {
         this.noticeOnce('戦闘中のAntiを維持し、受信した足場と追尾経路を再確認中', false);
       } else {
         this.burrowBlockedUntil = Date.now() + 3000;
-        this.travel.recoverAnti?.(!this.paused);
+        if(b.settling&&!this.travel.embed&&!this.travel.floorEscape){if(require('../bedrock/positions').grounding(b,'motion').support)b.settling=false;else{this.holePosition?.cancel();return;}}
+    this.travel.recoverAnti?.(!this.paused);
         this.noticeOnce('ブロックとの重なりを検知。足場と位置補正を確認中', false);
       }
     });
     this.onHandAvailable = () => {
+      if(this.crystals.obs.lastNotice!=null)this.expediteCombat(Date.now());
       if (this.pendingFood && !this.destroyed) {
         this.pendingFood = false;
         queueMicrotask(() => {
@@ -211,7 +213,11 @@ class Runtime {
     };
     this.bot.on('handAvailable', this.onHandAvailable);
     this.bot.on('forcedMove', () => {
+      this.holePosition?.cancel();
+      this.targetCache=null;this.retreatGoal=null;this.postMelee=null;
+      this.combatAbort?.abort();
       this.travel.rollback();
+      if(this.crystals){this.crystals.boost=null;this.crystals.boostRetryAt=this.travel.blockFlightUntil;}
       this.telemetry.reset();
       this.safety.invalidate();
     });
@@ -392,7 +398,7 @@ class Runtime {
           this.featureErrors[kind] = {
             message: e.message,
             at: Date.now(),
-            retryAt: Date.now() + 700
+            retryAt: Date.now() + (kind==='力のポーション'?10000:700)
           };
           this.noticeOnce(kind + ': ' + e.message, false);
         }
@@ -479,6 +485,7 @@ class Runtime {
     this.telemetry.sample();
     // Manual pilot owns the input while its lease is active.
     if (b.pilotApply || b.pilotHandAction || this.pendingMove) return;
+    if(b.settling&&!this.travel.embed&&!this.travel.floorEscape){if(require('../bedrock/positions').grounding(b,'motion').support)b.settling=false;else{this.holePosition?.cancel();return;}}
     this.travel.recoverAnti?.(!this.paused);
     if (this.manager?.circles) {
       const ring = require('../../model/movement/circle/circle');
@@ -896,6 +903,7 @@ class Runtime {
   expediteCombat(at) {
     if (this.destroyed || this.paused) return;
     if (this.combatBusy) {
+      this.crystals?.obs?.blockedBy('combat_busy');
       this.wakeAfterPulse = Math.min(this.wakeAfterPulse ?? Infinity,at);
       return;
     }
@@ -918,9 +926,18 @@ class Runtime {
   }
   async combatPulse() {
     const b = this.bot;
-    if (this.worker.running || this.worker.startRequested || this.worker.cleanupRequested || this.combatBusy || this.destroyed || !b.connected || b.ended || b.loggingOut || b.dead || this.paused || this.safety.active || this.travel.route || this.pendingMove || !this.canFight() || this.restock.running || this.receiving || b.manualInventoryBusy) return;
+    const blocked=this.worker.running||this.worker.startRequested||this.worker.cleanupRequested?'mining':
+      this.combatBusy?'combat_busy':this.destroyed||!b.connected||b.ended||b.loggingOut||b.dead?'inactive':
+      this.paused?'paused':this.safety.active?'safety':this.travel.route||this.pendingMove?'route':
+      !this.canFight()?'combat_disabled':this.restock.running||this.receiving||b.manualInventoryBusy?'inventory':null;
+    if(blocked){this.crystals?.obs?.blockedBy(blocked);return;}
     const low = this.needsFood();
-    if (low || b.handUse || this.consumeTask || this.holePosition.plan) return;
+    if (low || b.handUse || this.consumeTask || b.pilotApply || b.pilotHandAction){
+      this.crystals.obs.blockedBy(low?'healing':b.handUse||this.consumeTask?'consuming':'manual');
+      return;
+    }
+    if(this.holePosition.plan&&!this.config.crystalaura)return;
+    if(this.crystals.obs.lastNotice!=null)this.crystals.obs.time('noticeToPulse',this.crystals.obs.lastNotice);
     const enemy = this.chooseTarget();
     const cleanupAnvil = this.anvilSupport?.length && Date.now() > (this.nextAnvilCleanup || 0);
     if (!enemy && !cleanupAnvil && !(this.fillHole && blockTactics.enabled(this,'AutoFill'))) {
@@ -955,11 +972,13 @@ class Runtime {
   async combat(enemy, signal) {
     const b = this.bot,
       point = enemy.position.offset(0, 1, 0),
-      manualFollow = this.followingOwnsMovement();
+      manualFollow = this.followingOwnsMovement()||!!this.holePosition?.plan||!!b.settling&&!!b._physicsInterval;
     if (!manualFollow && this.config.anticrystal && !b.handUse && !this.travel.embed && !this.travel.flight?.jetpack && !this.travel.floorEscape && Date.now() > (this.burrowBlockedUntil || 0)) this.travel.bury(this.config.burrowDepth);
     const effect = b.effects.get(5);
     const potion = equipment.strengthPotion(b);
-    if (potion && (!effect || effect.expires <= Date.now()) && Date.now() - this.lastStrength > 10000) this.startUse('力のポーション', potion);
+    const crystalPending=this.crystals.obs.lastNotice!=null||this.crystals.pipeline.pending||
+      this.crystals.pendingBreak||this.crystals.pendingCrystal;
+    if (potion && !crystalPending && (!effect || effect.expires <= Date.now()) && Date.now() - this.lastStrength > 10000) this.startUse('力のポーション', potion);
     if (signal?.aborted || !b.actors.has(String(enemy.id)) || !require('../../model/combat/targeting/tactics').eligible(this, enemy)) return;
     if (this.consumeTask || b.handUse) {
       this.combatWaiting = '飲食しながら追尾中';
@@ -970,7 +989,7 @@ class Runtime {
       await this.maintenance('AutoFill',async()=>{filled=await blockTactics.fill(this,null,signal);},signal);
       if(filled)return;
     }
-    if (!manualFollow && this.config.jetpack && this.crystals.boost) {
+    if (!manualFollow && !b.settling && Date.now()>=(this.travel.blockFlightUntil||0) && this.config.jetpack && this.crystals.boost) {
       await this.maintenance('Jetpack', () => this.crystals.jetpackTick(enemy, signal), signal);
       if (this.travel.flight?.jetpack) return;
     }
@@ -988,7 +1007,7 @@ class Runtime {
       }
       return;
     }
-    if (!manualFollow && this.config.jetpack && (this.crystals.boost || !this.holdCombatHole(enemy) && b.entity.position.distanceTo(enemy.position) > this.config.range)) {
+    if (!manualFollow && !b.settling && Date.now()>=(this.travel.blockFlightUntil||0) && this.config.jetpack && (this.crystals.boost || !this.holdCombatHole(enemy) && b.entity.position.distanceTo(enemy.position) > this.config.range)) {
       await this.maintenance('Jetpack', () => this.crystals.jetpackTick(enemy, signal), signal);
       if (this.travel.flight?.jetpack) return;
     }
@@ -1001,7 +1020,12 @@ class Runtime {
       this.crystals.preparePlan(enemy) : null;
     const chainReady = plan?.kind==='chain' && !plan.missing;
     const distance = b.entity.position.distanceTo(enemy.position);
-    const inReach = this.config.killaura && this.meleeDistance(enemy)<=this.config.range && this.canSeeEnemy(enemy);
+    const sword=this.config.killaura&&this.meleeDistance(enemy)<=this.config.range&&this.canSeeEnemy(enemy)?this.combatSword():null;
+    const inReach=!!sword;
+    const pendingNotice=this.crystals.obs.lastNotice!=null;
+    const fastCA=!!(pendingNotice&&this.config.crystalaura&&!this.crystals.piston&&!this.crystals.boost);
+    const caFirst=fastCA&&(this.postPlaceMode()||!inReach||sword?.slot>=9||this.config.rotateDelayKA>0)&&(!chainReady||this.config.chainKAFirst===false||
+      sword?.slot>=9||this.config.rotateDelayKA>0);
     const post=this.postMelee;
     if(!this.postPlaceMode() || !inReach || post?.target!==String(enemy.id) ||
         post?.dimension!==b.dimensionId) this.postMelee=null;
@@ -1026,6 +1050,11 @@ class Runtime {
       if((this.crystals.placementSerial||0)!==stamp && this.deferMelee(enemy))return;
       await melee();
     };
+    if(caFirst&&!this.selfDefense.required&&!this.meleeTask){
+      await syncedCrystals();
+      if(!afterPlacement)await melee();
+      return;
+    }
     if (inReach) {
       if(this.meleeTask){await this.meleeTask;meleeAttempted=true;}
       if(chainReady && this.config.chainKAFirst!==false && waiting)return;
@@ -1041,7 +1070,7 @@ class Runtime {
       if (distance <= this.config.range && !this.canSeeEnemy(enemy)) this.combatWaiting = '壁を避けて敵に接近中';
     }
     if (signal?.aborted || this.consumeTask || b.handUse) return;
-    if(plan?.kind==='chain' && !this.selfDefense.required) {
+    if((fastCA||plan?.kind==='chain') && !this.selfDefense.required) {
       await syncedCrystals();
       return;
     }

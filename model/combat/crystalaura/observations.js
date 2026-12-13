@@ -9,7 +9,7 @@ const coords=p=>[p.x,p.y,p.z];
 class Observations{
  constructor(ca){
   this.ca=ca; this.b=ca.bot; this.pending=[];this.timing={};this.history=[];this.sequence=0;
-  this.stats=Object.fromEntries(types.map(k=>[k,series()]));
+  this.waitReasons={};this.baseRates=new Map();this.stats=Object.fromEntries(types.map(k=>[k,series()]));
   this.add=a=>this.spawn(a);
   this.remove=a=>this.gone(a);
   this.slot=p=>{
@@ -40,7 +40,7 @@ class Observations{
     if(this.health.size>=96&&!this.health.has(id))this.health.delete(this.health.keys().next().value);
     this.health.set(id,{value,at:Date.now()});
   };
-  this.clear=()=>{this.health.clear();this.samples=[];this.pending=[];ca.pipeline?.reset();ca.pendingBreak=ca.pendingCrystal=null;ca.baseCache=null;};
+  this.clear=()=>{this.lastNotice=null;this.baseRates.clear();this.waitReasons={};this.health.clear();this.samples=[];this.pending=[];ca.pipeline?.reset();ca.pendingBreak=ca.pendingCrystal=null;ca.baseCache=null;};
   for(const [k,f]of this.listeners())this.b.on?.(k,f);
   this.b.client?.on?.('update_attributes',this.attributes);
   this.b.client?.on?.('entity_event',this.event);
@@ -52,6 +52,14 @@ class Observations{
   this.b.client?.removeListener?.('update_attributes',this.attributes);
   this.b.client?.removeListener?.('inventory_slot',this.slot);
   this.b.client?.removeListener?.('update_block',this.correction);
+ }
+ blockedBy(reason){
+  if(this.lastNotice!=null)this.waitReasons[reason]=(this.waitReasons[reason]||0)+1;
+ }
+ baseOutcome(base,observed){
+  if(this.baseRates.size>=96&&!this.baseRates.has(base))this.baseRates.delete(this.baseRates.keys().next().value);
+  const rate=this.baseRates.get(base)??1;
+  this.baseRates.set(base,.7*rate+(observed?.3:0));
  }
  time(k,start){
   const duration=Math.max(0,performance.now()-start);
@@ -108,7 +116,11 @@ class Observations{
   if(['place','break'].includes(row.kind)&&ms>=10&&ms<1500)
    b.combatResponseMs=Math.round((b.combatResponseMs||ms)*.75+ms*.25);
   push(this.history,{...row,proof,actorId,elapsedMs:ms,receivedAt:now},32);
-  if(row.kind!=='ka')this.lastNotice=performance.now();
+  if(row.kind!=='ka'){
+   this.lastNotice??=performance.now();
+   const r=this.ca.runtime;
+   if(r.onCombatActor&&r.config.crystalaura&&!r.destroyed)r.expediteCombat(now);
+  }
  }
  spawn(a){
   if(!isCrystal(a)||!a.position||a.dimension!=null&&a.dimension!==this.b.dimensionId)return;
@@ -130,13 +142,14 @@ class Observations{
   this.complete(r,'actor_added',idOf(a));
   for(const lane of this.ca.pipeline.lanes)lane.sent.delete(r.base);
   if(this.ca.pendingCrystal?.position.distanceTo(p)<.85)this.ca.pendingCrystal=null;
-  this.ca.pipeline.outcome(p,true);
+  this.baseOutcome(r.base,true);this.ca.pipeline.outcome(p,true);
   this.ca.failedBases.delete(r.base);this.ca.baseCache=null;
   this.ca.record('ca_spawn_received',{base:r.base,id:idOf(a),ms:Date.now()-r.at});
  }
  gone(a){
   if(!isCrystal(a))return;
   const id=idOf(a);
+  this.ca.pipeline.unconfirmed.delete(id);
   const hit=this.pending.findLast(r=>r.kind==='break'&&r.id===id);
   if(hit)this.complete(hit,'actor_removed',id);
   for(const chain of [...this.pending]){
@@ -165,7 +178,7 @@ class Observations{
   const c=this.ca.runtime.config,br=c.crystalBreakRange??c.blockReach??5;
   const effectiveRanges={place:Math.min(8,c.crystalPlaceRange??8),break:br,trigger:Math.min(br,c.chainTriggerRange??3.74),
     link:c.chainRange??3.07,blockReach:c.blockReach,serverLimit:null};
-  return {counters,damageWindows:this.samples,effectiveRanges,pipeline:this.ca.pipeline.snapshot(),blocked:this.blocked,timing:this.timing,pending:this.pending.slice(-8),history:this.history.slice(-24),
+  return {counters,lastWait:this.lastWait,waiting:this.waitReasons,noticeAgeMs:this.lastNotice==null?null:performance.now()-this.lastNotice,lastRotation:this.lastRotation,lastMeleeLook:this.lastMeleeLook,damageWindows:this.samples,effectiveRanges,pipeline:this.ca.pipeline.snapshot(),blocked:this.blocked,timing:this.timing,pending:this.pending.slice(-8),history:this.history.slice(-24),
    confirmationWindowMs:this.timeout(),proof:'actor_added/removal, hurt and paired removals are observations, not kill or damage attribution',
    config:Object.fromEntries(Object.entries(this.ca.runtime.config).filter(([k])=>/^(chain|crystal|maxMyChain|rotate|killaura|range|attackDelay|blockReach|chase|attackAll)/.test(k)))};
  }

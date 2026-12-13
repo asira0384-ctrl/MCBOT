@@ -37,7 +37,7 @@ module.exports = {
     return task;
   },
   async performMelee(enemy, signal) {
-    const b = this.bot;
+    const b = this.bot,epoch=b.positionEpoch;
     this.meleeState = '待機';
     if (signal?.aborted || this.destroyed || !this.config.killaura || b.dead || this.paused || this.paOwnsHand(enemy)) return false;
     if (b.handUse || b.actionHandBusy || b.urgentOffhandPending || this.consumeTask || this.needsFood()) {
@@ -74,8 +74,14 @@ module.exports = {
       // supports ordered flushing. Keep the compatibility wait otherwise.
       if (!hand.flush(b)) await hand.settled(b, signal, 'combat');
       const current = b.actors.get(String(enemy.id));
-      if (!current || b.dead || b.ended || this.destroyed || signal?.aborted || this.paused || b.manualInventoryBusy || b.urgentOffhandPending || this.paOwnsHand(current) || !this.config.killaura || b.handUse || this.needsFood() || !require('../targeting/tactics').eligible(this, current) || this.meleeDistance(current) > this.config.range || !this.canSeeEnemy(current) || !b.name(b.items[b.quickBarSlot]).endsWith('_sword')) return false;
-      if (this.config.rotateKA !== false) b.lookAt(this.aimAtEnemy(current), true);
+      if (!current || b.positionEpoch!==epoch || b.pilotApply || b.dead || b.ended || this.destroyed || signal?.aborted || this.paused || b.manualInventoryBusy || b.urgentOffhandPending || this.paOwnsHand(current) || !this.config.killaura || b.handUse || this.needsFood() || !require('../targeting/tactics').eligible(this, current) || this.meleeDistance(current) > this.config.range || !this.canSeeEnemy(current) || !b.name(b.items[b.quickBarSlot]).endsWith('_sword')) return false;
+      if (this.config.rotateKA !== false) {
+        const point=this.aimAtEnemy(current),seq=b.wireLook?.sequence||0;
+        if(!point)return false;
+        b.lookAt(point,true);
+        if(b.lastMovementWire&&!(b.wireLook?.sequence>seq))return false;
+        this.crystals.obs.lastMeleeLook={point:{...point},wire:b.wireLook};
+      }
       if (b.attack(current) === false) return false;
       this.crystals?.obs?.send('ka',{id:String(current.id),slot:b.quickBarSlot});
       this.lastAttack = Date.now();
@@ -91,7 +97,14 @@ module.exports = {
     }
   },
   aimAtEnemy(enemy) {
-    return [1, 1.6, .5].map(y => enemy.position.offset(0, y, 0)).find(point => lineOfSight(this.bot, point)) || null;
+    const height=enemy.height>0?enemy.height:(enemy.sneaking?1.5:1.8);
+    const half=(enemy.width>0?enemy.width:.6)*.45;
+    const p=enemy.position;
+    for(const dy of [.56,.88,.3])for(const [x,z] of [[0,0],[half,0],[-half,0],[0,half],[0,-half]]){
+      const point=p.offset(x,height*dy,z);
+      if(lineOfSight(this.bot,point))return point;
+    }
+    return null;
   },
   canSeeEnemy(enemy) {
     return !!this.aimAtEnemy(enemy);

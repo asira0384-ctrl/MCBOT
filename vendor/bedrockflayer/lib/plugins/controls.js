@@ -115,7 +115,16 @@ function controlsPlugin(bot) {
     bot._sendLook = function () {
         if (!bot.entity) return
         const packetOpts = _getPacketOptions(bot)
-        const inputData = _buildInputData(bot.controlState)
+        // Look-only frames must not advertise zero movement during a chase.
+        const cs=bot.controlState, d=bot.desiredMoveWorld, a=bot.entity.yaw
+        let x=Number(!!cs.right)-Number(!!cs.left), y=Number(!!cs.back)-Number(!!cs.forward)
+        const n=Math.hypot(x,y)
+        if(n && d && !bot.pilotApply){
+            x=-d.x*Math.cos(a)-d.z*Math.sin(a)
+            y=d.x*Math.sin(a)-d.z*Math.cos(a)
+        }else if(n){x/=n;y/=n}
+        const inputData=_buildInputData({...cs,forward:y<-.05,back:y>.05,left:x<-.05,right:x>.05,
+            sneak:!!(cs.sneak||bot.shieldSneaking)})
         bot.client.queue('player_auth_input', {
             pitch: bot.entity.pitch,
             yaw: bot.entity.yaw,
@@ -125,8 +134,8 @@ function controlsPlugin(bot) {
                 z: bot.entity.position.z
             },
             head_yaw: bot.entity.headYaw !== undefined ? bot.entity.headYaw : bot.entity.yaw,
-            move_vector: { x: 0, y: 0 },
-            analogue_move_vector: { x: 0, y: 0 },
+            move_vector: { x, y },
+            analogue_move_vector: { x, y },
             input_data: inputData,
             input_mode: packetOpts.input_mode,
             play_mode: packetOpts.play_mode,

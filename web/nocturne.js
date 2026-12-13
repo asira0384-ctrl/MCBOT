@@ -228,24 +228,44 @@ for(const [label,value] of Object.entries(applied)){
  const i=label.indexOf('/'),m=label.slice(0,i);
  if(remoteCatalog[m]&&!remoteCatalog[m].action)(importedSettings[m]??={})[label.slice(i+1)]=value;
 }
-Object.assign(S.val,applied);for(let[k,v]of Object.entries(data.positions||{}))if(panels.some(x=>x[0]===k)&&Array.isArray(v)&&v.length===2&&v.every(x=>Number.isFinite(x)&&x>=0))S.pos[k]=v;for(let[k,v]of Object.entries(data.hud||{}))if(k.endsWith('HUD')&&Array.isArray(v)&&v.length===2&&v.every(x=>Number.isFinite(x)&&x>=0))S.hudPos[k]=v;for(let m of localModules)if(typeof data.localEnabled?.[m]==='boolean')S.on[m]=data.localEnabled[m];saved();appearance();layout();paint();renderHUD();status('設定を読み込みました。BotのON/OFFは変更していません');return applied}
+Object.assign(S.val,applied);for(let[k,v]of Object.entries(data.positions||{}))if(panels.some(x=>x[0]===k)&&Array.isArray(v)&&v.length===2&&v.every(x=>Number.isFinite(x)&&x>=0))S.pos[k]=v;for(let[k,v]of Object.entries(data.hud||{}))if(k.endsWith('HUD')&&Array.isArray(v)&&v.length===2&&v.every(x=>Number.isFinite(x)&&x>=0))S.hudPos[k]=v;for(let m of localModules)if(typeof data.localEnabled?.[m]==='boolean')S.on[m]=data.localEnabled[m];saved();appearance();layout();paint();renderHUD();status('プレビュー中。まだ未反映です。「選択Botに適用・照合」を押してください');return applied}
 async function readConfig(file){if(!file||file.size>1048576)throw Error('1MB以下の設定JSONを指定してください');return importConfig(JSON.parse(await file.text()))}
-function configUI(){tools('Config / Share',p=>{let name=field(p,'Config name','text','Asira'),drop=document.createElement('div');drop.className='dropzone';drop.textContent='ここに設定JSONをドラッグ / Drop config here';drop.tabIndex=0;drop.ondragover=e=>{e.preventDefault();drop.classList.add('over')};drop.ondragleave=()=>drop.classList.remove('over');drop.ondrop=async e=>{e.preventDefault();drop.classList.remove('over');try{await readConfig(e.dataTransfer.files[0]);drop.textContent='✓ Config loaded'}catch(e){drop.textContent=e.message}};p.append(drop);let file=field(p,'Import JSON','file');file.accept='.json,application/json';file.onchange=async()=>{try{await readConfig(file.files[0])}catch(e){status(e.message,true)}};
+function verifyCombatSettings(rows,ids,wanted){
+ const keys={CrystalAura:{PlaceRange:'crystalPlaceRange',BreakRange:'crystalBreakRange','Block Reach':'blockReach',Pipeline:'crystalPipeline','Rotation Delay':'rotateDelayCA',ChainRange:'chainRange',ChainTriggerRange:'chainTriggerRange',MaxMyChainDamage:'maxMyChainDamage'},KillAura:{CrystalSync:'crystalSync',PostDelay:'crystalPostDelay'}};
+ const same=(x,y)=>x===y||typeof x==='number'&&typeof y==='number'&&Math.abs(x-y)<1e-6;
+ const errors=[];let active=0;
+ for(const id of ids){
+  const row=rows.find(r=>String(r.id)===String(id));
+  if(!row){errors.push('Bot '+id+' 応答なし');continue}
+  if(row.combatEffective)active++;
+  for(const [m,fields] of Object.entries(keys))for(const [label,key] of Object.entries(fields)){
+   const v=wanted[m]?.[label];if(v===undefined)continue;
+   const saved=row.values[m]?.[label],live=row.combatEffective?.[key];
+   if(!same(saved,v)||row.combatEffective&&!same(live,v))
+    errors.push('Bot '+id+' '+label+' 指定 '+v+' 保存 '+saved+' 稼働 '+(live??'未接続'));
+  }
+ }
+ if(errors.length)throw Error(errors.slice(0,5).join(' / '));
+ return active;
+}
+async function applyImported(){
+ if(!importedSettings||!Object.keys(importedSettings).length)throw Error('設定JSONを読み込んでください');
+ const selectedTarget=target(),ids=selected().map(b=>b.id),wanted=importedSettings;
+ if(!ids.length)throw Error('Botを選択してください');
+ for(const [m,v] of Object.entries(wanted)){
+  if(saving.has(m)||moduleIntents.has(m))throw Error(m+' 更新中');
+  const values=['KillAura','CrystalAura'].includes(m)?v:{...moduleValues(m),...v};
+  const result=await api('/api/module',{module:m,target:selectedTarget,enabled:null,values});
+  if(result.ok===false)throw Error(result.result||m+' 更新失敗');
+ }
+ await session();syncRemote(true);
+ const n=verifyCombatSettings(liveState.desktopModules,ids,wanted);
+ status('保存 '+ids.length+'体 ・ 稼働設定照合 '+n+'体 ・ 未接続 '+(ids.length-n)+'体。ON/OFFは維持');
+}
+function configUI(){tools('Config / Share',p=>{let name=field(p,'Config name','text','Asira'),drop=document.createElement('div');drop.className='dropzone';drop.textContent='ここに設定JSONをドラッグ / Drop config here';drop.tabIndex=0;drop.ondragover=e=>{e.preventDefault();drop.classList.add('over')};drop.ondragleave=()=>drop.classList.remove('over');drop.ondrop=async e=>{e.preventDefault();drop.classList.remove('over');try{await readConfig(e.dataTransfer.files[0]);drop.textContent='読込済み・適用待ち'}catch(e){drop.textContent=e.message}};p.append(drop);let file=field(p,'設定JSONを読み込む（プレビュー）','file');file.accept='.json,application/json';file.onchange=async()=>{try{await readConfig(file.files[0])}catch(e){status(e.message,true)}};
 button(p,'Export / Save',async()=>{let safe=name.value.replace(/[^a-z0-9_-]/ig,'_').slice(0,60)||'Asira',text=JSON.stringify({...configDocument(),name:safe},null,2);if(configDirectory){let h=await configDirectory.getFileHandle(safe+'.json',{create:true}),w=await h.createWritable();await w.write(text);await w.close();status('config/'+safe+'.json を保存しました')}else{let a=document.createElement('a'),url=URL.createObjectURL(new Blob([text],{type:'application/json'}));a.href=url;a.download=safe+'.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000)}});
 button(p,'Choose config folder',async()=>{if(!window.showDirectoryPicker)throw Error('この環境ではフォルダーを選べません。Exportで保存できます');let root=await window.showDirectoryPicker({mode:'readwrite'});configDirectory=await root.getDirectoryHandle('config',{create:true});status('保存先configフォルダーを設定しました')});
-button(p,'Send imported settings to selected bots',async()=>{
- if(!importedSettings||!Object.keys(importedSettings).length)return status('送信するBot設定を読み込んでください',true);
- try{
-  const selectedTarget=target();
-  for(const [m,v] of Object.entries(importedSettings)){
-   if(saving.has(m)||moduleIntents.has(m))throw Error(m+' 更新中');
-   const values={...moduleValues(m),...v};
-   const result=await api('/api/module',{module:m,target:selectedTarget,enabled:null,values});
-   if(result.ok===false)throw Error(result.result||m+' 更新失敗');
-  }
-  await session();syncRemote(true);status('読み込んだ設定を反映しました。BotのON/OFFは維持しています');
- }catch(e){status(e.message,true);showResults(e.message)}
-});let hint=document.createElement('small');hint.textContent='認証情報・壁紙画像は含めません。インポートでBotを自動起動しません。';p.append(hint)})}
+button(p,'選択Botに適用・照合',async()=>{try{await applyImported()}catch(e){status(e.message,true);showResults(e.message)}});let hint=document.createElement('small');hint.textContent='読込後に「選択Botに適用・照合」で保存。オフラインのBotは次回接続時に反映します。';p.append(hint)})}
 
 
 let toolPanels=[],pointer={x:200,y:100};document.addEventListener('pointerdown',e=>pointer={x:e.clientX,y:e.clientY});

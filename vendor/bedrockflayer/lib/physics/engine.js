@@ -45,13 +45,16 @@ function physicsPlugin(bot) {
         _stopPhysicsLoop(bot)
     })
 
+    const {grounding,transition}=require('../../../../src/bedrock/positions')
     // Respect authoritative knockback and currents for our own actor.
     bot.client.on('set_entity_motion', packet => {
         if (bot._runtimeEntityId != null && String(packet.runtime_entity_id) === String(bot._runtimeEntityId) && packet.velocity && bot.entity && !bot.dead && ['x','y','z'].every(k => Number.isFinite(packet.velocity[k]))) {
             const config=bot.motion?.runtime?.config||{}
             const horizontal=config.velocity?Math.max(0,Math.min(100,config.velocityHorizontal??0))/100:1
             const vertical=config.velocity?Math.max(0,Math.min(100,config.velocityVertical??0))/100:1
-            bot.entity.velocity = new Vec3(packet.velocity.x*horizontal, packet.velocity.y*vertical, packet.velocity.z*horizontal)
+            const oldY=bot.entity.velocity.y
+            const vy=vertical===0 && oldY<0 && !bot.entity.onGround ? oldY : packet.velocity.y*vertical
+            bot.entity.velocity = new Vec3(packet.velocity.x*horizontal, vy, packet.velocity.z*horizontal)
             bot.lastServerMotion = { at: Date.now(), received: { ...packet.velocity }, applied: { ...bot.entity.velocity }, count: (bot.lastServerMotion?.count || 0) + 1 }
         }
     })
@@ -74,6 +77,7 @@ function physicsPlugin(bot) {
             }
             const delta = packet.delta
             bot.entity.velocity = delta && ['x','y','z'].every(k => Number.isFinite(delta[k])) ? new Vec3(delta.x,delta.y,delta.z) : new Vec3(0,0,0)
+            transition(bot,'prediction',packet.on_ground)
             bot.positionCorrections = (bot.positionCorrections || 0) + 1
             bot.emit('forcedMove')
         }
@@ -102,9 +106,11 @@ function physicsPlugin(bot) {
                     bot.entity.velocity.y = 0
                     bot.entity.velocity.z = 0
                 }
+                if(mode==='reset'||mode==='teleport')transition(bot,mode,packet.on_ground)
+                else grounding(bot,'echo',packet.on_ground)
                 bot.lastOwnMove = { at: Date.now(), mode, onGround: bot.entity.onGround, position: { ...pos } }
                 if (packet.pitch !== undefined) bot.entity.pitch = packet.pitch * Math.PI / 180
-                if (packet.yaw !== undefined) bot.entity.yaw = packet.yaw * Math.PI / 180
+                if (Number.isFinite(packet.yaw)) bot.entity.headYaw=bot.entity.yaw = packet.yaw * Math.PI / 180
                 bot._lastSentPos = bot.entity.position.clone()
                 if (mode === 'teleport') bot.pendingTeleport = true
                 if (mode === 'reset' || mode === 'teleport') {
@@ -119,11 +125,23 @@ function physicsPlugin(bot) {
 // ---- Core tick function ----
 
 function _simulateTick(bot) {
-    if (!bot.entity || !bot.connected || bot.dead || bot.ended) return
+    if (!bot.entity || bot.connected === false || bot.dead || bot.ended) return
+    const ground=require('../../../../src/bedrock/positions').grounding(bot,'tick')
+    if(bot.checkLanding&&ground.known){
+        bot.checkLanding=false
+        bot.settling=!ground.support&&!require('../../../../src/bedrock/positions').inspect(bot,bot.entity.position).overlaps.length
+    }
+    if(ground.support||bot.motion?.embed)bot.settling=false
+    if(bot.settling&&bot.motion?.flight?.combat){
+        bot.motion.flight=null
+        bot.motion.waiting='落下中・着地後に移動先を再確認'
+        bot.controlState.forward=false
+        if(bot.gliding)bot.motion.glide(false)
+    }
     const manual = bot.pilotApply;
     if (manual) manual();
     const escapingWater = !manual && bot.safety?.update();
-    if (!manual && !escapingWater && bot.motion?.step()) {
+    if (!manual && !escapingWater && !(bot.settling && (!bot.motion?.flight||bot.motion.flight.combat) && !bot.motion?.floorEscape) && bot.motion?.step()) {
         markPhysics(bot, 'motion_override', bot.motion.embed ? 'AntiCrystalの位置制御' : bot.motion.floorEscape || bot.collisionState?.jumpedFromFloor ? '受信済みの床の重なりからジャンプ復帰' : '飛行・着地の位置制御')
         bot.position = bot.entity.position.clone()
         _sendPositionPacket(bot, 0, (bot.motion?.following || bot.motion?.flight) && bot.controlState.forward ? -1 : 0); bot.tick++; bot.emit('physicsTick'); return
@@ -138,7 +156,7 @@ function _simulateTick(bot) {
     // Active navigation still waits for terrain before entering unknown space.
     const floor = bot.blockAt?.(bot.entity.position.offset(0, -0.1, 0))
     if (floor?.solid && floor.name !== 'unknown' && bot.entity.onGround) bot.terrainEstablished = true
-    if ((!bot.naturalIdleFall || bot.terrainEstablished || bot.terrainDecodeFailed) && (!floor || floor.name === 'unknown')) {
+    if ((!bot.naturalIdleFall || bot.terrainEstablished || bot.terrainDecodeFailed) && !ground.support && (!floor || floor.name === 'unknown')) {
         markPhysics(bot, 'terrain_wait', bot.terrainDecodeFailed ? '地形デコード失敗・再受信待ち' : '足元の地形が未受信・判別不能')
         // Hold the pose until the floor is known; retain a fresh server impulse
         // briefly so a chunk boundary does not discard knockback before decoding.
@@ -155,6 +173,7 @@ function _simulateTick(bot) {
     const inLava = bot.blockAt ? isInLava(bot, entity) : false
     const onClimbable = bot.blockAt ? isOnClimbable(bot, entity) : false
 
+    if(inWater||inLava||onClimbable)bot.settling=false
     // --- Calculate horizontal input vector ---
     let inputX = 0
     let inputZ = 0
@@ -279,6 +298,7 @@ function _simulateTick(bot) {
         entity.velocity.y = result.velocity.y
         entity.velocity.z = result.velocity.z
         entity.onGround = result.onGround
+        if(result.onGround)bot.settling=false
     } else {
         // No world loaded — just apply velocity directly
         entity.position.x += entity.velocity.x

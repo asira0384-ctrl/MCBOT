@@ -20,8 +20,13 @@ class Travel{
  glide(on){if(this.bot.gliding===on)return;this.bot.gliding=on;require('../../../src/bedrock/session').action(this.bot,on?'start_glide':'stop_glide');}
  cancel(land=true,{preserveAnti=false}={}){this.groundPlan=null;this.floorEscape=null;this.bot.straightTimerActive=false;this.stopFollowing();this.bot.clearControlStates?.();this.bot.controlState.forward=false;this.route=null;if(!preserveAnti)this.unbury();this.waiting='';if(this.flight&&land){const floor=landingFloor(this.bot,this.bot.entity.position,16);if(floor){this.flight={goal:floor,landing:true};this.waiting='着地中';return;}this.flight={goal:this.bot.entity.position.clone(),paused:true};this.waiting='着地点が未受信・飛行待機';return;}this.flight=null;if(this.bot.gliding)this.glide(false);}
  rollback(){
+  this.bot.desiredMoveWorld=null;
+  if(this.walking)this.walking.error='位置補正のため経路を再計算します';
+  if(this.following)this.lastRejectedRoute={destination:this.following.destination,stopRadius:this.following.stopRadius,until:Date.now()+700};
+  if(this.following||this.circleSearch)this.stopFollowing();this.collisionRecovery={phase:'replan',at:Date.now()};
   this.groundPlan=null;this.floorEscape=null;this.bot.straightTimerActive=false;const now=Date.now();this.recentCorrections=(this.recentCorrections||[]).filter(t=>now-t<6000);this.recentCorrections.push(now);this.corrections=(this.corrections||0)+1;this.flightSlowUntil=now+5000;
-  const protectedAnti=this.runtime.protectAnti?.(),duration=protectedAnti?300:Math.min(600,250+this.recentCorrections.length*50);this.recovery={until:now+10000,speed:Math.max(.07,.18*Math.pow(.78,Math.min(4,this.recentCorrections.length-1))),corrections:this.recentCorrections.length};this.runtime.speedBlockedUntil=now+duration;if(!protectedAnti)this.runtime.burrowBlockedUntil=now+duration+300;
+  const protectedAnti=this.runtime.protectAnti?.(),duration=protectedAnti?300:Math.min(600,250+this.recentCorrections.length*50);this.recovery={until:now+10000,speed:Math.max(.07,.18*Math.pow(.78,Math.min(4,this.recentCorrections.length-1))),corrections:this.recentCorrections.length};this.runtime.speedBlockedUntil=now+duration;
+  this.blockFlightUntil=now+(this.recentCorrections.length>=3?Math.min(5000,this.recentCorrections.length*500):duration);if(!protectedAnti)this.runtime.burrowBlockedUntil=now+duration+300;
   if(this.embed)this.rememberAnti();
   if(this.antiAnchor&&now-this.antiAnchor.at<30000)this.antiRecovery={...this.antiAnchor,at:now};
   this.embed=null;if(protectedAnti){this.antiRecovery=null;this.runtime.burrowBlockedUntil=0;this.adoptCombatAnti();}this.bot.desiredMoveSpeed=undefined;this.bot.clearControlStates?.();if(this.following){this.following.path=null;this.following.plannedAt=0;}
@@ -95,7 +100,7 @@ class Travel{
    }else{f.path=nav.groundPath(b,pose,destination,options);f.plannedAt=Date.now();}
   }
   while(f.path?.length&&(f.path[0].action==='swim'?Math.hypot(pose.x-f.path[0].position.x-.5,pose.z-f.path[0].position.z-.5)<.35:pose.distanceTo(f.path[0].position.offset(.5,0,.5))<.3))f.path.shift();
-  const gap=kind==='chase'?this.gapGoal(destination):null;if(gap&&(!f.path?.length||f.path.length>pose.distanceTo(gap)*1.8)){this.flight={goal:gap,gap:true,combat:true,landing:true,expires:Date.now()+4000};this.waiting='約4ブロック以内の隙間を低速GLIDEで追尾';return true;}
+  const gap=kind==='chase'&&Date.now()>=(this.blockFlightUntil||0)?this.gapGoal(destination):null;if(gap&&(!f.path?.length||f.path.length>pose.distanceTo(gap)*1.8)){this.flight={goal:gap,gap:true,combat:true,landing:true,expires:Date.now()+4000};this.waiting='約4ブロック以内の隙間を低速GLIDEで追尾';return true;}
   const next=f.path?.[0];if(next){const point=next.position.offset(.5,0,.5),remaining=pose.distanceTo(point);if(!f.progress||f.progress.key!==require('../../../src/shared/util').key(next.position)||remaining<f.progress.remaining-.06){f.progress={key:require('../../../src/shared/util').key(next.position),remaining,at:Date.now(),origin:pose.floored()};}else if(b.entity.onGround!==false&&Date.now()-f.progress.at>1600){this.failedStep(f.progress.origin,next.position,'追従中の段差・障害物で進めないため迂回');f.path=null;f.plannedAt=0;f.progress=null;this.bot.clearControlStates();return false;}}if(!next||next.action==='scaffold'){b.clearControlStates();b.desiredMoveSpeed=undefined;b.desiredMoveWorld=null;this.waiting='移動経路を再確認中';return false;}
   // Turning or changing hands does not cancel a world-space walking direction.
   const point=next.position.offset(.5,0,.5),direction=point.minus(pose),length=Math.hypot(direction.x,direction.z)||1;b.desiredMoveWorld={x:direction.x/length,z:direction.z/length};if(!b.actionHandBusy&&!this.runtime.paOwnsHand?.())b.lookAt(point.offset(0,1.62,0),false);b.setControlState('forward',true);b.setControlState('jump',require('./navigation').water(b.blockAt(pose.offset(0,1.62,0)))||(['jump','shore'].includes(next.action)&&point.y-pose.y>.1&&point.y-pose.y<=1.05));b.setControlState('sprint',false);b.desiredMoveSpeed=this.movementSpeed(speed)>0?Math.min(this.movementSpeed(speed),Math.hypot(point.x-pose.x,point.z-pose.z)):undefined;
@@ -301,6 +306,12 @@ class Travel{
   let target=f.path?.[0]?.position||f.goal;
   while(f.path?.length&&p.distanceTo(target)<.18){f.path.shift();f.bestDistance=undefined;target=f.path[0]?.position||f.goal;}
   if(f.goal.distanceTo(p)<.18){
+   if(f.jetpack||f.gap){
+    this.flight=null;b.controlState.forward=false;b.desiredMoveWorld=null;
+    b.entity.velocity=new Vec3(0,Math.min(0,b.entity.velocity.y),0);
+    if(b.gliding)this.glide(false);
+    this.waiting='到着・足場を確認して通常落下';return false;
+   }
    if(f.landing){if(f.miningAir)this.endMiningAir();b.controlState.forward=false;b.entity.onGround=!!landingFloor(b,p,0);this.flight=null;this.glide(false);this.waiting='着地済み';}
    b.entity.velocity=new Vec3(0,0,0);return true;
   }

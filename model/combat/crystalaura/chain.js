@@ -94,6 +94,18 @@ class Chain {
     this.sample={id:enemy.id,p:p.clone(),time:now,predicted};
     return predicted;
   }
+  restriction(p,ctx,trigger){
+    const r=this.r,b=this.b;
+    if(!this.safe.reason)return this.safe(r,p)?null:'unsafe_position';
+    const near=p.distanceTo(b.entity.position)<3;
+    const reason=this.safe.reason(r,p,trigger&&ctx.c.chain?2.25:3);
+    if(reason)return reason;
+    if(!near)return null;
+    if(!ctx.hole)return 'near_requires_hard_hole';
+    const self=explosionDamage(b,p,b.entity.position)*ctx.protection.own.multiplier;
+    if(self>Math.min(4,ctx.c.maxMyChainDamage))return 'near_self_damage';
+    return null;
+  }
   score(node,enemy,future,allies) {
     const b=this.b,p=node.point;
     node.exposure={enemy:{},own:{}};
@@ -114,8 +126,9 @@ class Chain {
       }
       return null;
     };
+    if(trigger.actor&&this.ca.pipeline.unconfirmed.get(String(trigger.actor.id))?.until>Date.now())return reject('removal_backoff');
     if(!trigger.hit)return reject(trigger.range>(c.crystalBreakRange??c.blockReach??5)?'break_range':'attack_occluded');
-    if(!this.safe(this.r,u))return reject('unsafe_trigger');
+    const blocked=this.restriction(u,ctx,!!payload);if(blocked)return reject(blocked);
     if(trigger.friendly.some(n=>n>4))return reject('friendly_damage');
     const missing=Number(!trigger.actor)+Number(!!payload&&!payload.actor);
     if(missing>stock)return reject('stock');
@@ -127,7 +140,7 @@ class Chain {
       if(this.failedLink && this.failedLink.until>Date.now() && at(u,this.failedLink.trigger) &&
          at(v,this.failedLink.payload))return reject('unconfirmed_link_cooldown');
       if(!payload.damage)return reject('payload_occluded');
-      if(!this.safe(this.r,v))return reject('unsafe_payload');
+      const payloadReason=this.restriction(v,ctx,false);if(payloadReason)return reject(payloadReason);
       if(u.distanceTo(b.entity.position)>c.chainTriggerRange)return reject('trigger_range');
       if(v.distanceTo(enemy.position)>4)return reject('payload_distance');
       if(v.distanceTo(enemy.position)>=u.distanceTo(enemy.position))return reject('payload_not_closer');
@@ -147,9 +160,15 @@ class Chain {
     // be shielded from the enemy; do not require direct damage from it.
     const remote=!!payload && !payload.hit;
     const riskPenalty=metrics.risk*.4;
-    const score=metrics.score-cost-riskPenalty+(remote?metrics.damage*.08:0);
+    const reliability=n=>!n||n.actor?1:this.ca.obs.baseRates.get(key(n.q))??1;
+    const success=reliability(trigger)*reliability(payload);
+    // A short trigger is useful only if it remains safe and within link
+    // distance of a damaging endpoint. Never reward proximity to the payload.
+    const proximity=payload?Math.max(0,1-u.distanceTo(b.entity.position)/Math.max(1,c.chainTriggerRange)):0;
+    const safeBonus=proximity*Math.max(0,1-metrics.self/Math.max(.01,c.maxMyChainDamage));
+    const score=metrics.score-cost-riskPenalty+metrics.damage*((remote?.08:0)+safeBonus*.26-(1-success)*.6);
     if(ctx.reasons){
-      if(payload)trigger.pairs[key(v)]={score,link,clear:true,damage:metrics.damage,self:metrics.self,
+      if(payload)trigger.pairs[key(v)]={score,link,clear:true,successEstimate:success,proximity,damage:metrics.damage,self:metrics.self,
         estimatedMs:(missing?(b.combatResponseMs||b.rttMs||250):0)+(b.combatResponseMs||b.rttMs||250)+
           (missing+1)*(c.rotateDelayCA||0)+(missing===2&&!c.chainFastPlace?(c.crystalPlaceDelay||0):0)};
       else trigger.direct={score};
@@ -181,14 +200,14 @@ class Chain {
       const point=actor.position;
       if(point.distanceTo(enemy.position)>4&&point.distanceTo(me)>c.chainTriggerRange)continue;
       if(this.ca.pipeline.reserved(this,point)){exclude(point,'reserved');continue;}
-      if(!this.safe(this.r,point)){exclude(point,'unsafe_actor');continue;}
+      const why=this.restriction(point,ctx,true);if(why){exclude(point,why);continue;}
       nodes.push({point,actor,hit:canHit(b,c,point)});
     }
     if(stock&&me.distanceTo(enemy.position)<=4+Math.max(c.crystalBreakRange??5,c.chainTriggerRange+c.chainRange))for(const q of this.bases(enemy,c,now)){
       const point=center(q),d=point.distanceTo(enemy.position),dist=point.distanceTo(me);
       if(d>4&&dist>c.chainTriggerRange||match(actors,point))continue;
       if(this.ca.pipeline.reserved(this,point)){exclude(point,'reserved');continue;}
-      if(!this.safe(this.r,point)){exclude(point,'health_or_proximity');continue;}
+      const why=this.restriction(point,ctx,true);if(why){exclude(point,why);continue;}
       if(actors.some(a=>crystal(a)&&Math.abs(a.position.x-point.x)<2&&Math.abs(a.position.y-point.y)<2&&
           Math.abs(a.position.z-point.z)<2)){exclude(point,'crystal_overlap');continue;}
       if(dist>(c.crystalBreakRange??c.blockReach??5)&&this.ca.pipeline.pauseRemote>now){exclude(point,'remote_backoff');continue;}
@@ -203,6 +222,13 @@ class Chain {
     raw.sort((a,b)=>a.d-b.d||b.dist-a.dist);
     const distant=raw.filter(n=>n.dist>(c.crystalBreakRange??5)).sort((a,b)=>b.dist-a.dist);
     const ranked=new Set();
+    if(c.chain){
+      // Reserve two scan slots for reachable near-side triggers. Keep
+      // the remaining slots for positions that connect to remote payloads.
+      const near=raw.filter(n=>n.dist<=Math.min(c.chainTriggerRange,c.crystalBreakRange??5))
+        .sort((a,b)=>a.dist-b.dist||a.d-b.d);
+      for(const n of near.slice(0,2))ranked.add(n);
+    }
     for(let i=0;i<raw.length;i++){ranked.add(raw[i]);if(distant[i])ranked.add(distant[i]);}
     // Keep distinct budgets for direct fire, triggers and distant endpoints.
     // An unreachable payload cannot crowd out all reachable bases.
@@ -287,6 +313,12 @@ class Chain {
         }
       }else this.reuseKey=this.strike.layout;
       this.debug.removal={ids,remaining,elapsedMs:now-this.strike.at};
+      if(remaining.includes(ids[0])){
+        const map=this.ca.pipeline.unconfirmed;
+        if(map.size>=64&&!map.has(ids[0]))map.delete(map.keys().next().value);
+        const misses=(map.get(ids[0])?.misses||0)+1;
+        map.set(ids[0],{misses,until:now+Math.min(2500,150*misses)});
+      }
       this.debug.phase=remaining.length?'unconfirmed_removal':'removed';
       this.ca.record(remaining.length?'ca_removal_unconfirmed':'ca_entities_removed',this.debug.removal);
       this.strike=null;this.cache=null;
@@ -296,7 +328,7 @@ class Chain {
         this.ca.record('ca_spawn_received',{base:id,ms:now-p.at});
         this.sent.delete(id);
       }else if(now>=p.until){
-        this.ca.pipeline.outcome(p.point,false);
+        this.ca.obs.baseOutcome(id,false);this.ca.pipeline.outcome(p.point,false);
         if(p.replant){
           this.ca.pipeline.noReplant=true;
           this.ca.record('ca_replant_disabled',{reason:'no_new_actor',base:id});

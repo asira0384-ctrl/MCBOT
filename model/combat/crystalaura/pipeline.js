@@ -8,13 +8,13 @@ const todo=p=>[p.payload,p.trigger].filter(n=>n&&!n.actor&&n.q);
 // or invalidation. Only one lane may rotate/use the hand at a time.
 class Pipeline {
   constructor(ca,safe){
-    this.ca=ca; this.safe=safe; this.lanes=[ca.chain];
+    this.ca=ca; this.safe=safe; this.lanes=[ca.chain];this.unconfirmed=new Map();
   }
   get limit(){return Math.min(8,Math.max(1,Math.trunc(this.ca.runtime.config.crystalPipeline)||1));}
   get pending(){return this.lanes.some(l=>l.strike||l.sent.size);}
   reset(){
     for(const l of this.lanes)l.reset();
-    this.lanes.length=1; this.selected=null; this.mode=null; this.search=null; this.noReplant=false; this.remoteMiss=0;this.pauseRemote=0;
+    this.unconfirmed.clear();this.lanes.length=1; this.selected=null; this.mode=null; this.search=null; this.noReplant=false; this.remoteMiss=0;this.pauseRemote=0;
   }
   // Missing notifications are not proof of a range rejection. Back off
   // sustained far misses without changing saved ranges or the break reach.

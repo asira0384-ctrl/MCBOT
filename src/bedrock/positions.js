@@ -31,5 +31,48 @@ function guardPenetration(bot){const p=bot.entity?.position;if(!p)return false;c
  if(depth>0&&depth<=.125&&clear.known&&!clear.overlaps.length){p.y=top;bot.entity.velocity.y=0;bot.entity.onGround=true;bot.collisionState={held:false,roundedToFloor:true,depth};return false;}
  const wasHeld=bot.collisionState?.held;bot.collisionState={held:true,depth,position:{x:p.x,y:p.y,z:p.z},reason:'受信済みブロックと体が重なっています。位置補正待ち'};bot.entity.velocity=new Vec3(0,0,0);bot.clearControlStates?.();if(!wasHeld)bot.emit('collisionBlocked',bot.collisionState);return true;
 }
-module.exports={serverPosition,guardPenetration,inspect,finite};
+// Check the footprint rather than the centre column. A vertical wall is
+// not support. Missing terrain must not be treated as a floor or open air.
+function grounding(bot,source,reported=bot.entity.onGround){
+ const e=bot.entity,p=e.position,probe=AABB.fromPlayer(p,.6,1.8).offset(0,-.002,0);
+ let known=true;
+ const world={blockAt:q=>{
+  const b=bot.blockAt?.(new Vec3(q.x,q.y,q.z));
+  if(!b||b.name==='unknown'){
+   if(q.y===Math.floor(p.y-.002))known=false;
+   return null;
+  }
+  return b;
+ }};
+ const support=getSurroundingBBs(world,probe).some(bb=>Math.abs(bb.maxY-p.y)<=.002&&probe.intersects(bb));
+ const previous=bot.groundProbe;
+ e.onGround=support&&e.velocity.y<=0;
+ const airborne=!support&&known;
+ bot.groundProbe={source,reported,support,known,y:p.y,airTicks:airborne?(previous?.airTicks||0)+1:0};
+ if(source!=='tick')bot.lastGroundTransition={...bot.groundProbe,at:Date.now()};
+ return bot.groundProbe;
+}
+function transition(bot,source,reported){
+ const e=bot.entity;
+ bot.positionEpoch=(bot.positionEpoch||0)+1;
+ bot.position=e.position.clone();bot._lastSentPos=e.position.clone();
+ bot.collisionState={held:false};bot.lastServerMotion=null;
+ bot.desiredMoveWorld=null;bot.desiredMoveSpeed=undefined;bot._jumpCooldown=0;
+ bot.groundProbe=null;
+ if(source==='respawn'||source==='start_game')bot.lastCorrectionTick=null;
+ const probe=grounding(bot,source,reported);
+ bot.settling=probe.known&&!probe.support&&!inspect(bot,e.position).overlaps.length;
+ bot.checkLanding=!probe.known;
+ bot.clearControlStates?.();
+ if(bot.motion){
+  const t=bot.motion;
+  if(t.flight?.combat||t.flight?.jetpack||t.flight?.gap||source==='respawn')t.flight=null;
+  t.groundPlan=null;t.floorEscape=null;
+  if(source==='respawn'||source==='teleport'&&t.antiAnchor&&Math.hypot(t.antiAnchor.x-e.position.x,t.antiAnchor.z-e.position.z)>2){
+    t.embed=null;t.antiAnchor=null;t.antiRecovery=null;
+  }
+  t.runtime?.holePosition?.cancel?.();
+ }
+}
+module.exports={grounding,transition,serverPosition,guardPenetration,inspect,finite};
 
