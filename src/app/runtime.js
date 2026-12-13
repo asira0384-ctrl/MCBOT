@@ -29,6 +29,7 @@ const defaults = {
   healHearts: 8,
   killaura: false,
   crystalaura: false,
+  ...require('../../model/combat/crystalaura/chain').defaults,
   pistoncrystal: false,
   jetpack: false,
   range: 5,
@@ -43,6 +44,9 @@ const defaults = {
   flightClearance: 1,
   straightTimer: .24,
   crystalPredict: 10,
+  crystalSwap: 'Silent',
+  crystalSync: 'Off',
+  crystalPostDelay: 2,
   attackDelay: 75,
   crystalPlaceDelay: 50,
   crystalBreakDelay: 25,
@@ -210,8 +214,16 @@ class Runtime {
       this.telemetry.reset();
       this.safety.invalidate();
     });
-    this.bot.on('actorAdded', () => this.wakeCombat());
-    this.bot.on('actorRemoved', () => this.wakeCombat());
+    this.onCombatActor = actor => {
+      if(actor?.player){this.targetCache=null;this.emptyCombatUntil=0;}
+      const ca=this.crystals;
+      if(this.config.crystalaura && /end(?:er)?_crystal/.test(actor?.name) &&
+          (ca.pendingCrystal || ca.chain.sent.size || ca.chain.strike || ca.pendingBreak)){
+        this.expediteCombat(Date.now());
+      } else this.wakeCombat();
+    };
+    this.bot.on('actorAdded', this.onCombatActor);
+    this.bot.on('actorRemoved', this.onCombatActor);
     this.bot.on('actorUpdated', () => this.wakeCombat());
     this.bot.on('end', () => this.destroy());
     this.combatTimer = setInterval(() => this.wakeCombat(), 25);
@@ -265,6 +277,8 @@ class Runtime {
   prioritize(feature, on = true) {
     this.resumeCleanup = false;
     this.resumeMining = false;
+    this.postMelee = null;
+    if(!on && ['crystalaura','pvp'].includes(feature))this.crystals.chain.reset();
     if (!on && ['feettrap', 'pvp'].includes(feature)) {
       this.crystals.trapAbort?.abort();
       this.selfDefense.stop();
@@ -412,7 +426,12 @@ class Runtime {
   }
   chooseTarget(range = this.config.jetpack ? 48 : this.config.chaseRange) {
     const now = Date.now(), cache = this.targetCache;
-    if (cache && cache.range === range && now - cache.at < 100) return cache.value;
+    // An actor can arrive before player_list supplies its XUID. Never
+    // cache a negative lookup over the next identity update.
+    if (cache?.value && cache.range===range && now-cache.at<100 &&
+        this.bot.actors.get(String(cache.value.id))===cache.value &&
+        this.bot.entity.position.distanceTo(cache.value.position)<=range &&
+        require('../../model/combat/targeting/tactics').eligible(this,cache.value)) return cache.value;
     const value = require('../../model/combat/targeting/tactics').target(this, range);
     this.targetCache = { range, at: now, value };
     return value;
@@ -430,7 +449,18 @@ class Runtime {
     if(active&&!c.sprint){b.setControlState('sprint',true);this.inputSprintOwned=true;}
     if(!active&&this.inputSprintOwned){b.setControlState('sprint',false);this.inputSprintOwned=false;}
   }
-  holdCombatHole(){
+  chainHold(enemy=this.target) {
+    if (!this.config.crystalaura || !this.config.chain || !enemy || this.crystals.piston ||
+        this.crystals.boost || this.bot.urgentOffhandPending || this.bot.handUse) return false;
+    const chain=this.crystals.chain;
+    if (!require('../../model/movement/navigation/hole-position').hardHole(this.bot,this.bot.entity.position.floored())) return false;
+    if (chain.strike && chain.strike.until>Date.now() && chain.strike.target===String(enemy.id)) return true;
+    const p=chain.plan;
+    if(p && p.target===String(enemy.id) && p.origin.distanceTo(enemy.position)<.45 && Date.now()-p.created<100)return true;
+    return !!chain.prepare(enemy);
+  }
+  holdCombatHole(enemy=this.target){
+    if(this.chainHold(enemy))return true;
     const cfg=this.worker.state.desktopSettings?.AutoHole;
     return !!cfg?.enabled&&cfg.HoleLock!==false&&require('../../model/movement/navigation/hole-position').hardHole(this.bot,this.selfDefense.pose().floored());
   }
@@ -460,21 +490,29 @@ class Runtime {
     }
     const eating = b.handUse?.kind === 'food' || this.consumeTask && b.handUse?.kind === 'food';
     const healing = eating || this.needsFood();
-    if (eating && this.config.eatStop !== false) {
-      this.travel.stopFollowing();
-      this.combatWaiting = '食事中は戦闘機能を一時停止';
-      return;
-    }
-    const features=this.worker.state.desktopSettings||{};
+    const features=this.worker.state?.desktopSettings||{};
     const positionEnabled=features.WallHold?.enabled||features.TacticalStep?.enabled||features.AutoHole?.enabled;
     const enemy = (this.canFight()||positionEnabled) && !this.travel.route ? this.chooseTarget() : null;
     if (positionEnabled&&!healing&&!this.followingOwnsMovement()&&!this.paOwnsHand(enemy)) {
       if(this.holePosition.motion(enemy)){
-        if(enemy&&!this.combatBusy&&this.canFight()&&!this.holePosition.plan)this.meleeTick(enemy);
+        if(enemy&&!this.combatBusy&&this.canFight()&&!this.holePosition.plan&&!this.postPlaceMode())this.meleeTick(enemy);
         return;
       }
-    } else this.holePosition.cancel();
+    } else this.holePosition?.cancel();
+    // EatStop stops combat. Keep a safe position or use an existing escape
+    // route without selecting another item or moving toward the opponent.
+    if (eating && this.config.eatStop!==false && !enemy) {
+      this.travel.stopFollowing();
+      this.combatWaiting='食事中は戦闘を停止';
+      return;
+    }
     if (healing && enemy) {
+      if (require('../../model/movement/navigation/hole-position').hardHole(b,b.entity.position.floored())) {
+        this.travel.stopFollowing();
+        this.retreatGoal=null;
+        this.combatWaiting='安全なホールで回復中';
+        return;
+      }
       this.target = enemy;
       if (Date.now() - (this.retreatAt || 0) > 500 || !this.retreatGoal) {
         this.retreatGoal = require('../../model/combat/targeting/tactics').retreat(this, enemy);
@@ -497,9 +535,9 @@ class Runtime {
     if (enemy) {
       this.target = enemy;
       this.engagedAt = Date.now();
-      if (!this.combatBusy) this.meleeTick(enemy);
+      if (!this.combatBusy && !this.postPlaceMode()) this.meleeTick(enemy);
       if (this.selfDefense.motion(enemy)) return;
-      if(this.holdCombatHole())this.travel.stopFollowing();
+      if(this.holdCombatHole(enemy))this.travel.stopFollowing();
       else this.travel.follow(enemy.position, Date.now() < (this.speedBlockedUntil || 0) ? 0 : this.config.chaseSpeed, 'chase', this.canSeeEnemy(enemy) ? this.config.range * .8 : .6);
     } else if (this.travel.route && ['walk', 'dig'].includes(this.travel.route.mode) && this.travel.route.dimension === b.dimensionId) return;
     else if (!this.travel.route && this.follower.tick()) return;
@@ -845,6 +883,18 @@ class Runtime {
     this.lastWarningAt = Date.now();
     this.notice(text, game);
   }
+  expediteCombat(at) {
+    if (this.destroyed || this.paused) return;
+    if (this.combatBusy) {
+      this.wakeAfterPulse = Math.min(this.wakeAfterPulse ?? Infinity,at);
+      return;
+    }
+    if (this.combatWakeTimer && this.nextCombatAt<=at) return;
+    clearTimeout(this.combatWakeTimer);
+    this.combatWakeTimer=null;
+    this.nextCombatAt=Math.min(this.nextCombatAt??at,at);
+    this.wakeCombat();
+  }
   wakeCombat() {
     if (this.destroyed || this.combatWakeTimer || this.combatBusy || !this.bot.connected || this.bot.dead || this.paused || this.worker.running || !this.canFight() || Date.now() < (this.emptyCombatUntil || 0)) return;
     this.combatWakeTimer = setTimeout(() => {
@@ -887,6 +937,9 @@ class Runtime {
     } finally {
       this.combatBusy = false;
       if (this.combatAbort === controller) this.combatAbort = null;
+      const due=this.wakeAfterPulse;
+      this.wakeAfterPulse=null;
+      if (due!=null && !controller.signal.aborted) this.expediteCombat(due);
     }
   }
   async combat(enemy, signal) {
@@ -925,7 +978,7 @@ class Runtime {
       }
       return;
     }
-    if (!manualFollow && this.config.jetpack && (this.crystals.boost || !this.holdCombatHole() && b.entity.position.distanceTo(enemy.position) > this.config.range)) {
+    if (!manualFollow && this.config.jetpack && (this.crystals.boost || !this.holdCombatHole(enemy) && b.entity.position.distanceTo(enemy.position) > this.config.range)) {
       await this.maintenance('Jetpack', () => this.crystals.jetpackTick(enemy, signal), signal);
       if (this.travel.flight?.jetpack) return;
     }
@@ -934,24 +987,62 @@ class Runtime {
         allowPiston: !manualFollow
       }), signal);
     };
+    const plan = this.config.chain && this.config.crystalaura && !this.crystals.boost ?
+      this.crystals.chain.prepare(enemy) : null;
+    const chainReady = plan?.kind==='chain' && !plan.missing;
     const distance = b.entity.position.distanceTo(enemy.position);
-    if (this.config.killaura && this.meleeDistance(enemy) <= this.config.range && this.canSeeEnemy(enemy)) {
-      if (this.meleeTask) await this.meleeTask;
-      else await this.performMelee(enemy, signal);
+    const inReach = this.config.killaura && this.meleeDistance(enemy)<=this.config.range && this.canSeeEnemy(enemy);
+    const post=this.postMelee;
+    if(!this.postPlaceMode() || !inReach || post?.target!==String(enemy.id) ||
+        post?.dimension!==b.dimensionId) this.postMelee=null;
+    const waiting=this.postMelee && Date.now()<this.postMelee.due;
+    if(waiting)this.expediteCombat(this.postMelee.due);
+    const afterPlacement=this.postPlaceMode() && !this.postMelee && inReach && !chainReady &&
+      (plan ? plan.missing>0 : !this.config.chain && !this.crystals.pendingCrystal) &&
+      Date.now()-this.crystals.lastPlace>=this.config.crystalPlaceDelay &&
+      !!b.find('end_crystal');
+    let meleeAttempted=false;
+    const melee=async()=>{
+      if(meleeAttempted||waiting||!inReach||signal?.aborted)return;
+      meleeAttempted=true;
+      this.postMelee=null;
+      if(this.meleeTask)await this.meleeTask;
+      else await this.performMelee(enemy,signal);
+    };
+    const syncedCrystals=async()=>{
+      const stamp=this.crystals.placementSerial||0;
+      await doCrystals();
+      if(!afterPlacement || signal?.aborted)return;
+      if((this.crystals.placementSerial||0)!==stamp && this.deferMelee(enemy))return;
+      await melee();
+    };
+    if (inReach) {
+      if(this.meleeTask){await this.meleeTask;meleeAttempted=true;}
+      if(chainReady && this.config.chainKAFirst!==false && waiting)return;
+      if (!afterPlacement && (!chainReady || this.config.chainKAFirst!==false)) await melee();
+      if (chainReady && !signal?.aborted) {
+        await doCrystals();
+        if (this.config.chainKAFirst===false) await melee();
+        return;
+      }
     } else if (!manualFollow && (this.config.killaura || this.config.crystalaura || this.config.pistoncrystal)) {
-      if(this.holdCombatHole())this.travel.stopFollowing();
+      if(this.holdCombatHole(enemy))this.travel.stopFollowing();
       else this.travel.follow(enemy.position, Date.now() < (this.speedBlockedUntil || 0) ? 0 : this.config.chaseSpeed, 'chase', this.canSeeEnemy(enemy) ? this.config.range * .8 : .6);
       if (distance <= this.config.range && !this.canSeeEnemy(enemy)) this.combatWaiting = '壁を避けて敵に接近中';
     }
     if (signal?.aborted || this.consumeTask || b.handUse) return;
+    if(plan?.kind==='chain' && !this.selfDefense.required) {
+      await syncedCrystals();
+      return;
+    }
     if (blockTactics.modules.some(name => blockTactics.enabled(this, name))) {
       let used = false;
       await this.maintenance('Block tactics', async () => {
         used = await blockTactics.tick(this, enemy, signal);
       }, signal);
-      if (used) return;
+      if (used) {if(afterPlacement)await melee();return;}
     }
-    await doCrystals();
+    await syncedCrystals();
     if (!manualFollow && (this.config.feettrap || this.selfDefense.required) && !b.handUse && !this.consumeTask) this.selfDefense.motion(enemy);
 
   }
@@ -1087,6 +1178,9 @@ class Runtime {
   destroy() {
     if (this.destroyed) return;
     this.destroyed = true;
+    this.postMelee=null;
+    this.bot.removeListener('actorAdded',this.onCombatActor);
+    this.bot.removeListener('actorRemoved',this.onCombatActor);
     this.urgentTotem?.destroy();
     this.shieldSwap?.destroy();
     this.bot.removeListener('handAvailable', this.onHandAvailable);

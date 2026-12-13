@@ -28,6 +28,9 @@ function report(manager,ids){
    shield:w.runtime.shieldSwap?.snapshot(),offhand:w.runtime.urgentTotem?.state,
    reposition:w.runtime.holePosition?.status,recovery:w.runtime.travel?.collisionRecovery,
    feetTrap:w.runtime.selfDefense?.snapshot(),placement:b?.lastPlacement,
+   chain:w.runtime.crystals?.chain?.debug,
+   crystalSync:{mode:w.runtime.config?.crystalSync,postDelayMs:w.runtime.config?.crystalPostDelay,
+    due:w.runtime.postMelee?.due,swap:w.runtime.config?.crystalSwap,ka:w.runtime.meleeState},
    crystal:w.runtime.crystals?.state,crystalScore:w.runtime.crystals?.placementScore
   });
   row.xboxFriends=clean(manager.xboxFriends?.diagnostics?.(id)||null);

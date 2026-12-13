@@ -1,0 +1,92 @@
+'use strict';
+const hand = require('../../inventory/items/hand');
+const inventory = require('../../inventory/items/inventory');
+const {useItem} = require('../../../src/bedrock/protocol');
+
+function busy(b) {
+  return b.dead || b.ended || b.handUse || b.connected === false || b.urgentOffhandPending ||
+    b.manualInventoryBusy || b.window || b.inventoryOpening;
+}
+function restoreSword(runtime) {
+  const b = runtime.bot;
+  if (!b.select || busy(b) || !b.items) return false;
+  const sword = runtime.combatSword?.();
+  if (!sword || sword.slot >= 9 || inventory.touches(b, sword.slot) ||
+      !b.name(b.items[sword.slot]).endsWith('_sword')) return false;
+  if (b.quickBarSlot !== sword.slot) {
+    b.select(sword.slot);
+    hand.flush(b);
+  }
+  return true;
+}
+
+// Prefer a ready hotbar stack over an inventory swap. Count usable stacks
+// across the whole inventory so two single crystals can form one plan.
+function stock(b) {
+  let stack=null, count=0, rank=-1;
+  for(let slot=0;slot<b.items.length;slot++){
+    const raw=b.items[slot];
+    if(!raw?.count||b.name(raw)!=='end_crystal'||inventory.touches(b,slot))continue;
+    count+=raw.count;
+    const score=(slot<9?4:0)+(raw.count>=2?2:0)+(slot===b.quickBarSlot?1:0);
+    if(score>rank){rank=score;stack={slot,count:raw.count};}
+  }
+  return {stack,count};
+}
+
+// Silent keeps the local selected slot intact. Bedrock still receives real
+// equipment changes and the item-use transaction carries the actual stack.
+async function prepare(runtime,lease,stack,signal) {
+  const b=runtime.bot;
+  if (!stack || signal?.aborted || busy(b) || inventory.touches(b,stack.slot)) return false;
+  let slot=stack.slot;
+  const silent=runtime.config.crystalSwap!=='Switch';
+  if (!silent || slot>=9) {
+    await b.equip(slot,signal);
+    slot=b.quickBarSlot;
+  }
+  if (busy(b) || signal?.aborted || b.actionHandBusy!==lease) return false;
+  if (silent) restoreSword(runtime);
+  lease.crystalSlot=slot;
+  lease.stack=b.items[slot]?.stack_id;
+  lease.origin=b.quickBarSlot;
+  lease.silent=silent && slot!==lease.origin;
+  lease.slot=slot;
+  return valid(b,lease);
+}
+function valid(b,lease) {
+  const slot=lease?.crystalSlot, raw=b.items[slot];
+  return !!lease && b.actionHandBusy===lease && !busy(b) && slot>=0 && slot<9 &&
+    b.quickBarSlot===lease.origin && !inventory.touches(b,slot) &&
+    !inventory.touches(b,lease.origin) && raw?.count>0 && raw.stack_id===lease.stack &&
+    b.name(raw)==='end_crystal';
+}
+function finish(runtime,lease) {
+  const b=runtime.bot;
+  try {
+    // A partial batch or changed target must not strand the server on crystal.
+    if (lease.wireSelected && !b.dead && !b.ended && b.connected!==false && !b.handUse) {
+      b.select(b.quickBarSlot,true);
+      hand.flush(b);
+    } else if (!lease.silent) restoreSword(runtime);
+  } finally { hand.release(b,lease); }
+}
+
+// Shared by standalone CA and both Chain endpoints. A send is not an ACK.
+function dispatch(bot,base) {
+  const lease=bot.actionHandBusy;
+  if (!valid(bot,lease))return false;
+  const slot=lease.crystalSlot;
+  if (lease.silent && !lease.wireSelected) {
+    bot.client.queue('mob_equipment',{runtime_entity_id:bot._runtimeEntityId,
+      item:bot.items[slot],slot,selected_slot:slot,window_id:'inventory'});
+    lease.wireSelected=true;
+  }
+  const tx=useItem(bot,'click_block',base.position,1,base.stateId);
+  tx.transaction.transaction_data.hotbar_slot=slot;
+  tx.transaction.transaction_data.held_item=bot.items[slot];
+  bot.client.queue('inventory_transaction',tx);
+  hand.flush(bot);
+  return true;
+}
+module.exports = { restoreSword, finish, dispatch, prepare, valid, stock };

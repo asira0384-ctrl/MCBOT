@@ -10,6 +10,21 @@ module.exports = {
     const half=(enemy.width>0?enemy.width:.6)/2,height=enemy.height>0?enemy.height:1.8;
     return Math.hypot(Math.max(0,Math.abs(eye.x-feet.x)-half),Math.max(0,feet.y-eye.y,eye.y-feet.y-height),Math.max(0,Math.abs(eye.z-feet.z)-half));
   },
+  postPlaceMode() {
+    return this.config.killaura && this.config.crystalaura &&
+      this.config.crystalSync==='PostPlace' && !this.crystals?.piston && !this.crystals?.boost;
+  },
+  // A scheduled follow-up holds neither the main hand nor a combat task.
+  // Normal combatPulse guards apply again on wake (target, HP, PA, food).
+  deferMelee(enemy) {
+    const delay=Math.max(0,Math.min(1000,this.config.crystalPostDelay??2));
+    const due=this.crystals.lastPlace+delay;
+    if(due<=Date.now())return false;
+    this.postMelee={target:String(enemy.id),due,dimension:this.bot.dimensionId};
+    this.meleeState='Crystal設置後の攻撃待ち';
+    this.expediteCombat(due);
+    return true;
+  },
   meleeTick(enemy) {
     if (this.meleeTask) return this.meleeTask;
     const task = this.performMelee(enemy).finally(() => {
@@ -24,7 +39,7 @@ module.exports = {
   async performMelee(enemy, signal) {
     const b = this.bot;
     this.meleeState = '待機';
-    if (!this.config.killaura || b.dead || this.paused || this.paOwnsHand(enemy)) return false;
+    if (signal?.aborted || this.destroyed || !this.config.killaura || b.dead || this.paused || this.paOwnsHand(enemy)) return false;
     if (b.handUse || b.actionHandBusy || b.urgentOffhandPending || this.consumeTask || this.needsFood()) {
       this.meleeState = '手の操作・食事を優先';
       return false;
@@ -55,9 +70,11 @@ module.exports = {
           signal
         });
       }
-      await hand.settled(b, signal, 'combat');
+      // Flush selection before the attack without a timer when the transport
+      // supports ordered flushing. Keep the compatibility wait otherwise.
+      if (!hand.flush(b)) await hand.settled(b, signal, 'combat');
       const current = b.actors.get(String(enemy.id));
-      if (!current || signal?.aborted || this.paused || b.manualInventoryBusy || b.urgentOffhandPending || this.paOwnsHand(current) || !this.config.killaura || b.handUse || this.needsFood() || !require('../targeting/tactics').eligible(this, current) || this.meleeDistance(current) > this.config.range || !this.canSeeEnemy(current) || !b.name(b.items[b.quickBarSlot]).endsWith('_sword')) return false;
+      if (!current || b.dead || b.ended || this.destroyed || signal?.aborted || this.paused || b.manualInventoryBusy || b.urgentOffhandPending || this.paOwnsHand(current) || !this.config.killaura || b.handUse || this.needsFood() || !require('../targeting/tactics').eligible(this, current) || this.meleeDistance(current) > this.config.range || !this.canSeeEnemy(current) || !b.name(b.items[b.quickBarSlot]).endsWith('_sword')) return false;
       if (this.config.rotateKA !== false) b.lookAt(this.aimAtEnemy(current), false);
       if (b.attack(current) === false) return false;
       this.lastAttack = Date.now();

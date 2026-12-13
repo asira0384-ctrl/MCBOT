@@ -82,7 +82,7 @@ class HolePosition{
   if(!this.plan&&now>=this.nextPlanAt&&(tactical?.enabled&&enemy||autoHole?.enabled&&!inHole)){
    this.nextPlanAt=now+Math.max(350,tactical?.Cooldown??500);
    const escape=tactical?.Mode==='Escape'||tactical?.Mode==='Smart'&&threatened;
-   const allowed=enemy&&tactical?.enabled&&(tactical.Mode!=='Escape'||threatened||!inHole);
+   const allowed=enemy&&tactical?.enabled&&(escape||!inHole||!r.chainHold?.(enemy))&&(tactical.Mode!=='Escape'||threatened||!inHole);
    const feature=allowed?'TacticalStep':autoHole?.enabled&&!inHole?'AutoHole':null;
    const range=Math.min(3.5,Math.max(1,feature==='TacticalStep'?tactical.Range??3.5:autoHole?.Range??3.5));
    const route=feature&&routeToHole(b,enemy,range,feature==='TacticalStep'&&escape);
