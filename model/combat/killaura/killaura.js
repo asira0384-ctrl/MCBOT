@@ -1,5 +1,6 @@
 'use strict';
 const equipment = require('../../inventory/equipment/equipment');
+const sharedAim = require('../../../src/bedrock/aim');
 const {
   lineOfSight
 } = require('../../../src/bedrock/actors');
@@ -66,7 +67,7 @@ module.exports = {
       if (aim && this.config.rotateKA !== false) {
         b.lookAt(aim, false);
         const delay = this.config.rotateDelayKA || 0;
-        if (delay > 0) await require('node:timers/promises').setTimeout(delay, undefined, {
+        if (delay > 0 && !sharedAim.aimed(b, aim)) await require('node:timers/promises').setTimeout(delay, undefined, {
           signal
         });
       }
@@ -76,10 +77,9 @@ module.exports = {
       const current = b.actors.get(String(enemy.id));
       if (!current || b.positionEpoch!==epoch || b.pilotApply || b.dead || b.ended || this.destroyed || signal?.aborted || this.paused || b.manualInventoryBusy || b.urgentOffhandPending || this.paOwnsHand(current) || !this.config.killaura || b.handUse || this.needsFood() || !require('../targeting/tactics').eligible(this, current) || this.meleeDistance(current) > this.config.range || !this.canSeeEnemy(current) || !b.name(b.items[b.quickBarSlot]).endsWith('_sword')) return false;
       if (this.config.rotateKA !== false) {
-        const point=this.aimAtEnemy(current),seq=b.wireLook?.sequence||0;
+        const point=this.aimAtEnemy(current);
         if(!point)return false;
-        b.lookAt(point,true);
-        if(b.lastMovementWire&&!(b.wireLook?.sequence>seq))return false;
+        try{sharedAim.aim(b,point,{force:true});}catch(e){if(e.code==='HAND_BUSY')return false;throw e;}
         this.crystals.obs.lastMeleeLook={point:{...point},wire:b.wireLook};
       }
       if (b.attack(current) === false) return false;

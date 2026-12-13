@@ -195,7 +195,7 @@ class Runtime {
       }
     });
     this.onHandAvailable = () => {
-      if(this.crystals.obs.lastNotice!=null)this.expediteCombat(Date.now());
+      if(this.crystals.obs.noticeActive())this.expediteCombat(Date.now());
       if (this.pendingFood && !this.destroyed) {
         this.pendingFood = false;
         queueMicrotask(() => {
@@ -225,7 +225,7 @@ class Runtime {
       if(actor?.player){this.targetCache=null;this.emptyCombatUntil=0;}
       const ca=this.crystals;
       if(this.config.crystalaura && /end(?:er)?_crystal/.test(actor?.name) &&
-          (ca.pendingCrystal || ca.pipeline.pending || ca.chain.sent.size || ca.chain.strike || ca.pendingBreak || ca.obs.lastNotice!=null)){
+          (ca.pendingCrystal || ca.pipeline.pending || ca.chain.sent.size || ca.chain.strike || ca.pendingBreak || ca.obs.noticeActive())){
         this.expediteCombat(Date.now());
       } else this.wakeCombat();
     };
@@ -466,7 +466,41 @@ class Runtime {
     if(p && p.target===String(enemy.id) && p.origin.distanceTo(enemy.position)<.45 && Date.now()-p.created<100)return true;
     return this.crystals.pipeline.pending||!!this.crystals.preparePlan(enemy);
   }
+  // Decides whether the bot must leave a safe hole/hold position and pursue.
+  // Holding is only valid while at least one attack path is usable:
+  //   - KA: hitbox distance within Reach and a clear line of sight
+  //   - CA: crystals in stock and the enemy inside place range + blast radius
+  // and the combat loop is still making observable progress. Hysteresis keeps
+  // hold/chase from flapping at the boundary.
+  chaseNeeded(enemy=this.target){
+    const cfg=this.config,b=this.bot,now=Date.now(),st=this.chaseState??={on:false,outsideSince:0,insideSince:0};
+    if(!enemy||!b.entity||!(cfg.killaura||cfg.crystalaura||cfg.pistoncrystal)||cfg.chaseSpeed<=0&&!cfg.jetpack){st.on=false;st.outsideSince=st.insideSince=0;return false;}
+    const dist=this.meleeDistance(enemy);
+    if(!st.losAt||now-st.losAt>100){st.los=this.canSeeEnemy(enemy);st.losAt=now;}
+    const kaOk=!!cfg.killaura&&dist<=cfg.range&&st.los;
+    const reach=Math.min(8,cfg.crystalPlaceRange??8)+3;
+    const caOk=!!cfg.crystalaura&&(!!b.find('end_crystal')||[...b.actors.values()].some(a=>/end(?:er)?_crystal/.test(a.name)&&a.position.distanceTo(enemy.position)<=4))&&
+      b.entity.position.distanceTo(enemy.position)<=reach;
+    const progressAge=now-Math.max(this.crystals?.obs?.progressAt||0,this.lastAttack||0,this.engagedAt||0);
+    // CA nominally in range but producing nothing for a while: pursue so KA/CA get new geometry.
+    const stalled=!kaOk&&caOk&&!!cfg.killaura&&progressAge>2500&&b.entity.position.distanceTo(enemy.position)<=(cfg.chaseRange||30);
+    const engaged=(kaOk||caOk)&&!stalled;
+    if(engaged){st.outsideSince=0;st.insideSince||=now;if(st.on&&now-st.insideSince>=400)st.on=false;}
+    else{st.insideSince=0;st.outsideSince||=now;if(!st.on&&now-st.outsideSince>=250)st.on=true;}
+    st.dist=dist;st.kaOk=kaOk;st.caOk=caOk;st.stalled=stalled;
+    return st.on;
+  }
+  // Out of KA reach (or no line of sight) the hand should already hold the crystal
+  // stack; in reach it must hold the sword. restoreSword() decides via preferCrystal().
+  syncCombatHand(enemy=this.target){
+    const b=this.bot,now=Date.now();
+    if(!enemy||now-(this.handSyncAt||0)<250||b.handUse||b.actionHandBusy||this.meleeTask||this.selfDefense?.required)return false;
+    this.handSyncAt=now;
+    return require('../../model/combat/crystalaura/mainhand').restoreSword(this,enemy);
+  }
+  chaseActive(enemy=this.target){return !!enemy&&this.chaseNeeded(enemy);}
   holdCombatHole(enemy=this.target){
+    if(enemy&&this.chaseNeeded(enemy))return false;
     if(this.chainHold(enemy))return true;
     if(enemy && this.config.crystalaura && !this.crystals.boost &&
        require('../../model/movement/navigation/hole-position').hardHole(this.bot,this.bot.entity.position.floored())){
@@ -937,7 +971,7 @@ class Runtime {
       return;
     }
     if(this.holePosition.plan&&!this.config.crystalaura)return;
-    if(this.crystals.obs.lastNotice!=null)this.crystals.obs.time('noticeToPulse',this.crystals.obs.lastNotice);
+    this.crystals.obs.pulseNotice();
     const enemy = this.chooseTarget();
     const cleanupAnvil = this.anvilSupport?.length && Date.now() > (this.nextAnvilCleanup || 0);
     if (!enemy && !cleanupAnvil && !(this.fillHole && blockTactics.enabled(this,'AutoFill'))) {
@@ -976,7 +1010,7 @@ class Runtime {
     if (!manualFollow && this.config.anticrystal && !b.handUse && !this.travel.embed && !this.travel.flight?.jetpack && !this.travel.floorEscape && Date.now() > (this.burrowBlockedUntil || 0)) this.travel.bury(this.config.burrowDepth);
     const effect = b.effects.get(5);
     const potion = equipment.strengthPotion(b);
-    const crystalPending=this.crystals.obs.lastNotice!=null||this.crystals.pipeline.pending||
+    const crystalPending=this.crystals.obs.noticeActive()||this.crystals.pipeline.pending||
       this.crystals.pendingBreak||this.crystals.pendingCrystal;
     if (potion && !crystalPending && (!effect || effect.expires <= Date.now()) && Date.now() - this.lastStrength > 10000) this.startUse('力のポーション', potion);
     if (signal?.aborted || !b.actors.has(String(enemy.id)) || !require('../../model/combat/targeting/tactics').eligible(this, enemy)) return;
@@ -1022,7 +1056,7 @@ class Runtime {
     const distance = b.entity.position.distanceTo(enemy.position);
     const sword=this.config.killaura&&this.meleeDistance(enemy)<=this.config.range&&this.canSeeEnemy(enemy)?this.combatSword():null;
     const inReach=!!sword;
-    const pendingNotice=this.crystals.obs.lastNotice!=null;
+    const pendingNotice=this.crystals.obs.noticeActive();
     const fastCA=!!(pendingNotice&&this.config.crystalaura&&!this.crystals.piston&&!this.crystals.boost);
     const caFirst=fastCA&&(this.postPlaceMode()||!inReach||sword?.slot>=9||this.config.rotateDelayKA>0)&&(!chainReady||this.config.chainKAFirst===false||
       sword?.slot>=9||this.config.rotateDelayKA>0);
@@ -1065,6 +1099,7 @@ class Runtime {
         return;
       }
     } else if (!manualFollow && (this.config.killaura || this.config.crystalaura || this.config.pistoncrystal)) {
+      if(this.config.crystalaura&&this.config.killaura)this.syncCombatHand(enemy);
       if(this.holdCombatHole(enemy))this.travel.stopFollowing();
       else this.travel.follow(enemy.position, Date.now() < (this.speedBlockedUntil || 0) ? 0 : this.config.chaseSpeed, 'chase', this.canSeeEnemy(enemy) ? this.config.range * .8 : .6);
       if (distance <= this.config.range && !this.canSeeEnemy(enemy)) this.combatWaiting = '壁を避けて敵に接近中';

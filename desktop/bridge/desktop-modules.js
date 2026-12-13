@@ -35,7 +35,7 @@ const catalog={
  AutoEmote:{group:'Misc',settings:[R('Interval',10,1,120)]},
  SkinStealer:{group:'Misc',settings:[T('Player')]}
 };
-const runtimeFields={'Reach':['range',2,6],'Attack Delay':['attackDelay',0,1000],'Place Delay':['crystalPlaceDelay',0,1000],'Break Delay':['crystalBreakDelay',0,1000],'PlaceRange':['crystalPlaceRange',2,8],'BreakRange':['crystalBreakRange',2,6],'Depth':['burrowDepth',.05,.8],'Horizontal':['velocityHorizontal',0,100],'Vertical':['velocityVertical',0,100]};
+const runtimeFields={'Reach':['range',2,6],'Attack Delay':['attackDelay',0,1000],'Place Delay':['crystalPlaceDelay',0,1000],'Break Delay':['crystalBreakDelay',0,1000],'PlaceRange':['crystalPlaceRange',2,8],'BreakRange':['crystalBreakRange',2,8],'Depth':['burrowDepth',.05,.8],'Horizontal':['velocityHorizontal',0,100],'Vertical':['velocityVertical',0,100]};
 const allowedRuntime={KillAura:['Reach','Attack Delay'],CrystalAura:['Reach','Place Delay','Break Delay','PlaceRange','BreakRange'],PistonCrystal:['Reach'],AntiCrystal:['Depth'],Velocity:['Horizontal','Vertical']};
 
 catalog.CrystalAura.settings.push(E('Swap','Silent',['Silent','Switch']));

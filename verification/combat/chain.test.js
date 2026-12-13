@@ -25,7 +25,7 @@ function scene(t,config={}) {
   const runtime=Object.assign(Object.create(Runtime.prototype),{
     bot:b,manager:{workers:new Map(),store:{data:{enemies:[{name:'Enemy'}]}}},
     config:{...defaults,killaura:true,crystalaura:true,chain:true,crystalBreakRange:4,
-      crystalPlaceRange:6,range:6,attackDelay:0,crystalPlaceDelay:0,crystalBreakDelay:0,
+      crystalPlaceRange:6,range:6,attackDelay:0,crystalPlaceDelay:0,crystalBreakDelay:0,crystalPredict:0,
       maxMyChainDamage:160, ...config},worker:{state:{}},selfDefense:{required:false,pose:()=>b.entity.position,motion:()=>false},
     target:enemy,followingOwnsMovement:()=>false,needsFood:()=>false,travel:{stopFollowing(){},follow(){throw Error('chased');}},
     maintenance:async(_,run)=>run(),lastAttack:0,attacks:0,paused:false
@@ -365,7 +365,7 @@ test('Real Runtime receives reversed Bedrock spawn notices, attacks the trigger 
   ca.destroy();hole();
   const w={id:1,state:{runtime:{...defaults,autolog:false,autototem:false,gear:false,autoslot:false,
     heal:false,chain:true,crystalaura:true,crystalBreakRange:4,crystalPlaceRange:6,range:3,jetpack:true,
-    crystalPlaceDelay:0,crystalBreakDelay:0},combatRevision:38,tacticsRevision:38,owned:{}},
+    crystalPlaceDelay:0,crystalBreakDelay:0,crystalPredict:0},combatRevision:38,tacticsRevision:38,owned:{}},
     bot:b,manager:{workers:new Map(),names:new Map(),store:{data:{enemies:[{name:enemy.name}]},save(){}},notice(){}},
     running:false,stop(){},mode:'stopped'};
   const r=w.runtime=new Runtime(w);

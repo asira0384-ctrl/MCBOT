@@ -25,7 +25,7 @@ function duel(t,flags={},options={}) {
  const enemy={player:true,name:'Enemy',id:10n,dimension:b.dimensionId,position:new Vec3(6.5,64,.5)};
  b.actors.set('10',enemy);
  const r=Object.assign(Object.create(Runtime.prototype),{bot:b,config:{...defaults,
-  attackDelay:75,crystalPlaceDelay:0,crystalBreakDelay:0,crystalPlaceRange:6,crystalBreakRange:4,
+  attackDelay:75,crystalPlaceDelay:0,crystalBreakDelay:0,crystalPredict:0,crystalPlaceRange:6,crystalBreakRange:4,
   range:6,maxMyChainDamage:160,crystalSync:'PostPlace',crystalPostDelay:0,heal:false,...flags},
   manager:{names:new Map(),workers:new Map(),store:{data:{enemies:[{name:'Enemy'}]}}},
   worker:{state:{}},target:enemy,attacks:0,lastAttack:0,paused:false,followingOwnsMovement:()=>false,

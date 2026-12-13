@@ -324,6 +324,9 @@ class Chain {
       this.strike=null;this.cache=null;
     }
     for(const [id,p] of this.sent){
+      // A proven predicted placement was already followed by its break in the same
+      // ordered batch; release the base instead of waiting for the spawn ACK.
+      if(p.predicted&&now-p.at>=Math.max(30,this.r.config.crystalPlaceDelay||0)&&!match(actors,p.point)){this.sent.delete(id);continue;}
       if(match(actors,p.point)){
         this.ca.record('ca_spawn_received',{base:id,ms:now-p.at});
         this.sent.delete(id);
@@ -395,13 +398,14 @@ class Chain {
           !vacant(b,{...defaults,...c},node.q,this.actors()))break;
         const at=Date.now(),id=key(node.q);
         const source=b.items[lease.crystalSlot];
-        if(!dispatch(b,base,this.retiring?[...this.retiring]:undefined))break;
+        if(!dispatch(b,base,this.retiring?[...this.retiring]:undefined,!plan.payload&&!this.retiring))break;
         // Only a refreshed server stack can fund an early repeat. A
         // spawn proves placement but not the remaining local item count.
         plan.source=source;
         plan.beforeCount=source.count;
         if(available===1)this.single={slot:lease.crystalSlot,stackId:lease.stack,until:at+Math.min(700,2*(b.rttMs||75)+100)};
-        this.sent.set(id,{at,replant:!!this.retiring,point:node.point,partner:plan.payload?(node.point===plan.trigger.point?plan.payload.point:plan.trigger.point):null,until:at+ca.obs.timeout()});
+        const predicted=!plan.payload&&!this.retiring&&ca.predictProven();
+        this.sent.set(id,{at,predicted,replant:!!this.retiring,point:node.point,partner:plan.payload?(node.point===plan.trigger.point?plan.payload.point:plan.trigger.point):null,until:at+ca.obs.timeout()});
         count++;ca.placementSerial++;ca.lastPlace=Date.now();ca.lastAction='place';ca.state='Crystal出現待ち';
         ca.record('ca_plan_place',{base:id,part:node.point===plan.trigger.point?'trigger':'payload',...describe(plan)});
         this.debug.phase='awaiting_spawn';
@@ -485,7 +489,13 @@ class Chain {
       this.ca.state='CA: 攻撃候補なし（Debugのreasonsを参照）';
       return false;
     }
-    return plan.missing?this.place(plan,current,signal):this.detonate(plan,current,signal);
+    if(plan.missing)return this.place(plan,current,signal);
+    const sent=await this.detonate(plan,current,signal);
+    // Depth-1 used to wait for the removal ACK before placing again (about 2 RTT
+    // per cycle). replant() only fires after a completed strike proved the same
+    // layout (reuseKey) and disables itself on any contradiction (noReplant).
+    if(sent&&this.r.config.chainFastPlace!==false&&this.ca.pipeline.limit===1)await this.replant(plan,current,signal);
+    return sent;
   }
 
 }
