@@ -38,13 +38,22 @@ class SelfDefense{
   if(this.rear&&!this.rear.center.equals(p))this.rear=null;
   if(this.goal&&(!protectedHole(b,this.goal)||this.occupied(this.goal))){this.goal=null;if(r.travel.following?.kind==='self-hole')r.travel.stopFollowing();}
   if(!this.goal&&now-this.lastScan>=1000){this.lastScan=now;this.goal=this.nearest(p);}
-  if(this.goal&&this.goal.distanceTo(p)>.1){r.travel.follow(this.goal.offset(.5,0,.5),.21,'self-hole',.25);this.state='近くの空いているホールへ移動';return true;}
+  if(this.goal&&this.goal.distanceTo(p)>.1){
+   if(r.travel.follow(this.goal.offset(.5,0,.5),.21,'self-hole',.25)){
+    this.state='近くの空いているホールへ移動';
+    return true;
+   }
+   this.state='ホールへの経路がありません';
+   this.goal=null;
+   return false;
+  }
   if(!clear(b,p)||!solid(b.blockAt(p.offset(0,-1,0)))){this.state='足元と頭上の空間・床の受信を待機';return false;}
   const item=b.find('obsidian');if(!item){this.state='ホール作成用の黒曜石がありません';return false;}
-  r.travel.stopFollowing();if(this.task||b.actionHandBusy||b.pendingStackRequest)return true;
+  if(this.task||b.actionHandBusy||b.pendingStackRequest)return !!this.task;
   const delay=50;if(now-this.lastBuild<delay)return true;
   const candidates=[];for(const [x,z]of offsets){const wall=p.offset(x,0,z),existing=b.blockAt(wall);if(full(existing))continue;if(!air(existing)||this.occupied(wall))continue;const below=wall.offset(0,-1,0),floor=b.blockAt(below);if(!solid(floor)){if(!air(floor)||!placementSupport(b,below))continue;candidates.push({position:below,floor:true});}else if(placementSupport(b,wall))candidates.push({position:wall,floor:false});}
   const plans=candidates.filter(v=>b.reach({position:v.position}));if(!plans.length){this.state='自分の囲いに置ける面がありません';return false;}
+  r.travel.stopFollowing();
   this.placeWall(p,plans.map(plan=>plan.position),'自分の足元の囲いを作成');return true;
  }
  placeWall(center,position,label){

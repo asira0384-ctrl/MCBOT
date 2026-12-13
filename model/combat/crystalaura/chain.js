@@ -23,6 +23,11 @@ const inWorld = b => [...b.actors.values()].filter(a=>a.position &&
   (a.dimension===undefined||a.dimension===b.dimensionId) && (a.player||crystal(a)));
 const canHit = (b,c,p) => p.distanceTo(b.entity.position)<=(c.crystalBreakRange??c.blockReach??5) &&
   lineOfSight(b,aim(p));
+// Prefer floor level beside an exposed player. A higher base can still be
+// useful against a player sheltered by a complete hole.
+function raisedPayload(enemy,point,enemyHole){
+  return !enemyHole&&point.y>=enemy.position.y+1.5;
+}
 function placementReason(b,c,q,actors){
   const base=b.blockAt(q),p=center(q);
   if(!baseName(base))return 'base_changed';
@@ -135,6 +140,7 @@ class Chain {
     const metrics=estimate(trigger.damage+(payload?.damage||0),trigger.self+(payload?.self||0),
       ctx.protection,hole,enemy);
     if(!metrics.damage)return reject('blast_occluded');
+    if(raisedPayload(enemy,(payload||trigger).point,ctx.targetHole))return reject('above_exposed_target');
     const link=v?u.distanceTo(v):0;
     if(payload){
       if(this.failedLink && this.failedLink.until>Date.now() && at(u,this.failedLink.trigger) &&
@@ -185,7 +191,7 @@ class Chain {
     const {stack,count}=availableStock(b);
     return {enemy,c,actors,stack,protection:profiles(b,enemy,now),stock:Math.max(0,count-this.ca.pipeline.stockHeld(this)),
       allies:actors.filter(a=>a.player&&friend(this.r,a.name)),future:this.forecast(enemy,now),
-      hole:hardHole(b,b.entity.position.floored())};
+      hole:hardHole(b,b.entity.position.floored()),targetHole:hardHole(b,enemy.position.floored())};
   }
   choose(enemy,now=Date.now()) {
     const ctx=this.context(enemy,now),{actors,c,stock,allies,future}=ctx,b=this.b;
@@ -258,7 +264,7 @@ class Chain {
       }
     }
     best=pair&&(!direct||pair.score>direct.score)?pair:direct;
-    const targetHole=hardHole(b,enemy.position.floored());
+    const targetHole=ctx.targetHole;
     this.debug={removal:this.debug.removal,phase:best?'planned':'no_viable_plan',candidates:nodes.length,
       holes:{own:shape(b,me.floored()),target:shape(b,enemy.position.floored())},
       reasons:ctx.reasons,excluded,details:nodes.slice(0,24).map(n=>({
@@ -324,9 +330,6 @@ class Chain {
       this.strike=null;this.cache=null;
     }
     for(const [id,p] of this.sent){
-      // A proven predicted placement was already followed by its break in the same
-      // ordered batch; release the base instead of waiting for the spawn ACK.
-      if(p.predicted&&now-p.at>=Math.max(30,this.r.config.crystalPlaceDelay||0)&&!match(actors,p.point)){this.sent.delete(id);continue;}
       if(match(actors,p.point)){
         this.ca.record('ca_spawn_received',{base:id,ms:now-p.at});
         this.sent.delete(id);
@@ -398,14 +401,13 @@ class Chain {
           !vacant(b,{...defaults,...c},node.q,this.actors()))break;
         const at=Date.now(),id=key(node.q);
         const source=b.items[lease.crystalSlot];
-        if(!dispatch(b,base,this.retiring?[...this.retiring]:undefined,!plan.payload&&!this.retiring))break;
+        if(!dispatch(b,base,this.retiring?[...this.retiring]:undefined))break;
         // Only a refreshed server stack can fund an early repeat. A
         // spawn proves placement but not the remaining local item count.
         plan.source=source;
         plan.beforeCount=source.count;
         if(available===1)this.single={slot:lease.crystalSlot,stackId:lease.stack,until:at+Math.min(700,2*(b.rttMs||75)+100)};
-        const predicted=!plan.payload&&!this.retiring&&ca.predictProven();
-        this.sent.set(id,{at,predicted,replant:!!this.retiring,point:node.point,partner:plan.payload?(node.point===plan.trigger.point?plan.payload.point:plan.trigger.point):null,until:at+ca.obs.timeout()});
+        this.sent.set(id,{at,replant:!!this.retiring,point:node.point,partner:plan.payload?(node.point===plan.trigger.point?plan.payload.point:plan.trigger.point):null,until:at+ca.obs.timeout()});
         count++;ca.placementSerial++;ca.lastPlace=Date.now();ca.lastAction='place';ca.state='Crystal出現待ち';
         ca.record('ca_plan_place',{base:id,part:node.point===plan.trigger.point?'trigger':'payload',...describe(plan)});
         this.debug.phase='awaiting_spawn';
@@ -489,13 +491,7 @@ class Chain {
       this.ca.state='CA: 攻撃候補なし（Debugのreasonsを参照）';
       return false;
     }
-    if(plan.missing)return this.place(plan,current,signal);
-    const sent=await this.detonate(plan,current,signal);
-    // Depth-1 used to wait for the removal ACK before placing again (about 2 RTT
-    // per cycle). replant() only fires after a completed strike proved the same
-    // layout (reuseKey) and disables itself on any contradiction (noReplant).
-    if(sent&&this.r.config.chainFastPlace!==false&&this.ca.pipeline.limit===1)await this.replant(plan,current,signal);
-    return sent;
+    return plan.missing?this.place(plan,current,signal):this.detonate(plan,current,signal);
   }
 
 }

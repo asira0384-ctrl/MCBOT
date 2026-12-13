@@ -45,17 +45,33 @@ function requestSync(bot){
 function serial(bot,fn,signal,priority=false){
  const queue=bot.inventoryQueue??=[];
  const result=new Promise((resolve,reject)=>{
-  const entry={fn,signal,resolve,reject};
+  const entry={fn,signal,resolve,reject,at:Date.now(),epoch:bot.abortVersion};
+  entry.cancel=()=>{
+   const index=queue.indexOf(entry);
+   if(index<0)return;
+   queue.splice(index,1);
+   entry.cleanup();
+   reject(Error('待機中のインベントリ操作を中止しました'));
+  };
+  entry.cleanup=()=>signal?.removeEventListener('abort',entry.cancel);
+  if(signal?.aborted||bot.ended){reject(Error('停止・切断しました'));return;}
   if(priority)queue.unshift(entry);else queue.push(entry);
+  signal?.addEventListener('abort',entry.cancel,{once:true});
  });
- if(!bot.inventoryDraining){
+ if(!bot.inventoryDraining&&queue.length){
   bot.inventoryDraining=true;
+  const cancelQueued=()=>{for(const entry of queue.slice())entry.cancel();};
+  bot.once('end',cancelQueued);
   bot.inventoryTail=Promise.resolve().then(async()=>{
    try{while(queue.length){
     const entry=queue.shift();
-    try{if(entry.signal?.aborted)throw Error('停止しました');entry.resolve(await entry.fn());}
-    catch(error){entry.reject(error);}
-   }}finally{bot.inventoryDraining=false;}
+    entry.cleanup();
+    try{
+     if(entry.signal?.aborted||bot.ended||entry.epoch!==bot.abortVersion)throw Error('停止しました');
+     trace(bot,'queue-start',{waitedMs:Date.now()-entry.at,remaining:queue.length});
+     entry.resolve(await entry.fn());
+    }catch(error){entry.reject(error);}
+   }}finally{bot.removeListener('end',cancelQueued);bot.inventoryDraining=false;}
   });
  }
  return result;
@@ -114,6 +130,8 @@ async function transact(bot,action,changes,signal,force){signal??=bot.operationS
  bot[pending]={id,action:action.type_id,mode:legacy?'legacy':'stack',at:Date.now(),source:action.source,destination:action.destination};
  const type=legacy?'legacy':'stack';
  const started=Date.now();
+ const originWindow=bot.window;
+ const includesContainer=list.some(c=>c.type==='container');
  // Legacy servers (Nukkit) answer a successful move with nothing and only send the real
  // inventory back when they correct a failed one. For plain inventory-slot moves, silence for
  // the grace window therefore means "accepted". A full inventory that still shows the old
@@ -146,6 +164,7 @@ async function transact(bot,action,changes,signal,force){signal??=bot.operationS
    const clean=()=>{finished=true;if(managed)bot.removeListener('totemUsed',popped);clearTimeout(timer);clearTimeout(refreshTimer);clearTimeout(silentTimer);bot.client.removeListener('item_stack_response',onResponse);bot.removeListener('inventorySnapshot',onSnapshot);bot.removeListener('inventoryContents',onContents);bot.removeListener('end',ended);signal?.removeEventListener('abort',aborted);};
    const fail=e=>{clean();reject(e);},done=r=>{clean();resolve(r);},ended=()=>fail(Error('切断')),aborted=()=>fail(Error('停止しました'));
    const onSnapshot=update=>{
+    if(includesContainer&&bot.window!==originWindow){fail(Error('操作中にコンテナが変わりました'));return;}
     if(epoch!==bot.abortVersion||signal?.aborted){aborted();return;}
     const both=confirmedSlots(bot,list,before);
     const equipped=managed&&looseSame(current(bot,list[1]),list[1].item)&&!looseSame(before[1],list[1].item);
@@ -171,7 +190,10 @@ async function transact(bot,action,changes,signal,force){signal??=bot.operationS
     if(Date.now()-started>settleMs&&unchanged()&&!confirmedSlots(bot,list,before))contradicted=true;
 
    };
-   const onResponse=p=>{if(legacy)return;const r=p.responses?.find(r=>r.request_id===id);if(!r)return;trace(bot,'stack-response',{status:r.status});
+   const onResponse=p=>{if(legacy)return;const r=p.responses?.find(r=>r.request_id===id);if(!r)return;
+    if(epoch!==bot.abortVersion||signal?.aborted||bot.ended){aborted();return;}
+    if(includesContainer&&bot.window!==originWindow){fail(Error('応答前にコンテナが変わりました'));return;}
+    trace(bot,'stack-response',{status:r.status});
     if(managed)controller.response();
     if(r.status!=='ok'&&r.status!==0){fail(Error('サーバーがアイテム操作を拒否しました'));return;}
     const proof=new Map();for(const container of r.containers||[]){const t=canonical(typeof container.slot_type==='string'?container.slot_type:container.slot_type?.container_id);for(const slot of container.slots||[])proof.set(`${t}:${slot.slot}`,slot);}
@@ -181,9 +203,11 @@ async function transact(bot,action,changes,signal,force){signal??=bot.operationS
      // For equal counts only a matching stack identity or the slot echo proves a swap.
      const target=proof.get('offhand:0');
      if(!matches(bot,list)&&before[0]?.count===before[1]?.count&&target?.item_stack_id!==before[0]?.stack_id)return;
-     if(!list.every((c,i)=>same(current(bot,c),before[i])||same(current(bot,c),c.item))){
-      fail(Error('サーバー応答前に対象スロットが変化しました'));return;
-     }
+    }
+    // A successful response for an older request must not overwrite a
+    // newer slot update that is neither its source nor its result.
+    if(!list.every((c,i)=>same(current(bot,c),before[i])||same(current(bot,c),c.item))){
+     fail(Error('サーバー応答前に対象スロットが変化しました'));return;
     }
     applyResponse(bot,list,r);
     if(managed)controller.confirm('stack_response',true);

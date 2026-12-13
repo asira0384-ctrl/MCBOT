@@ -31,10 +31,36 @@ test('a kick always finishes the session even if the transport omits its close e
  f.c.emit('kick',{message:'Corrupted packet'});await new Promise(resolve=>setImmediate(resolve));assert.equal(f.b.connected,false);assert.equal(f.b.ended,true);assert.equal(ended,1);assert.equal(errors[0].message,'Corrupted packet');f.c.emit('close');assert.equal(ended,1);
 });
 
-test('reconnect continues beyond six failures with capped delay, and explicit disconnect cancels it',async()=>{
- const scheduled=[],cancelled=[],s={connectionWanted:true},m={store:{bot:()=>s,save(){}},names:new Map([[1,'Bot']]),workers:new Map(),accounts:{snapshot:()=>({saved:true,state:'ready'})},connectRequests:new Map(),connectionResults:new Map(),requestConnection(id){this.connectionResults.set(id,{state:'failed'});}};
- const k=new ConnectionKeeper(m,{schedule:(fn,ms)=>{const t={fn,ms};scheduled.push(t);return t;},cancel:t=>cancelled.push(t)});k.attempts.set(1,6);await k.connect(1);assert.equal(k.attempts.get(1),7);assert.equal(k.snapshot(1).phase,'waiting');assert(scheduled[0].ms>=60000&&scheduled[0].ms<62000);
- k.wanted(1,false,'manual');assert(cancelled.includes(scheduled[0]));await k.connect(1);assert.equal(k.attempts.has(1),false);assert.equal(k.snapshot(1).wanted,false);assert.equal(scheduled.length,1);k.stop();
+test('reconnect stops at six failures, explicit retry resumes, and disconnect cancels it',async()=>{
+ const pending=new Map(),state={connectionWanted:true};
+ let sequence=0,requests=0;
+ const manager={store:{bot:()=>state,save(){}},names:new Map([[1,'Bot']]),
+  workers:new Map(),accounts:{snapshot:()=>({saved:true,state:'ready'})},
+  connectRequests:new Map(),connectionResults:new Map(),
+  requestConnection(id){requests++;this.connectionResults.set(id,{state:'failed'});}
+ };
+ const keeper=new ConnectionKeeper(manager,{schedule:(fn,ms)=>{
+  const id=++sequence;pending.set(id,{fn,ms});return id;
+ },cancel:id=>pending.delete(id)});
+ keeper.attempts.set(1,5);
+ await keeper.connect(1);
+ assert.equal(requests,1);
+ assert.equal(keeper.attempts.get(1),6);
+ assert.equal(keeper.snapshot(1).phase,'stopped');
+ assert.equal(pending.size,0);
+ await keeper.connect(1);
+ assert.equal(requests,1);
+ keeper.retry(1);
+ await keeper.connect(1);
+ assert.equal(requests,2);
+ assert.equal(keeper.snapshot(1).phase,'waiting');
+ assert.equal(pending.size,1);
+ keeper.wanted(1,false,'manual');
+ assert.equal(pending.size,0);
+ await keeper.connect(1);
+ assert.equal(requests,2);
+ assert.equal(keeper.snapshot(1).wanted,false);
+ keeper.stop();
 });
 
 test('automatic reconnect never loops a failed Microsoft authentication',async()=>{

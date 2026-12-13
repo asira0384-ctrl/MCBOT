@@ -14,7 +14,25 @@ function nearestPortal(bot,toDimension){if(bot.dimensionId===2||toDimension===2)
 }
 class Travel{
  constructor(runtime){this.runtime=runtime;this.bot=runtime.bot;this.route=null;this.flight=null;this.embed=null;this.waiting='';
-  this.bot.motion=this;const clearAnchor=()=>{this.groundPlan=null;this.antiRecovery=null;this.antiAnchor=null;this.floorEscape=null;this.embed=null;};this.bot.on('death',clearAnchor);this.bot.on('dimensionChanged',()=>{clearAnchor();this.bot.straightTimerActive=false;this.flight=null;if(this.route){this.route.portal=null;this.route.enteredAt=0;this.waiting='新しい地形の受信待ち';}});
+  this.bot.motion=this;
+  this.clearAnchor=()=>{
+   this.groundPlan=null;this.antiRecovery=null;this.antiAnchor=null;
+   this.floorEscape=null;this.embed=null;
+  };
+  this.onDimension=()=>{
+   this.clearAnchor();
+   this.bot.straightTimerActive=false;this.flight=null;
+   if(this.route){
+    this.route.portal=null;this.route.enteredAt=0;this.waiting='新しい地形の受信待ち';
+   }
+  };
+  this.bot.on('death',this.clearAnchor);
+  this.bot.on('dimensionChanged',this.onDimension);
+ }
+ destroy(){
+  this.bot.removeListener('death',this.clearAnchor);
+  this.bot.removeListener('dimensionChanged',this.onDimension);
+  if(this.bot.motion===this)this.bot.motion=null;
  }
  command(mode,dim,x,y,z){const goal=validateGoal(mode,dim,x,y,z);this.cancel(false);this.route={...goal,portal:null,enteredAt:0};this.waiting='移動準備';}
  glide(on){if(this.bot.gliding===on)return;this.bot.gliding=on;require('../../../src/bedrock/session').action(this.bot,on?'start_glide':'stop_glide');}
@@ -77,14 +95,32 @@ class Travel{
   }return null;
  }
 
+ recordMovement(state,reason,goal){
+  const bot=this.bot,before=this.movementState,at=Date.now();
+  if(before?.state===state&&before.reason===reason){
+   before.lastAt=at;
+   before.ticks++;
+   return;
+  }
+  const row={at,lastAt:at,ticks:1,state,from:before?.state,reason,owner:this.following?.kind??this.walking?.action??null,
+   position:{...bot.entity?.position},goal:goal&&{...goal},epoch:bot.positionEpoch,corrections:bot.positionCorrections,
+   inventory:{active:bot.pendingStackRequest?.id??null,queued:bot.inventoryQueue?.length??0},physics:bot.physicsState?.mode};
+  this.movementState=row;
+  (this.movementHistory??=[]).push(row);
+  if(this.movementHistory.length>24)this.movementHistory.shift();
+ }
  follow(destination,speed,kind='chase',stopRadius=.7){
   const b=this.bot,pose=this.embed?new Vec3(b.entity.position.x,this.embed.original,b.entity.position.z):b.entity.position;
-  if(pose.distanceTo(destination)<=stopRadius){this.stopFollowing();return false;}
-  if(this.flight?.combat||this.flight?.gap)return true;
-  if(Date.now()<(this.runtime.speedBlockedUntil||0)||speed===0){if(this.runtime.protectAnti?.())speed=undefined;else{this.stopFollowing();this.waiting='位置補正後の待機・経路を再確認中';return false;}}
+  if(pose.distanceTo(destination)<=stopRadius){this.stopFollowing();this.recordMovement('hold','within_stop_radius',destination);return false;}
+  if(this.flight?.combat||this.flight?.gap){this.recordMovement('flight','flight_owns_input',destination);return true;}
+  if(Date.now()<(this.runtime.speedBlockedUntil||0)||speed===0){if(this.runtime.protectAnti?.())speed=undefined;else{this.stopFollowing();this.waiting='位置補正後の待機・経路を再確認中';this.recordMovement('wait',speed===0?'speed_zero':'position_correction',destination);return false;}}
   const old=this.following;this.following={...old,kind,destination:destination.clone(),stopRadius,speed,plannedAt:old?.kind===kind?old.plannedAt||0:0,path:old?.kind===kind?old.path:null};
   if(!old||old.kind!==kind||old.destination.distanceTo(destination)>2&&Date.now()-(old.plannedAt||0)>750)this.following.plannedAt=0;
   const f=this.following;
+  const world=b.worldMirror?.revision;
+  const goalMoved=!!f.plannedGoal&&f.plannedGoal.distanceTo(destination)>.65;
+  const routeChanged=!f.path?.length&&(goalMoved||f.plannedWorld!==world);
+  if(routeChanged&&Date.now()-(f.plannedAt||0)>=100)f.plannedAt=0;
   if(!f.plannedAt||Date.now()-f.plannedAt>1000&&b.entity.onGround!==false){
    const nav=require('./navigation'),options={stopRadius:Math.max(.7,stopRadius-.6),jumpGaps:false,limit:260,radius:32,maxDrop:this.dropLimit(),blocked:(a,c)=>this.edgeBlocked(a,c)};
    if(kind==='circle'){
@@ -97,13 +133,18 @@ class Travel{
       current.path=path;current.plannedAt=Date.now();
      }).catch(error=>{if(!controller.signal.aborted)this.waiting=error.message;}).finally(()=>{if(this.circleSearch===controller)this.circleSearch=null;});
     }
-   }else{f.path=nav.groundPath(b,pose,destination,options);f.plannedAt=Date.now();}
+   }else{f.path=nav.groundPath(b,pose,destination,options);
+     f.plannedAt=Date.now();f.plannedWorld=world;f.plannedGoal=destination.clone();}
   }
   while(f.path?.length&&(f.path[0].action==='swim'?Math.hypot(pose.x-f.path[0].position.x-.5,pose.z-f.path[0].position.z-.5)<.35:pose.distanceTo(f.path[0].position.offset(.5,0,.5))<.3))f.path.shift();
   const gap=kind==='chase'&&Date.now()>=(this.blockFlightUntil||0)?this.gapGoal(destination):null;if(gap&&(!f.path?.length||f.path.length>pose.distanceTo(gap)*1.8)){this.flight={goal:gap,gap:true,combat:true,landing:true,expires:Date.now()+4000};this.waiting='約4ブロック以内の隙間を低速GLIDEで追尾';return true;}
-  const next=f.path?.[0];if(next){const point=next.position.offset(.5,0,.5),remaining=pose.distanceTo(point);if(!f.progress||f.progress.key!==require('../../../src/shared/util').key(next.position)||remaining<f.progress.remaining-.06){f.progress={key:require('../../../src/shared/util').key(next.position),remaining,at:Date.now(),origin:pose.floored()};}else if(b.entity.onGround!==false&&Date.now()-f.progress.at>1600){this.failedStep(f.progress.origin,next.position,'追従中の段差・障害物で進めないため迂回');f.path=null;f.plannedAt=0;f.progress=null;this.bot.clearControlStates();return false;}}if(!next||next.action==='scaffold'){b.clearControlStates();b.desiredMoveSpeed=undefined;b.desiredMoveWorld=null;this.waiting='移動経路を再確認中';return false;}
+  const next=f.path?.[0];if(next){const point=next.position.offset(.5,0,.5),remaining=pose.distanceTo(point);if(!f.progress||f.progress.key!==require('../../../src/shared/util').key(next.position)||remaining<f.progress.remaining-.06){f.progress={key:require('../../../src/shared/util').key(next.position),remaining,at:Date.now(),origin:pose.floored()};}else if(b.entity.onGround!==false&&Date.now()-f.progress.at>1600){this.failedStep(f.progress.origin,next.position,'追従中の段差・障害物で進めないため迂回');f.path=null;f.plannedAt=0;f.progress=null;this.bot.clearControlStates();this.recordMovement('replan','waypoint_stalled',point);return false;}}if(!next||next.action==='scaffold'){b.clearControlStates();b.desiredMoveSpeed=undefined;b.desiredMoveWorld=null;this.waiting='移動経路を再確認中';
+   const floor=b.blockAt(pose.offset(0,-.1,0));
+   const reason=!floor||floor.name==='unknown'?'missing_terrain':next?.action==='scaffold'?'requires_scaffold':'no_safe_route';
+   this.recordMovement('wait',reason,destination);return false;}
   // Turning or changing hands does not cancel a world-space walking direction.
   const point=next.position.offset(.5,0,.5),direction=point.minus(pose),length=Math.hypot(direction.x,direction.z)||1;b.desiredMoveWorld={x:direction.x/length,z:direction.z/length};if(!b.actionHandBusy&&!this.runtime.paOwnsHand?.())b.lookAt(point.offset(0,1.62,0),false);b.setControlState('forward',true);b.setControlState('jump',require('./navigation').water(b.blockAt(pose.offset(0,1.62,0)))||(['jump','shore'].includes(next.action)&&point.y-pose.y>.1&&point.y-pose.y<=1.05));b.setControlState('sprint',false);b.desiredMoveSpeed=this.movementSpeed(speed)>0?Math.min(this.movementSpeed(speed),Math.hypot(point.x-pose.x,point.z-pose.z)):undefined;
+  this.recordMovement('moving',next.action,point);
   this.waiting=kind==='chase'?`敵を追尾中${speed?' / 速度'+speed:''}`:'徒歩移動中';return true;
  }
  stopFollowing(){this.circleSearch?.abort();this.circleSearch=null;this.following=null;this.bot.desiredMoveSpeed=undefined;this.bot.desiredMoveWorld=null;for(const key of ['forward','back','left','right','jump','sprint'])this.bot.setControlState(key,false);}
@@ -120,8 +161,11 @@ class Travel{
  dropLimit(){const n=Number(this.runtime.worker.state.maxDrop??64);return Number.isInteger(n)?Math.max(0,Math.min(384,n)):64;}
  lavaAllowed(){const w=this.runtime.worker;return !(w.running||w.cleanupRequested)&&this.runtime.config.lavaWalk!==false&&((this.bot.effects?.get(12)?.expires||0)>Date.now()+8000||!!this.bot.find?.('enchanted_golden_apple'));}
  groundOptions(extra={}){return {bridgeLava:this.runtime.worker.running&&this.runtime.worker.state.nukeLavaMode!==false,allowLava:this.lavaAllowed(),maxDrop:this.dropLimit(),canDig:block=>this.canDig(block),blocked:(a,c)=>this.edgeBlocked(a,c),...extra};}
- driveStep(walking=this.walking){
-  if(!walking||this.walking!==walking)return false;const b=this.bot,p=b.entity.position,goal=walking.goal,delta=goal.minus(p),distance=Math.hypot(delta.x,delta.z);
+ driveStep(walking=this.walking,{positioning=false}={}){
+  const ownsStep=positioning
+   ? !this.walking&&this.runtime.holePosition?.step===walking&&this.runtime.holePosition.ownsInput
+   : this.walking===walking;
+  if(!walking||!ownsStep)return false;const b=this.bot,p=b.entity.position,goal=walking.goal,delta=goal.minus(p),distance=Math.hypot(delta.x,delta.z);
   if(b.dimensionId!==walking.dimension||b.dead||!b.connected){walking.error='世界・接続状態が変わりました';this.stopFollowing();return false;}
   if(!require('./navigation').pass(b,goal.floored())){walking.error='移動先に新しい障害物があります';this.stopFollowing();return false;}
   if(distance<.16&&Math.abs(delta.y)<.25){this.stopFollowing();return false;}
@@ -144,7 +188,7 @@ class Travel{
    const ready=gap?forward>=.09&&forward<.77:distance<=1.08&&delta.y>.12&&delta.y<=1.05;
    jumping=grounded&&ready&&(b._jumpCooldown||0)<=0;
   }
-  this.following={kind:'walk-step',destination:goal.clone(),stopRadius:.16,speed:undefined,path:null};
+  this.following={kind:positioning?'position-step':'walk-step',destination:goal.clone(),stopRadius:.16,speed:undefined,path:null};
   const dash=this.runtime.worker.running&&this.runtime.worker.state.nukeDash!==false&&['walk','jump','jump-gap'].includes(walking.action)&&distance>.42&&!b.handUse&&!b.entity.isInWater;
   b.desiredMoveWorld=distance>.04?{x:delta.x/distance,z:delta.z/distance}:null;b.desiredMoveSpeed=Math.min(this.movementSpeed(gap||dash?.27:.21),distance);b.setControlState('sneak',false);
   const paused=Date.now()<(this.runtime.speedBlockedUntil||0);if(paused)walking.progressAt=Date.now();b.setControlState('forward',distance>.06&&!paused);b.setControlState('jump',jumping&&!paused);b.setControlState('sprint',dash&&!paused);
@@ -368,7 +412,18 @@ class Travel{
   maxDrop=Math.max(0,Math.min(this.dropLimit(),Number(maxDrop)||0));const signature=JSON.stringify([b.dimensionId,destination.x,destination.y,destination.z,mode,minY,maxDrop,partialProgress,this.lavaAllowed(),stocked?.name,state.floor,this.runtime.worker.running,this.runtime.worker.miner?.layer,state.miningFilter]);
   let plan=this.groundPlan;if(plan?.signature!==signature||Date.now()-plan.at>15000)plan=null;
   if(plan){while(plan.path.length&&(['swim','lava'].includes(plan.path[0].action)?Math.hypot(b.entity.position.x-plan.path[0].position.x-.5,b.entity.position.z-plan.path[0].position.z-.5):b.entity.position.distanceTo(plan.path[0].position.offset(.5,0,.5)))<.28)plan.path.shift();const first=plan.path[0];if(first&&!['dig','pillar'].includes(first.action)&&!require('./navigation').pass(b,first.position,this.lavaAllowed()))plan=null;}
-  if(!plan||!plan.path.length){const path=await require('./navigation').groundPathAsync(b,p,destination,this.groundOptions({block:stocked,dig:mode==='dig',minY,maxDrop,signal}));if(signal?.aborted)throw Error('停止');plan=this.groundPlan={signature,path,goal:destination.clone(),dimension:b.dimensionId,at:Date.now(),reached:path.reached,cost:path.cost,radius:path.radius,origin:p.clone()};}
+  if(!plan||!plan.path.length){
+   const origin=p.clone(),dimension=b.dimensionId,epoch=b.positionEpoch,route=this.route;
+   const path=await require('./navigation').groundPathAsync(b,origin,destination,
+    this.groundOptions({block:stocked,dig:mode==='dig',minY,maxDrop,signal}));
+   if(signal?.aborted)throw Error('停止');
+   if(b.dimensionId!==dimension||b.positionEpoch!==epoch||this.route!==route||b.entity.position.distanceTo(origin)>1){
+    this.recordMovement('replan','route_origin_changed',destination);
+    throw Object.assign(Error('経路探索中に移動元が変わりました'),{code:'PATH_WAIT'});
+   }
+   plan=this.groundPlan={signature,path,goal:destination.clone(),dimension,at:Date.now(),
+    reached:path.reached,cost:path.cost,radius:path.radius,origin};
+  }
   const path=plan.path,next=path[0];
   if(next&&this.runtime.worker.running&&state.nukeLavaMode!==false){
    const dx=next.position.x-p.floored().x,dz=next.position.z-p.floored().z;

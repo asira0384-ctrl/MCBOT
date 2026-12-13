@@ -1,6 +1,5 @@
 'use strict';
 const equipment = require('../../inventory/equipment/equipment');
-const sharedAim = require('../../../src/bedrock/aim');
 const {
   lineOfSight
 } = require('../../../src/bedrock/actors');
@@ -63,24 +62,31 @@ module.exports = {
       lease = hand.claim(b, 'melee');
     try {
       await b.equip(sword.slot, signal);
-      const aim = this.aimAtEnemy(enemy);
-      if (aim && this.config.rotateKA !== false) {
-        b.lookAt(aim, false);
-        const delay = this.config.rotateDelayKA || 0;
-        if (delay > 0 && !sharedAim.aimed(b, aim)) await require('node:timers/promises').setTimeout(delay, undefined, {
-          signal
-        });
-      }
       // Flush selection before the attack without a timer when the transport
       // supports ordered flushing. Keep the compatibility wait otherwise.
       if (!hand.flush(b)) await hand.settled(b, signal, 'combat');
-      const current = b.actors.get(String(enemy.id));
+      let current = b.actors.get(String(enemy.id));
       if (!current || b.positionEpoch!==epoch || b.pilotApply || b.dead || b.ended || this.destroyed || signal?.aborted || this.paused || b.manualInventoryBusy || b.urgentOffhandPending || this.paOwnsHand(current) || !this.config.killaura || b.handUse || this.needsFood() || !require('../targeting/tactics').eligible(this, current) || this.meleeDistance(current) > this.config.range || !this.canSeeEnemy(current) || !b.name(b.items[b.quickBarSlot]).endsWith('_sword')) return false;
       if (this.config.rotateKA !== false) {
-        const point=this.aimAtEnemy(current);
-        if(!point)return false;
-        try{sharedAim.aim(b,point,{force:true});}catch(e){if(e.code==='HAND_BUSY')return false;throw e;}
-        this.crystals.obs.lastMeleeLook={point:{...point},wire:b.wireLook};
+        let sent;
+        const resolve=()=>{
+          current=b.actors.get(String(enemy.id));
+          if(!require('../targeting/tactics').eligible(this,current)||
+             this.meleeDistance(current)>this.config.range)return null;
+          return this.aimAtEnemy(current);
+        };
+        try{
+          sent=await require('../../../src/bedrock/r5-rotation').commit(b,resolve,{
+            delayMs:this.config.rotateDelayKA||0,signal,
+            valid:()=>this.config.killaura&&!b.urgentOffhandPending&&!b.handUse
+          });
+        }catch(error){
+          if(error.code==='HAND_BUSY')return false;
+          throw error;
+        }
+        const latest=resolve();
+        if(!latest||latest.distanceTo(sent.point)>.4)return false;
+        this.crystals.obs.lastMeleeLook=sent;
       }
       if (b.attack(current) === false) return false;
       this.crystals?.obs?.send('ka',{id:String(current.id),slot:b.quickBarSlot});

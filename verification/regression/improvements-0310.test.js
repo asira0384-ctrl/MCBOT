@@ -52,7 +52,12 @@ test('ground path routes around 1.5m fences and walls and explicitly jumps a cle
 test('walk drives its validated jump waypoint through the real physics loop',async t=>{
  t.mock.timers.enable({apis:['setInterval']});const {b,r}=fixture(t);b.blockAt=p=>Math.floor(p.y)===63||Math.floor(p.x)===1&&Math.floor(p.y)===64?block(p):air(p);b.entity.onGround=true;b.physicsEnabled=true;b.emit('spawn');
  const walking=r.travel.walk(new Vec3(2.5,64,.5),'walk');let reached=false;walking.then(()=>{reached=true;},()=>{});
- for(let n=0;n<90&&!reached;n++){t.mock.timers.tick(50);await Promise.resolve();}
+ // groundPathAsync yields through setImmediate under load. Let that queue
+ // run without changing the 90-tick limit or the waypoint assertions.
+ for(let n=0;n<90&&!reached;n++){
+  await new Promise(resolve=>setImmediate(resolve));
+  t.mock.timers.tick(50);
+ }
  assert(reached,JSON.stringify({position:b.entity.position,controls:b.controlState,following:r.travel.following,physics:b.physicsState}));await walking;assert(b.entity.position.x>1.1);assert(Math.abs(b.entity.position.y-65)<.25);
 });
 test('PA checks a complete reachable layout instead of placing the piston that blocks its own crystal click',t=>{

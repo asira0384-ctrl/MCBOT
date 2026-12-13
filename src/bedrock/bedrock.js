@@ -181,18 +181,26 @@ class BedrockBot extends EventEmitter {
    if(!options.builder||options.aimAtSupport)this.lookAt(require('../shared/geometry').facePoint(support,face),false);
    const orientation={2:[0,1],3:[0,-1],4:[1,0],5:[-1,0]}[options.facing],sign=this.pistonFacingMode==='look'?-1:1;
    const desired=options.builder?require('../../model/world/autobuilder/orientation').placementLook(this.entity.yaw,this.entity.pitch,options.yaw,options.pitch,options.yawSteps):null;
-   const orient=options.builder?(desired?()=>this.look(desired.yaw,desired.pitch,false):null):
-    orientation?()=>this.lookAt(this.entity.position.offset(orientation[0]*sign,1.62,orientation[1]*sign),false):null;
-   if(orient||options.builder===true){
-    orient?.();if(orientation&&!options.builder)this._sendLook?.();const yaw=this.entity.yaw,pitch=this.entity.pitch;if(orientation)state.rotation={requestedFacing:options.facing,yaw,pitch};
-    if(this._physicsInterval)await this.waitUntil(()=>this.sentInputs+this.sentLegacyMoves>before&&Math.abs(Math.atan2(Math.sin(this.lastInputYaw-yaw),Math.cos(this.lastInputYaw-yaw)))<.02&&(!options.builder||Math.abs(this.lastInputPitch-pitch)<.02&&this.lastSneak===sneak),900,signal);
-    else if(!orientation||options.builder){this._sendLook?.();await sleep(80);}
-    // Legacy-movement peers do not receive the auth-input sneak flags.
-    if(options.builder&&require('./movement-wire').mode(this)==='legacy'&&sneak!==wasSneaking){const position={x:0,y:0,z:0};this.client.queue('player_action',{runtime_entity_id:BigInt(this._runtimeEntityId),action:sneak?'start_sneak':'stop_sneak',position,result_position:position,face:0});}
-    orient?.();
-    if(orientation&&!options.builder&&(!Number.isFinite(this.lastInputPitch)||
-       Math.abs(this.lastInputPitch-pitch)>.001||Math.abs(this.lastInputYaw-yaw)>.001))this._sendLook?.();
+   if(orientation&&!options.builder){
+    await require('./r5-rotation').commit(this,()=>
+     this.entity.position.offset(orientation[0]*sign,1.62,orientation[1]*sign),{signal});
+    state.rotation={requestedFacing:options.facing,yaw:this.entity.yaw,pitch:this.entity.pitch};
     hand.flush(this);
+   }else if(options.builder===true){
+    const orient=desired?()=>this.look(desired.yaw,desired.pitch,false):null;
+    orient?.();
+    const yaw=this.entity.yaw,pitch=this.entity.pitch;
+    if(this._physicsInterval)await this.waitUntil(()=>this.sentInputs+this.sentLegacyMoves>before&&
+      Math.abs(Math.atan2(Math.sin(this.lastInputYaw-yaw),Math.cos(this.lastInputYaw-yaw)))<.02&&
+      Math.abs(this.lastInputPitch-pitch)<.02&&this.lastSneak===sneak,900,signal);
+    else{this._sendLook?.();await sleep(80);}
+    // Legacy-movement peers do not receive the auth-input sneak flags.
+    if(require('./movement-wire').mode(this)==='legacy'&&sneak!==wasSneaking){
+     const position={x:0,y:0,z:0};
+     this.client.queue('player_action',{runtime_entity_id:BigInt(this._runtimeEntityId),
+      action:sneak?'start_sneak':'stop_sneak',position,result_position:position,face:0});
+    }
+    orient?.();hand.flush(this);
    }
   if(signal?.aborted)throw Error('停止');if(this.handUse)throw require('../../model/inventory/items/item-use').busy();if(this.name(this.items[this.quickBarSlot])!==item.name)throw Error('設置アイテムが手から変わりました');if(options.builder){const current=this.blockAt(support.position);if(!current||current.stateId!==support.stateId||!air(this.blockAt(target)))throw Error('設置直前にブロックが変化しました');}options.beforeSend?.();const packet=useItem(this,'click_block',support.position,face,support.stateId);
   if(face>=2&&Number.isFinite(options.clickHeight))packet.transaction.transaction_data.click_pos.y=options.clickHeight;

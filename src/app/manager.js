@@ -53,7 +53,7 @@ class Manager{
 
  requestConnection(id,options={}){
   this.targets(String(id));if(this.shuttingDown||this.destroyed)throw Error('終了処理中です');
-  if(this.realm(id)==='ign'&&!process.env.IGN_HOST?.trim()&&!this.store.bot(id).customEndpoint)throw Error('IGN_HOSTを設定してください');this.connectionKeeper?.wanted(id,true);this.connectionKeeper?.cancel(id);
+  if(this.realm(id)==='ign'&&!process.env.IGN_HOST?.trim()&&!this.store.bot(id).customEndpoint)throw Error('IGN_HOSTを設定してください');this.connectionKeeper?.wanted(id,true);if(options.automaticReconnect)this.connectionKeeper?.cancel(id);else this.connectionKeeper?.retry(id);
   const name=this.names.get(id),w=this.workers.get(id),pending=this.connectRequests.get(id);
   if(w&&!w.bot.ended&&w.mode!=='disconnected')return this.authentication(id);
   if(pending&&!pending.finished&&pending.name===norm(name)){const status=this.accounts.snapshot(id,name);if(!['expired','failed'].includes(status.state))return this.authentication(id);pending.cancelled=true;}

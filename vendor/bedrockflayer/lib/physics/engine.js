@@ -165,6 +165,11 @@ function _simulateTick(bot) {
     }
 
     const entity = bot.entity
+    const look=bot.combatLook
+    if(look&&look.epoch===bot.positionEpoch&&look.owner===bot.actionHandBusy&&!manual){
+        entity.headYaw=entity.yaw=look.yaw
+        entity.pitch=look.pitch
+    }
     markPhysics(bot, 'normal', escapingWater ? '水中避難・通常物理' : '通常の重力・衝突処理')
     const cs = bot.controlState
 
@@ -405,6 +410,12 @@ function _sendPositionPacket(bot, inputX, inputZ) {
 
     const entity = bot.entity
     const cs = bot.controlState
+    const look=bot.combatLook
+    if(look&&look.epoch===bot.positionEpoch&&look.owner===bot.actionHandBusy&&!bot.pilotApply){
+        bot.lookAt(look.point,false)
+        look.yaw=entity.yaw
+        look.pitch=entity.pitch
+    }
 
     // Anti uses a collision-checked logical pose but still needs the same
     // camera-relative input as ordinary walking. Sending "forward" while the

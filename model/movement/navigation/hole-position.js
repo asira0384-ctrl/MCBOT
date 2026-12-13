@@ -57,11 +57,12 @@ class HolePosition{
   this.ownsInput=false;
   const bot=this.runtime.bot;
   if(bot.pilotApply||this.runtime.travel.route||this.runtime.travel.flight)return;
-  if(this.step){this.runtime.travel.stopFollowing();this.step=null;}
+  if(this.runtime.travel.following?.kind==='position-step')this.runtime.travel.stopFollowing();
+  this.step=null;
   if(this.runtime.travel.following)return;
   bot.desiredMoveWorld=null;bot.desiredMoveSpeed=undefined;bot.setControlState('forward',false);
  }
- motion(enemy){
+ motion(enemy,{pursue=false}={}){
   const r=this.runtime,b=r.bot,s=r.worker.state.desktopSettings||{},now=Date.now();
   const from=b.entity.position, cell=from.floored();
   const hit=this.health!==undefined&&b.health<this.health;
@@ -75,8 +76,11 @@ class HolePosition{
       (tacticalTrigger(s.TacticalStep,'KnockbackTrigger')&&now-(this.knockbackAt||0)<1200);
   const unavailable=b.settling||now<(r.travel.blockFlightUntil||0)||r.paused||r.travel.route||r.travel.flight||r.travel.embed||r.pendingMove||b.pilotApply||b.handUse||b.actionHandBusy||b.urgentOffhandPending||!b.entity.onGround&&!this.plan||b.collisionState?.held;
   if(unavailable){this.plan=null;this.release();this.status={phase:'waiting',reason:'movement_or_hand_busy'};return false;}
-  // Pursuit owns movement while no attack path is usable; WallHold/AutoHole must not pull the bot back mid-chase.
-  if(enemy&&r.chaseActive?.(enemy)){this.plan=null;this.release();this.status={phase:'waiting',reason:'chasing_enemy'};return false;}
+  if(pursue&&!threatened){
+   this.cancel();
+   this.status={phase:'released',reason:'combat_pursuit'};
+   return false;
+  }
   if(this.plan&&(this.plan.dimension!==b.dimensionId||this.plan.generation!==b.worldGeneration||now>=this.plan.expires||
       !s[this.plan.feature]?.enabled||from.distanceTo(this.plan.goal)>this.plan.range||
       !hardHole(b,this.plan.goal.floored()))){this.plan=null;this.release();}
@@ -101,7 +105,7 @@ class HolePosition{
    if(!navigation.pass(b,next.position)){this.plan=null;this.release();return false;}
    if(!this.ownsInput){r.travel.stopFollowing();this.ownsInput=true;}
    this.step??={goal:next.position.offset(.5,0,.5),action:next.action,origin:cell,dimension:b.dimensionId,at:now,progressAt:now};
-   r.travel.driveStep(this.step);
+   r.travel.driveStep(this.step,{positioning:true});
    if(this.step.error||now-this.step.progressAt>1200){this.plan=null;this.release();return false;}
    this.status={phase:'walking',mode:this.plan.feature,goal:{...this.plan.goal}};
    return true;
