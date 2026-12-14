@@ -35,7 +35,7 @@ const catalog={
  AutoEmote:{group:'Misc',settings:[R('Interval',10,1,120)]},
  SkinStealer:{group:'Misc',settings:[T('Player')]}
 };
-const runtimeFields={'Reach':['range',2,6],'Attack Delay':['attackDelay',0,1000],'Place Delay':['crystalPlaceDelay',0,1000],'Break Delay':['crystalBreakDelay',0,1000],'PlaceRange':['crystalPlaceRange',2,8],'BreakRange':['crystalBreakRange',2,8],'Depth':['burrowDepth',.05,.8],'Horizontal':['velocityHorizontal',0,100],'Vertical':['velocityVertical',0,100]};
+const runtimeFields={'Reach':['range',2,6],'Attack Delay':['attackDelay',0,1000],'Place Delay':['crystalPlaceDelay',0,1000],'Break Delay':['crystalBreakDelay',0,1000],'PlaceRange':['crystalPlaceRange',2,8],'BreakRange':['crystalBreakRange',2,6],'Depth':['burrowDepth',.05,.8],'Horizontal':['velocityHorizontal',0,100],'Vertical':['velocityVertical',0,100]};
 const allowedRuntime={KillAura:['Reach','Attack Delay'],CrystalAura:['Reach','Place Delay','Break Delay','PlaceRange','BreakRange'],PistonCrystal:['Reach'],AntiCrystal:['Depth'],Velocity:['Horizontal','Vertical']};
 
 catalog.CrystalAura.settings.push(E('Swap','Silent',['Silent','Switch']));
@@ -57,7 +57,7 @@ for(const [name,cmd,key,settings]of [
 catalog.Speed.key=null;catalog.Timer.key=null;
 catalog.ElytraFly={group:'Movement',settings:[E('Dimension','overworld',['overworld','nether','end']),T('X','0'),T('Y','80'),T('Z','0'),R('Horizontal',1.5,.01,3,.01),R('Vertical',.7,.01,1.5,.01)]};
 
-catalog.ChatSuffix={group:'Chat',settings:[T('Suffix',' | Asira'),B('Fancy Text',false),B('Green Text',false),B('Random Text',false),R('Min Length',4,1,24),R('Max Length',8,1,24),B('Private Chat',false)]};
+catalog.ChatSuffix={group:'Chat',settings:[T('Suffix',' | Lumis'),B('Fancy Text',false),B('Green Text',false),B('Random Text',false),R('Min Length',4,1,24),R('Max Length',8,1,24),B('Private Chat',false)]};
 const spamFields=[T('Messages'),R('Interval',1,.1,120,.1),B('Random Interval',false),R('Max Interval',2,.1,120,.1),B('Random Text',false),B('Random Only',false),R('Random Length',6,1,180)];
 catalog.Spam={group:'Chat',settings:spamFields};
 catalog.TellSpam={group:'Chat',settings:[T('Player'),...spamFields]};

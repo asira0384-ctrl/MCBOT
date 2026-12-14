@@ -63,16 +63,23 @@ async function handle(m,w,p,chat){
  else if((a=/^記憶\s+(.+)$/.exec(q)))cfg.notes=[...cfg.notes,a[1]].slice(-30);
  else if((a=/^採掘\s+(-?\d+\s+-?\d+\s+-?\d+\s+-?\d+)$/.exec(q))){await m.execute(String(w.id),'area '+a[1]);say(await m.execute(String(w.id),'start'));return true;}
  else if((a=/^攻撃許可\s+@(.+)$/.exec(q))){say(await m.execute(String(w.id),'enemy add '+a[1]));return true;}
- else {const cmd=await require('../../../src/shared/intent')(q);if(!cmd){say('対象や操作を特定できんかった。例：すべてのBotを @asira0384 のスキンにして');return true;}say(await m.execute(target,cmd,'game'));return true;}
+ else {say('管理用の定型コマンドを入力してください。質問は !ai で受け付けます。');return true;}
  m.store.save();say('保存したで。');return true;
  }
  if(!q){say('例：!ai いまなにしてる？ / !ai 天気 Osaka');return true;}
  if(/天気|予報/.test(q)){const city=q.match(/(?:天気|予報)\s+([^？?]+)$/)?.[1]||q.match(/^(.+?)の(?:今日の)?天気/)?.[1];say(await weather(city&&city!=='今日'?city:cfg.city||process.env.AI_WEATHER_CITY||'Tokyo'));return true;}
  const status=w.running?'採掘中。'+(w.miner?.state||'')+(w.missing?' / '+w.missing:''):w.runtime?.circle?'今は '+w.runtime.circle.name+' の周りで円を作ってるで。':w.bot.dead?'今はリスポーン待ちやで。':w.missing?'今は '+w.missing+' を待ってるで。':w.mode==='stopped'||w.mode==='dead'?'今は待機中やで。採掘はしてないで。':'今は '+(w.runtime?.travel?.waiting||w.mode)+'。';
  if(/何して|なにして|何をして|なにをして|状態/.test(q)){say(status);return true;}
- if(!lumis.configured()){say('Lumis APIの接続先とキーを管理者が設定してな。');return true;}
- const out=await lumis.complete([{role:'system',content:lumis.knowledge+'\n現在の状態: '+status+'\n管理者メモ: '+(cfg.notes||[]).join(' / ')},{role:'user',content:q}]);
- debug(m,w.id,'API','Lumisの回答を受信');say(out);
- }catch(e){debug(m,w.id,'エラー',e?.providerStatus?'HTTP '+e.providerStatus:e?.name==='TimeoutError'?'通信タイムアウト':training?'管理操作失敗':'通信・応答の読み取り失敗');say(training?'設定または実行に失敗したで。対象と採掘設定を確認してな。':'今は情報を取得できんかった。少し待ってな。');}return true;
+ const assistant=require('./chat-mode');
+ const user=profile?.xuid||norm(chat.name);
+ const web=/^(?:web|検索)\s+/iu.test(q);
+ const out=await assistant.answer(m,'game:'+scope+':'+user,web?q.replace(/^(?:web|検索)\s+/iu,''):q,{web,short:true});
+ debug(m,w.id,'API','LumisAIの回答を受信');const source=out.sources?.[0]?.url;
+ if(source){
+  const reference=source.length<=120?source:new URL(source).origin;
+  say(out.text.slice(0,Math.max(30,176-reference.length))+' '+reference);
+ }else say(out.text);
+
+ }catch(e){debug(m,w.id,'エラー',e?.providerStatus?'HTTP '+e.providerStatus:e?.name==='TimeoutError'?'通信タイムアウト':training?'管理操作失敗':'通信・応答の読み取り失敗');say(training?'管理操作に失敗しました。':e?.status===429||e?.status===503?e.message:'LumisAIの回答を取得できませんでした。');}return true;
 }
 module.exports={handle,reply,settings,configure,debug};

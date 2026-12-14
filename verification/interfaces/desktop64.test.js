@@ -9,8 +9,31 @@ test('Pop bypasses background retry and equipment tail; in-flight request is not
 test('Packet disabled never sends swap and normal mode closes after confirmed swap',async t=>{const f=totemFixture(t);f.r.config.offhandPacket=false;f.b.emit('totemUsed');assert(!f.b.urgentOffhandPending);assert.equal(f.u.request(),undefined);await new Promise(setImmediate);assert.equal(f.swaps,0);f.r.config.offhandPacket=true;f.r.config.offhandSpam=false;const task=f.u.request();f.resolve();await task;assert.equal(f.swaps,1);assert.equal(f.b.closes,1);});
 test('AI short aliases do not match unrelated words and questions never toggle',()=>{assert.equal(assistant.moduleFor('NotificationをONにして'),'Notification');assert.equal(assistant.moduleFor('PAをONにして'),'PistonCrystal');assert.equal(assistant.moduleFor('opacityを教えて'),null);assert.equal(assistant.requestedToggle('KillAuraをONにするには？'),null);assert.equal(assistant.requestedToggle('KillAuraをONにして'),true);assert.equal(assistant.requestedToggle('KillAuraをOFFにして'),false);});
 function aiFixture(){const states=new Map(),calls=[],m={names:new Map([[1,'One'],[2,'Two']]),workers:new Map(),realm:()=> 'ign',store:{data:{},bot:id=>{if(!states.has(id))states.set(id,{});return states.get(id);},save(){}},execute:async(id,line)=>{calls.push({id,line});return 'ok';}};const w={manager:m,targets:t=>t==='all'?[1,2]:[Number(t)],requireOwner(){}};return{w,m,calls};}
-test('AI explicit bot toggle applies only selected target; no API key needed for local shader',async()=>{const{w,calls}=aiFixture();const r=await assistant.chat(w,{}, {target:'2',message:'KillAuraをONにして'});assert.equal(r.ok,true);assert.deepEqual(calls.map(c=>c.id),['2']);assert.equal(calls[0].line,'killaura on');const local=await assistant.chat(w,{}, {target:'all',message:'ShaderをONにして'});assert.equal(local.actions[0].values.Shader,true);});
-test('AI recommendations cannot apply model actions; explicit GUI edit filters login/account actions',async t=>{const{w}=aiFixture();const old=process.env.GEMINI_API_KEY;process.env.GEMINI_API_KEY='test-only';t.after(()=>{if(old===undefined)delete process.env.GEMINI_API_KEY;else process.env.GEMINI_API_KEY=old;});t.mock.method(globalThis,'fetch',async()=>({ok:true,json:async()=>({candidates:[{content:{parts:[{text:JSON.stringify({reply:'設定案',actions:[{module:'ClickGUI',values:{Shader:true}},{module:'Login',values:{Password:'bad'}}]})}]}}]})}));const a=await assistant.chat(w,{}, {target:'all',message:'おすすめ設定を教えて'});assert.deepEqual(a.actions,[]);const b=await assistant.chat(w,{}, {target:'all',message:'おすすめのGUI設定を適用して'});assert.deepEqual(b.actions,[{module:'ClickGUI',values:{Shader:true}}]);});
+test('LumisAI leaves bot and local GUI settings untouched without an API key',async()=>{
+ const {w,calls}=aiFixture();
+ w.env={};
+ for(const message of ['KillAuraをONにして','ShaderをONにして']){
+  const result=await assistant.chat(w,{owner:'operator'},{target:'2',message});
+  assert.equal(result.ok,true);
+  assert.deepEqual(result.actions,[]);
+ }
+ assert.deepEqual(calls,[]);
+});
+test('LumisAI does not execute actions embedded in a provider response or upload the GUI',async t=>{
+ const {w,calls}=aiFixture();
+ w.env={LUMIS_API_KEY:'test-key',LUMIS_API_URL:'https://example.invalid/v1/chat/completions'};
+ let sent;
+ const reply=JSON.stringify({reply:'設定案',actions:[{module:'ClickGUI',values:{Shader:true}}]});
+ t.mock.method(globalThis,'fetch',async(_,options)=>{
+  sent=JSON.parse(options.body);
+  return new Response(JSON.stringify({choices:[{message:{content:reply}}]}),{headers:{'Content-Type':'application/json'}});
+ });
+ const result=await assistant.chat(w,{owner:'operator'},{target:'2',message:'設定を適用して',gui:{privateKey:'PRIVATE'}});
+ assert.deepEqual(result.actions,[]);
+ assert.deepEqual(calls,[]);
+ assert(!JSON.stringify(sent).includes('PRIVATE'));
+ assert.equal(result.reply,reply);
+});
 test('Rotation Delay waits before completion and cancellation aborts it',async t=>{const{CrystalCombat}=require('../../model/combat/crystalaura/combat'),controller=new AbortController();let calls=0;const c=new CrystalCombat({bot:{lookAt(){calls++;}},config:{rotateCA:true,rotateDelayCA:50}});const at=Date.now();await c.rotate(c.bot,{x:0,y:0,z:0},false);assert(Date.now()-at>=40);assert.equal(calls,1);const task=c.rotate(c.bot,{x:0,y:0,z:0},false,false,controller.signal);controller.abort();await assert.rejects(task);});
 
 test('zero Offhand interval schedules next confirmed swap without waiting for pulse',async t=>{const f=totemFixture(t),swap=f.b.swapContainer;let calls=0;f.b.swapContainer=async(...args)=>{calls++;if(calls===2)f.r.config.offhandSpam=false;return swap(...args);};const task=f.u.request();f.resolve();await task;await new Promise(setImmediate);assert.equal(calls,2);});

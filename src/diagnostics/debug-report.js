@@ -51,6 +51,6 @@ function report(manager,ids){
   }
   return row;
  });
- return {format:'asira-debug-v1',build:'7.25',repairRevision:'R5',chatRevision:'fleet-2',chatRequests:(manager.chatRequestsLog||[]).map(row=>({...row,results:row.results.filter(r=>ids.includes(r.id))})).filter(row=>row.results.length),processCrash:clean(require('./join-journal').crash(manager.store)),dependencies:{bedrockProtocol:require('bedrock-protocol/package.json').version,minecraftData:require('minecraft-data/package.json').version,prismarineChunk:require('prismarine-chunk/package.json').version},generatedAt:new Date().toISOString(),summary:{selected:rows.length,connected:rows.filter(r=>r.connected).length,mining:rows.filter(r=>r.running).length},bots:rows};
+ return {format:'asira-debug-v1',product:'LumisBot',productVersion:require('../../package.json').version,build:'7.25',repairRevision:'R5',chatRevision:'fleet-2',chatRequests:(manager.chatRequestsLog||[]).map(row=>({...row,results:row.results.filter(r=>ids.includes(r.id))})).filter(row=>row.results.length),processCrash:clean(require('./join-journal').crash(manager.store)),dependencies:{bedrockProtocol:require('bedrock-protocol/package.json').version,minecraftData:require('minecraft-data/package.json').version,prismarineChunk:require('prismarine-chunk/package.json').version},generatedAt:new Date().toISOString(),summary:{selected:rows.length,connected:rows.filter(r=>r.connected).length,mining:rows.filter(r=>r.running).length},bots:rows};
 }
 module.exports={report,clean};

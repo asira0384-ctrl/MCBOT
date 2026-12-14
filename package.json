@@ -1,8 +1,8 @@
 {
-  "name": "asira-clear-bot",
-  "version": "0.3.25",
+  "name": "lumisbot",
+  "version": "0.3.26",
   "private": true,
-  "description": "Bedrock terraforming bots with owner-only Discord control",
+  "description": "LumisBot management for Minecraft Bedrock",
   "main": "src/index.js",
   "scripts": {
     "start": "node src/index.js",

@@ -899,6 +899,7 @@ class Runtime {
       if (enemy) this.engagedAt = Date.now();
       this.combatWaiting = low ? '敵から離れながら回復を優先' : enemy ? `敵: ${enemy.name}` : this.config.attackAll ? '30ブロック以内に攻撃対象がいません' : '登録した敵・援護対象が検知範囲にいません';
       if (enemy && !this.travel.route && !this.followingOwnsMovement()) return;
+      if (await require('../../model/world/survey/survey').service(this,signal)) return;
       if (!this.travel.route && this.follower.config.enabled) {
         await this.follower.work(signal);
         return;

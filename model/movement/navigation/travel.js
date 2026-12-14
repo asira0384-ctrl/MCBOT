@@ -36,8 +36,9 @@ class Travel{
  }
  command(mode,dim,x,y,z){const goal=validateGoal(mode,dim,x,y,z);this.cancel(false);this.route={...goal,portal:null,enteredAt:0};this.waiting='移動準備';}
  glide(on){if(this.bot.gliding===on)return;this.bot.gliding=on;require('../../../src/bedrock/session').action(this.bot,on?'start_glide':'stop_glide');}
- cancel(land=true,{preserveAnti=false}={}){this.groundPlan=null;this.floorEscape=null;this.bot.straightTimerActive=false;this.stopFollowing();this.bot.clearControlStates?.();this.bot.controlState.forward=false;this.route=null;if(!preserveAnti)this.unbury();this.waiting='';if(this.flight&&land){const floor=landingFloor(this.bot,this.bot.entity.position,16);if(floor){this.flight={goal:floor,landing:true};this.waiting='着地中';return;}this.flight={goal:this.bot.entity.position.clone(),paused:true};this.waiting='着地点が未受信・飛行待機';return;}this.flight=null;if(this.bot.gliding)this.glide(false);}
+ cancel(land=true,{preserveAnti=false}={}){if(this.surveyFlight)require('../../world/survey/flight').finish(this,'別の移動操作で停止');this.groundPlan=null;this.floorEscape=null;this.bot.straightTimerActive=false;this.stopFollowing();this.bot.clearControlStates?.();this.bot.controlState.forward=false;this.route=null;if(!preserveAnti)this.unbury();this.waiting='';if(this.flight&&land){const floor=landingFloor(this.bot,this.bot.entity.position,16);if(floor){this.flight={goal:floor,landing:true};this.waiting='着地中';return;}this.flight={goal:this.bot.entity.position.clone(),paused:true};this.waiting='着地点が未受信・飛行待機';return;}this.flight=null;if(this.bot.gliding)this.glide(false);}
  rollback(){
+  if(this.surveyFlight)require('../../world/survey/flight').finish(this,'位置補正を受信');
   this.bot.desiredMoveWorld=null;
   if(this.walking)this.walking.error='位置補正のため経路を再計算します';
   if(this.following)this.lastRejectedRoute={destination:this.following.destination,stopRadius:this.following.stopRadius,until:Date.now()+700};
@@ -321,6 +322,7 @@ class Travel{
    if(air(b.blockAt(block.position))&&w.owned(block.position)?.kind==='scaffold')w.removeOwned(block.position);this.collisionRecovery={phase:'recheck',at:Date.now()};}catch(e){if(signal?.aborted)throw e;this.collisionRecovery={phase:'retry',reason:e.message,at:Date.now()};this.collisionRetryAt=Date.now()+2000;}finally{if(existing===undefined)w.manager.claims.delete(claim);}return true;
  }
  step(){const b=this.bot;b.straightTimerActive=false;if(!b.connected||b.dead)return false;
+  if(this.surveyFlight)return require('../../world/survey/flight').step(this);
   if(this.floorEscape){const escape=this.floorEscape;if(Date.now()-escape.at>750||escape.expires&&Date.now()>=escape.expires){this.floorEscape=null;b.setControlState('jump',false);return false;}
    const result=require('../../../vendor/bedrockflayer/lib/physics/collision').moveEntity(b,b.entity,new Vec3(0,escape.velocity,0),.6,1.8);
    b.entity.position=new Vec3(result.position.x,result.position.y,result.position.z);b.entity.velocity=new Vec3(0,result.velocity.y,0);b.entity.onGround=false;b.setControlState('jump',true);escape.velocity=(escape.velocity-.08)*.98;
@@ -403,19 +405,21 @@ class Travel{
   if(r.mode==='fly'){if(!b.terrainEstablished&&!b.entity.onGround){this.waiting='飛行開始前の足場確認待ち';return;}if(r.mode==='fly'){if(b.name(b.armor[1])!=='elytra'){await wear(b,{armor:true,totem:true,elytra:true},signal);if(b.name(b.armor[1])!=='elytra')throw Error('エリトラを補給してください');}if(b.damage(b.armor[1])>=422)throw Error('エリトラの耐久が少なくなりました');}if(!this.flight){this.flight={goal:r.destination.clone(),landing:false,jetpack:false,holdGlide:true};if(b.dimensionId===0&&Math.abs(b.entity.position.x)<=512&&Math.abs(b.entity.position.z)<=512){const roof=require('./roof').ceiling(b,b.entity.position);if(roof&&Math.hypot(r.destination.x-b.entity.position.x,r.destination.z-b.entity.position.z)>24)this.flight.roof=new(require('./roof').RoofNavigator)(b,r.destination,roof,sweptClear,.3+(this.runtime.config.flightClearance??1));}}this.waiting=this.flight.paused?this.waiting:r.mode==='jetpack'?'Jetpack移動中':'エリトラ移動中';return;}
   this.waiting=r.mode==='dig'?'採掘しながら移動中':'徒歩移動中';await this.walk(r.destination,r.mode,signal);
  }
- async walk(destination,mode,signal,{until,allowScaffold=true,minY=-64,maxDrop=this.dropLimit(),partialProgress=false}={}){const b=this.bot,p=b.entity.position,dx=destination.x-p.x,dz=destination.z-p.z;
+ async walk(destination,mode,signal,{until,allowScaffold=true,minY=-64,maxDrop=this.dropLimit(),partialProgress=false,area=null}={}){const b=this.bot,p=b.entity.position,dx=destination.x-p.x,dz=destination.z-p.z;
   if(this.runtime.worker.running||this.runtime.worker.cleanupRequested)minY=Math.max(minY,Math.min(p.floored().y,this.runtime.worker.state.floor+1));
   if(destination.y<minY)throw Object.assign(Error('指定床より低い経路を除外しました'),{code:'PATH_WAIT'});
   if(until?.()||p.distanceTo(destination)<.22){this.stopFollowing();return;}
   if(p.floored().equals(destination.floored())&&require('./navigation').pass(b,destination.floored())){await this.moveStep(destination,'walk',signal,until);return;}
-  const state=this.runtime.worker.state,stocked=allowScaffold&&state.scaffoldEnabled!==false&&(b.list?.().find(i=>i.name===state.scaffold)||b.list?.().find(i=>['cobblestone','stone','dirt','obsidian','slime','slime_block'].includes(i.name)));
-  maxDrop=Math.max(0,Math.min(this.dropLimit(),Number(maxDrop)||0));const signature=JSON.stringify([b.dimensionId,destination.x,destination.y,destination.z,mode,minY,maxDrop,partialProgress,this.lavaAllowed(),stocked?.name,state.floor,this.runtime.worker.running,this.runtime.worker.miner?.layer,state.miningFilter]);
+  const state=this.runtime.worker.state,stocked=!area&&allowScaffold&&state.scaffoldEnabled!==false&&(b.list?.().find(i=>i.name===state.scaffold)||b.list?.().find(i=>['cobblestone','stone','dirt','obsidian','slime','slime_block'].includes(i.name)));
+  maxDrop=Math.max(0,Math.min(this.dropLimit(),Number(maxDrop)||0));const signature=JSON.stringify([b.dimensionId,destination.x,destination.y,destination.z,mode,minY,maxDrop,partialProgress,area,this.lavaAllowed(),stocked?.name,state.floor,this.runtime.worker.running,this.runtime.worker.miner?.layer,state.miningFilter]);
   let plan=this.groundPlan;if(plan?.signature!==signature||Date.now()-plan.at>15000)plan=null;
   if(plan){while(plan.path.length&&(['swim','lava'].includes(plan.path[0].action)?Math.hypot(b.entity.position.x-plan.path[0].position.x-.5,b.entity.position.z-plan.path[0].position.z-.5):b.entity.position.distanceTo(plan.path[0].position.offset(.5,0,.5)))<.28)plan.path.shift();const first=plan.path[0];if(first&&!['dig','pillar'].includes(first.action)&&!require('./navigation').pass(b,first.position,this.lavaAllowed()))plan=null;}
   if(!plan||!plan.path.length){
    const origin=p.clone(),dimension=b.dimensionId,epoch=b.positionEpoch,route=this.route;
    const path=await require('./navigation').groundPathAsync(b,origin,destination,
-    this.groundOptions({block:stocked,dig:mode==='dig',minY,maxDrop,signal}));
+    this.groundOptions({block:stocked,dig:mode==='dig',minY,maxDrop,signal,
+     ...(area ? {allowLava:false,bridgeLava:false,jumpGaps:false,blocked:(a,c)=>this.edgeBlocked(a,c)||
+      c.x<area.x1||c.x>area.x2||c.z<area.z1||c.z>area.z2} : {})}));
    if(signal?.aborted)throw Error('停止');
    if(b.dimensionId!==dimension||b.positionEpoch!==epoch||this.route!==route||b.entity.position.distanceTo(origin)>1){
     this.recordMovement('replan','route_origin_changed',destination);

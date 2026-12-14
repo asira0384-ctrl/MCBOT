@@ -79,7 +79,7 @@ class ControlPanel{
   if(i.customId===CID+'open'){await i.deferReply({flags:MessageFlags.Ephemeral});await this.create(i);return true;}
   const modal=i.isModalSubmit?.(),parts=i.customId.slice(CID.length).split(':'),id=modal?parts[2]:i.message?.id,s=this.sessions.get(id);if(!s||s.actorId&&s.actorId!==i.user.id){await i.reply({content:'/panel をもう一度開いてください。',flags:MessageFlags.Ephemeral});return true;}s.updatedAt=Date.now();
   try{
-   if(['admin-add','admin-remove'].includes(parts[1])&&i.user.id!==this.owner)throw Error('管理者の登録・解除はAsira本人だけが行えます');
+   if(['admin-add','admin-remove'].includes(parts[1])&&i.user.id!==this.owner)throw Error('管理者の登録・解除は所有者だけが行えます');
    if(parts[0]==='form'){await i.showModal(this.modal(id,s,parts[1]));return true;}
    if(['auth','reauth','view','report','messages','enemy-list','admin-list','stats'].includes(parts[0])){await i.deferReply({flags:MessageFlags.Ephemeral});let result;
     if(parts[0]==='report'){await i.editReply({content:'停止理由・地形・直近の移動記録を含む状態レポートです。動かない操作を試した直後のファイルを確認してください。',files:[{attachment:Buffer.from(JSON.stringify(this.diagnostic(s),null,2)),name:'bot-report.json'}],allowedMentions:{parse:[]}});return true;}

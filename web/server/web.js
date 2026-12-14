@@ -27,9 +27,10 @@ async function body(req,limit=8192){
 }
 class WebControl{
  constructor(manager,options={}){
-  this.manager=manager;this.owner=String(options.owner||OWNER);this.env=options.env||process.env;this.now=options.now||Date.now;this.enabled=this.env.WEB_ENABLED!=='false';this.ready=options.ready||(()=>true);
+  this.manager=manager;this.owner=String(options.owner||OWNER);this.env=options.env||process.env;this.now=options.now||Date.now;this.enabled=this.env.WEB_ENABLED!=='false';this.ready=options.ready||(()=>true);this.browserWithDevice=this.enabled&&this.env.WEB_BROWSER_ENABLED==='true';
   this.loginTTL=options.loginTTL||120000;this.sessionTTL=options.sessionTTL||30*24*3600000;
-  this.base=baseURL('https://mcbot-asira.up.railway.app');
+  const railwayURL=this.env.RAILWAY_PUBLIC_DOMAIN?'https://'+this.env.RAILWAY_PUBLIC_DOMAIN:'';
+  this.base=baseURL(this.env.WEB_BASE_URL||manager.store.data.webBaseURL||railwayURL||'https://mcbot-asira.up.railway.app');
   this.discordLogin=new(require('./discord-login').DiscordLogin)(this,options.fetch);this.codes=new Map();this.sessions=new Map();this.attempts=new Map();this.events=new Set();this.closed=false;this.audit=[];this.requests=new Map();this.viewAt=new Map();
   const directory=path.join(__dirname,'..');this.assets=new Map([
    ['/nocturne',{type:'text/html; charset=utf-8',buffer:fs.readFileSync(path.join(directory,'nocturne.html'))}],
@@ -40,6 +41,7 @@ class WebControl{
    ['/',{type:'text/html; charset=utf-8',buffer:fs.readFileSync(path.join(directory,'nocturne.html'))}],
    ['/assets/app.css',{type:'text/css; charset=utf-8',buffer:fs.readFileSync(path.join(directory,'app.css'))}],
    ['/assets/ui-state.js',{type:'text/javascript; charset=utf-8',buffer:fs.readFileSync(path.join(directory,'ui-state.js'))}],
+   ...['lumis-map.js','lumis-chat.js','lumis.css'].map(name=>['/assets/'+name,{type:name.endsWith('.css')?'text/css; charset=utf-8':'text/javascript; charset=utf-8',buffer:fs.readFileSync(path.join(directory,name))}]),
    ['/assets/map.js',{type:'text/javascript; charset=utf-8',buffer:fs.readFileSync(path.join(directory,'map.js'))}],
    ['/assets/classic.png',{type:'image/png',buffer:fs.readFileSync(path.join(directory,'classic.png'))}],
    ['/assets/desk.js',{type:'text/javascript; charset=utf-8',buffer:fs.readFileSync(path.join(directory,'desk.js'))}],
@@ -47,19 +49,19 @@ class WebControl{
    ['/favicon.svg',{type:'image/svg+xml',buffer:fs.readFileSync(path.join(directory,'favicon.svg'))}]
   ]);
   this.sessionRepository=new(require('./web-sessions').WebSessions)(manager.store,this.owner,this.now);
-  for(const v of this.sessionRepository.rows())if(v.owner===this.owner&&this.isAllowed(v.discordId||v.owner)&&/^[a-f0-9]{64}$/.test(v.key)&&v.expires>this.now()&&typeof v.csrf==='string')this.sessions.set(v.key,{csrf:v.csrf,expires:v.expires,label:String(v.label||'Asira').slice(0,80),owner:this.owner,discordId:v.discordId||v.owner,profile:v.profile||null});
+  for(const v of this.sessionRepository.rows())if(v.owner===this.owner&&this.isAllowed(v.discordId||v.owner)&&/^[a-f0-9]{64}$/.test(v.key)&&v.expires>this.now()&&typeof v.csrf==='string')this.sessions.set(v.key,{csrf:v.csrf,expires:v.expires,label:String(v.label||'Lumis').slice(0,80),owner:this.owner,discordId:v.discordId||v.owner,profile:v.profile||null,discordOAuth:v.discordOAuth===true});
   this.manager.stateSubscribers??=new Set();this.onStateChange=()=>this.requestPump();this.manager.stateSubscribers.add(this.onStateChange);this.timer=setInterval(()=>this.pump(),1000);this.timer.unref?.();
  }
  isAllowed(id){return require('./discord-login').permitted(this.manager.store,String(id),this.owner);}
  publicProfile(session){return session.profile||{id:session.discordId||this.owner,name:session.label,username:session.label,avatar:null};}
  createSession(req,res,user){for(const [key,s]of this.sessions)if(s.expires<=this.now())this.sessions.delete(key);if(this.sessions.size>=60)this.sessions.delete(this.sessions.keys().next().value);const token=random(),session={csrf:random(),expires:this.now()+this.sessionTTL,label:user.name,owner:this.owner,discordId:user.id,profile:user};this.sessions.set(digest(token),session);this.persistSessions();const old=res.getHeader('Set-Cookie');res.setHeader('Set-Cookie',[...(old?[].concat(old):[]),this.cookie(req,token,this.sessionTTL/1000)]);return session;}
- requireOwner(session){if((session.discordId||session.owner)!==this.owner)throw fail(403,'この操作はAsira本人専用です');}
+ requireOwner(session){if((session.discordId||session.owner)!==this.owner)throw fail(403,'この操作は所有者本人専用です');}
  persistSessions(revocations=[]){const rows=[...this.sessions].slice(-60).map(([key,s])=>({key,csrf:s.csrf,expires:s.expires,label:s.label,owner:this.owner,discordId:s.discordId||this.owner,profile:s.profile||null,discordOAuth:s.discordOAuth===true}));this.manager.store.data.webSessions=this.sessionRepository.save(rows,revocations);this.manager.store.save();}
  configureURL(actor,value){if(String(actor)!==this.owner)throw fail(403,'本人のみ設定できます');this.base=baseURL(value);this.manager.store.data.webBaseURL=this.base;this.manager.store.save();return this.base;}
- issueLogin(actor,label='Asira',discordUser){
+ issueLogin(actor,label='Lumis',discordUser){
   if(this.closed)throw Error('再起動中です。少し待ってください');
   if(!this.enabled)throw Error('Web管理はOFFです。WEB_ENABLED=falseを解除してください');
-  const id=String(actor);if(!this.isAllowed(id))throw fail(403,'AsiraからWebとパネルの利用を許可されていません');
+  const id=String(actor);if(!this.isAllowed(id))throw fail(403,'所有者からWebとパネルの利用を許可されていません');
   if(!this.base)throw Error('RailwayでGenerate Domainを実行してから /web url:https://取得したドメイン を実行してください');
   const alphabet='ABCDEFGHJKLMNPQRSTUVWXYZ23456789',code=[...crypto.randomBytes(12)].map(n=>alphabet[n&31]).join('');
   const saved=require('./access').rows(this.manager.store).find(row=>row.id===id),verified=discordUser&&String(discordUser.id)===id?discordUser:null,user=require('./discord-login').profile({id,username:verified?.username||saved?.username||label,global_name:verified?.globalName||saved?.name||label,avatar:verified?.avatar||saved?.avatar});
@@ -97,7 +99,7 @@ class WebControl{
   if(!session||session.expires<=this.now()||!this.isAllowed(session.discordId||session.owner)){this.sessions.delete(key);return null;}return {...session,key};
  }
  token(req){const cookie=String(req.headers.cookie||'').split(';').map(p=>p.trim()).find(p=>p.startsWith(COOKIE+'='));return cookie?.slice(COOKIE.length+1)||null;}
- renew(req,res,session){if(this.deviceAccess)return;if(session.expires-this.now()>this.sessionTTL*.75)return;const current=this.sessions.get(session.key);if(!current)return;current.expires=this.now()+this.sessionTTL;session.expires=current.expires;this.persistSessions();res.setHeader('Set-Cookie',this.cookie(req,this.token(req),this.sessionTTL/1000));}
+ renew(req,res,session){if(session.deviceId)return;if(session.expires-this.now()>this.sessionTTL*.75)return;const current=this.sessions.get(session.key);if(!current)return;current.expires=this.now()+this.sessionTTL;session.expires=current.expires;this.persistSessions();res.setHeader('Set-Cookie',this.cookie(req,this.token(req),this.sessionTTL/1000));}
 
  ip(req){return req.socket.remoteAddress||'local';}
  origin(req){return this.base||((req.socket.encrypted?'https':'http')+'://'+req.headers.host);}
@@ -117,14 +119,14 @@ class WebControl{
  cookie(req,value,seconds){const secure=this.origin(req).startsWith('https:');return `${COOKIE}=${value}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${seconds}; Expires=${new Date(this.now()+seconds*1000).toUTCString()}${secure?'; Secure':''}`;}
  json(res,status,value){if(res.writableEnded)return;res.writeHead(status,{'Content-Type':'application/json; charset=utf-8'});res.end(JSON.stringify(value,(_,v)=>typeof v==='bigint'?String(v):v));}
  authenticate(req){
-  if(this.deviceAccess){
+  if(this.deviceAccess&&(!this.browserWithDevice||req.headers.authorization)){
    const device=this.deviceAccess.session(req.headers.authorization);
    if(!device)throw fail(401,'端末のログインが必要です');
    const id=device.account.toLowerCase()==='asira'?this.owner:'device:'+device.deviceId;
    return {...device, discordId:id, owner:id, label:device.account,
     profile:{id,name:device.account,username:device.account,avatar:null}};
   }
-  const session=this.session(req);if(!session)throw fail(401,'Discordの /web からログインしてください');return session;}
+  const session=this.session(req);if(!session||(this.deviceAccess&&session.discordOAuth!==true))throw fail(401,'Discordでログインしてください');return session;}
  mutate(req,session){this.checkOrigin(req);if(!sameToken(req.headers['x-csrf-token'],session.csrf))throw Object.assign(fail(403,'画面の認証状態を更新しています。もう一度操作してください'),{code:'CSRF_STALE'});}
  async login(req,res){
   this.checkOrigin(req);const ip=this.ip(req),now=this.now(),previous=this.attempts.get(ip);
@@ -208,7 +210,7 @@ class WebControl{
      if(route==='audit')return this.json(res,200,{devices:access.devices(),audit:access.data.audit.slice(-150)});
      throw fail(404,'端末操作がありません');
     }
-    if(!pathname.startsWith('/api/desktop/'))throw fail(404,'このサービスはデスクトップ版専用です');
+    if((!this.browserWithDevice||req.headers.authorization)&&!pathname.startsWith('/api/desktop/'))throw fail(404,'このサービスはデスクトップ版専用です');
    }
    if(!this.deviceAccess&&!this.enabled)throw fail(404,'Web管理はOFFです');
    if(req.method==='GET'&&['/assets/items.png','/assets/items.json'].includes(pathname)){const file=path.join(__dirname,'..',pathname.endsWith('.png')?'items.png':'items.json');if(!fs.existsSync(file))throw fail(404,'アイテム画像が未配置です');res.writeHead(200,{'Content-Type':pathname.endsWith('.png')?'image/png':'application/json; charset=utf-8'});res.end(fs.readFileSync(file));return;}
@@ -222,7 +224,7 @@ class WebControl{
    if(pathname==='/api/login'&&req.method==='POST')throw fail(410,'Code sign-in has been removed. Sign in with Discord.');
    if(pathname!=='/native-approve'&&!pathname.startsWith('/api/'))throw fail(404,'ページがありません');
    const session=this.authenticate(req);
-   if(pathname==='/native-approve'&&req.method==='GET'){res.writeHead(200,{'Content-Type':'text/html; charset=utf-8'});res.end('<!doctype html><html><head><meta charset="utf-8"><link rel="stylesheet" href="/assets/native-approve.css"></head><body><main class="approval"><span class="brand">ASIRA / NATIVE ACCESS</span><section class="gatecard"><span class="badge">DISCORD VERIFIED</span><h1>Connect your desktop.</h1><p id="who">Checking your Discord account...</p><p>Allow the desktop app you just opened to sign in?</p><button id="allow" class="plain">Allow desktop sign-in</button><p id="result" role="status" aria-live="polite"></p><small>Only approve the Asira app you just opened. Return to the app after approval.</small></section></main><script src="/assets/native-approve.js" defer></script></body></html>');return;}
+   if(pathname==='/native-approve'&&req.method==='GET'){res.writeHead(200,{'Content-Type':'text/html; charset=utf-8'});res.end('<!doctype html><html><head><meta charset="utf-8"><link rel="stylesheet" href="/assets/native-approve.css"></head><body><main class="approval"><span class="brand">ASIRA / NATIVE ACCESS</span><section class="gatecard"><span class="badge">DISCORD VERIFIED</span><h1>Connect your desktop.</h1><p id="who">Checking your Discord account...</p><p>Allow the desktop app you just opened to sign in?</p><button id="allow" class="plain">Allow desktop sign-in</button><p id="result" role="status" aria-live="polite"></p><small>Only approve the LumisBot app you just opened. Return to the app after approval.</small></section></main><script src="/assets/native-approve.js" defer></script></body></html>');return;}
    if(pathname==='/api/native/identity'&&req.method==='GET'){this.json(res,200,{profile:this.publicProfile(session),csrf:session.csrf});return;}
    if(pathname==='/api/native/approve'&&req.method==='POST'){this.mutate(req,session);this.json(res,200,require('../../src/auth/native-auth').approve(this,session,await body(req,2048)));return;}
 
@@ -260,17 +262,26 @@ class WebControl{
      if(ids.length!==1)throw fail(400,'Select one bot');
      this.json(res,200,await require('../../desktop/bridge/pilot-scene').snapshot(this.manager,ids[0],url.searchParams.get('packed')==='1'));return;
     }
-    if(route==='logout'&&req.method==='POST'&&this.deviceAccess){
+    if(route==='logout'&&req.method==='POST'&&session.deviceId){
      this.mutate(req,session);this.deviceAccess.sessions.delete(session.key);
      this.json(res,200,{ok:true});return;
     }
     if(route==='catalog'&&req.method==='GET'){this.json(res,200,{catalog:require('../../desktop/bridge/desktop-modules').catalog});return;}
     if(route==='state'&&req.method==='GET'){this.renew(req,res,session);this.json(res,200,{...this.snapshot(),combatCatalogReady:true,desktopModules:require('../../desktop/bridge/desktop-modules').snapshot(this.manager),xboxFriends:Object.fromEntries([...this.manager.names.keys()].map(id=>[id,this.manager.xboxFriends.snapshot(id)])),protocolSelections:Object.fromEntries([...this.manager.names.keys()].map(id=>[id,this.manager.store.bot(id).builderVersion||""])),builderStatus:Object.fromEntries([...this.manager.names.keys()].map(id=>[id,require('../../model/world/autobuilder/builder').status(id)])),csrf:session.csrf,profile:this.publicProfile(session),isOwner:(session.discordId||session.owner)===this.owner});return;}
     if(route==='module'&&req.method==='POST'){this.mutate(req,session);const data=await body(req,65536);const result=await this.once(req,session,()=>require('../../desktop/bridge/desktop-modules').apply(this,session,data),data);this.json(res,200,{...result,desktopModules:require('../../desktop/bridge/desktop-modules').snapshot(this.manager)});this.requestPump();return;}
-    if(!['map','maps','circle','inventory','equip','command','auth','logout','game-ai','ai-debug','restock','chat','accounts','account'].includes(route))throw fail(404,'デスクトップ操作がありません');
+    if(!['map','maps','terrain-map','survey','lumis-ai','circle','inventory','equip','command','auth','logout','game-ai','ai-debug','restock','chat','accounts','account'].includes(route))throw fail(404,'デスクトップ操作がありません');
     pathname='/api/'+route;
    }
    if(req.method==='GET'){
+    if(pathname==='/api/lumis-ai'){this.json(res,200,require('../../model/chat/ai/chat-mode').available(this.env));return;}
+    if(pathname==='/api/terrain-map'){
+     if(!this.manager.atlas)throw fail(503,'地形は準備中です');
+     this.json(res,200,require('./terrain-map').view(this.manager.atlas,url.searchParams,this.env));return;
+    }
+    if(pathname==='/api/survey'){
+     const id=this.targets(url.searchParams.get('target'))[0];
+     this.json(res,200,require('../../model/world/survey/survey').status(this.manager,id,this.env));return;
+    }
     if(pathname==='/api/maps'){this.json(res,200,{worlds:this.manager.atlas?.worlds()||[]});return;}
     if(pathname==='/api/map'){if(!this.manager.atlas)throw fail(503,'地図記録は準備中です');this.json(res,200,this.manager.atlas.view(Object.fromEntries(url.searchParams)));return;}
     if(pathname==='/api/state'){this.renew(req,res,session);this.json(res,200,{...this.snapshot(),gameAI:(session.discordId||session.owner)===this.owner?require("../../model/chat/ai/game-ai").settings(this.manager.store):undefined,csrf:session.csrf,owner:session.label,profile:this.publicProfile(session),isOwner:(session.discordId||session.owner)===this.owner,appearance:require('../../model/player/appearance/appearance').preferences(this.manager.store,session.discordId||session.owner),storage:{directory:this.manager.store.dir,persistent:!!this.env.RAILWAY_VOLUME_MOUNT_PATH&&require('node:path').relative(this.env.RAILWAY_VOLUME_MOUNT_PATH,this.manager.store.dir).split(require('node:path').sep)[0]!=='..',backupOwnerOnly:true}});return;}
@@ -286,7 +297,7 @@ class WebControl{
     if(pathname==='/api/report'){
      const ids=this.targets(url.searchParams.get('target'));
      const panel=new(require('./panel').ControlPanel)(this.manager,this.owner);const report=panel.diagnostic({target:ids.length===1?String(ids[0]):'all'});
-     report.bots=report.bots.filter(b=>ids.includes(b.number));res.setHeader('Content-Disposition','attachment; filename="bot-report.json"');this.json(res,200,report);return;
+     report.bots=report.bots.filter(b=>ids.includes(b.number));res.setHeader('Content-Disposition','attachment; filename="Lumis-Debug.json"');this.json(res,200,report);return;
     }
     if(pathname==='/api/view'){
      const ids=this.targets(url.searchParams.get('target'));if(ids.length!==1)throw fail(400,'Botを1体選んでください');
@@ -298,6 +309,36 @@ class WebControl{
    if(pathname==='/api/logout'){this.sessions.delete(session.key);this.persistSessions([session.key]);res.setHeader('Set-Cookie',this.cookie(req,'',0));this.json(res,200,{ok:true});this.pump();return;}
    if(pathname==='/api/fleet-tp'||pathname==='/api/custom-command'){this.requireOwner(session);const d=await body(req);const result=await this.once(req,session,()=>{const f=require('../../model/server/actions/fleet-teleport');if(pathname==='/api/fleet-tp')f.start(this.manager,d);else for(const id of this.targets(d.target))f.send(this.manager.worker(id).bot,d.command);return {ok:true};});this.json(res,200,result);return;}
    if(pathname==='/api/circle'){const d=await body(req);const result=await this.once(req,session,()=>({ok:true,circles:require('../../model/movement/circle/circle').configure(this.manager,d)}));this.json(res,200,result);this.requestPump();return;}
+   if(pathname==='/api/lumis-ai'){
+    const assistant=require('../../model/chat/ai/chat-mode');
+    const d=await body(req,8192), key='hud:'+String(session.discordId||session.owner);
+    if(d.clear===true){assistant.clear(this.manager,key);this.json(res,200,{ok:true});return;}
+    const controller=new AbortController();
+    res.once('close',()=>controller.abort());
+    const emit=(type,value)=>{
+     if(res.destroyed||res.writableEnded)return;
+     if(!res.headersSent)res.writeHead(200,{'Content-Type':'application/x-ndjson; charset=utf-8','Cache-Control':'no-store','X-Accel-Buffering':'no'});
+     if(res.writableLength>65536){controller.abort();return;}
+     res.write(JSON.stringify({type,value})+'\n');
+    };
+    try{
+     const answer=await assistant.answer(this.manager,key,d.question,{web:d.web===true,env:this.env,
+      signal:AbortSignal.any([controller.signal,AbortSignal.timeout(16000)]),emit});
+     emit('done',answer.text);
+    }catch(error){
+     if(!res.headersSent)throw fail(error.status||502,error.status?error.message:'LumisAIの回答を取得できませんでした');
+     emit('error','LumisAIの回答が中断されました');
+    }finally{if(res.headersSent&&!res.destroyed)res.end();}
+    return;
+   }
+   if(pathname==='/api/survey'){
+    this.requireOwner(session);
+    const d=await body(req,8192);
+    const ids=this.targets(d.target);
+    if(ids.length!==1)throw fail(400,'Botを1体選んでください');
+    const result=await this.once(req,session,()=>require('../../model/world/survey/survey').configure(this.manager,ids[0],d,this.env),d);
+    this.json(res,200,result);return;
+   }
    if(pathname==='/api/game-ai'){this.requireOwner(session);const data=await body(req,96*1024);const result=await this.once(req,session,()=>({ok:true,settings:require('../../model/chat/ai/game-ai').configure(this.manager.store,data)}));if(!result.settings.debug)this.manager.aiDebug=[];this.json(res,200,result);return;}
    if(pathname==='/api/game-logs'){const data=await body(req),result=await this.once(req,session,()=>{for(const id of this.targets(data.target))require('../../src/diagnostics/game-logs').configure(this.manager.store.bot(id),data);this.manager.store.save();return {ok:true,result:'ゲーム内ログ設定を保存しました'};});this.json(res,200,result);return;}
    if(pathname==='/api/map/area'){const data=await body(req,65536),result=await this.once(req,session,()=>{const chunks=require('../../model/world/mining/mining-settings').normalize(data.chunks),dimension=Number(data.dimension),floor=Number(data.floor),ceiling=Number(data.ceiling);if(![0,1,2].includes(dimension)||!Number.isInteger(floor)||!Number.isInteger(ceiling)||floor< -64||ceiling>319||floor>=ceiling||typeof data.start!=='boolean')throw fail(400,'採掘する高さを確認してください');if(!this.manager.atlas?.index.worlds[data.world])throw fail(400,'地図を選んでください');const ids=this.targets(data.target).filter(id=>{const b=this.manager.workers.get(id)?.bot;return b?require('./map-atlas').worldKey(b)===data.world:require('node:crypto').createHash('sha256').update(require('../../src/app/realms').endpoint(this.manager.store,id).host.toLowerCase()+':'+require('../../src/app/realms').endpoint(this.manager.store,id).port).digest('hex').slice(0,20)===data.world;});if(!ids.length)throw fail(400,'同じ接続先のBotを選んでください');if(data.start&&ids.some(id=>{const w=this.manager.workers.get(id);return !w?.bot.connected||w.bot.dead||w.bot.dimensionId!==dimension||!w.bot.terrainEstablished||w.state.supplyPending||w.state.autoBox;}))throw fail(400,'同じ世界に接続し地形を受信したBotを選んでください');for(const id of ids){const w=this.manager.workers.get(id);w?.stop();const s=this.manager.store.bot(id);require('../../model/world/mining/mining-settings').apply(s,chunks);Object.assign(s,{floor,ceiling,miningDimension:dimension});}this.manager.store.save();if(data.start)for(const id of ids)this.manager.workers.get(id).start();return {ok:true,result:chunks.length+'チャンクを保存'+(data.start?'・採掘開始':'')};});this.json(res,200,result);return;}
