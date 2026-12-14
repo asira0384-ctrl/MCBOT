@@ -7,7 +7,7 @@ const { createInterface } = require('node:readline');
 
 const knowledge = fs.readFileSync(path.join(__dirname, 'lumis-knowledge.md'), 'utf8');
 const workerPath = path.join(__dirname, 'inference', 'worker.py');
-let worker, active, queued, idle;
+let worker, active, queued, retryAfter=0;
 
 const modelPath = env => env.LUMIS_MODEL_PATH || '/opt/lumis/model.gguf';
 const failure = (status, message) => Object.assign(Error(message), {status});
@@ -19,7 +19,6 @@ function configured(env = process.env) {
 function destroy() {
  const current = worker;
  worker = undefined;
- clearTimeout(idle);
  current?.kill();
 }
 
@@ -45,6 +44,7 @@ function launch(job) {
  child.modelFile = modelPath(job.env);
  const crashed = () => {
   if (worker !== child) return;
+  retryAfter=Date.now()+15000;
   destroy();
   settle(failure(503, '内蔵モデルを起動できませんでした'));
  };
@@ -72,10 +72,10 @@ function launch(job) {
 
 function drain() {
  if (active) return;
- clearTimeout(idle);
- if (!queued) {
-  if (worker) idle = setTimeout(destroy, 5 * 60_000).unref();
-  return;
+ if(!queued)return;
+ if(Date.now()<retryAfter){
+  const job=queued;queued=undefined;job.signal.removeEventListener('abort',job.abort);
+  job.reject(failure(503,'内蔵モデルの再起動を待機中です'));return;
  }
  const job = active = queued;
  queued = undefined;
@@ -108,6 +108,7 @@ function complete(messages, {
 }
 
 function close() {
+ retryAfter=0;
  if (queued) {
   queued.signal.removeEventListener('abort',queued.abort);
   queued.reject(failure(503, 'サービスを停止しています'));

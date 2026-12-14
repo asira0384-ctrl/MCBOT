@@ -98,14 +98,14 @@ test('AI streams from a local worker and only submits public terms to keyless se
   return new Response(JSON.stringify({query:{search:[{title:'Bedrock Edition',snippet:'Release notes'}]}}));
  });
  const manager={},first=[];
- assert.deepEqual(available(worker.env),{configured:true,web:true});
+ assert.deepEqual(available(worker.env),{configured:true,model:true,web:true});
  const result=await answer(manager,'hud:one','Minecraftの最新アップデート TOKEN_PRIVATE',{env:worker.env,web:true,emit:(...args)=>first.push(args)});
  assert.equal(result.text,'こんにちは');
  assert(first.some(([type,value])=>type==='delta'&&value==='こんにちは'));
  assert.match(requests[0].searchParams.get('srsearch'),/Bedrock latest/);
  assert(!requests[0].href.includes('TOKEN_PRIVATE'));
  assert.equal(publicQuery('秘密のログだけ TOKEN_PRIVATE'),undefined);
- await answer(manager,'hud:two','Mapの使い方',{env:worker.env});
+ await answer(manager,'hud:two','今日の空は何色？',{env:worker.env});
  assert.equal(worker.jobs()[1].messages.length,2);
  assert(!JSON.stringify(worker.jobs()[1]).includes('TOKEN_PRIVATE'));
  await assert.rejects(answer(manager,'hud:one','another',{env:worker.env}),e=>e.status===429);

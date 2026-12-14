@@ -71,10 +71,10 @@ async function handle(m,w,p,chat){
  const status=w.running?'採掘中。'+(w.miner?.state||'')+(w.missing?' / '+w.missing:''):w.runtime?.circle?'今は '+w.runtime.circle.name+' の周りで円を作ってるで。':w.bot.dead?'今はリスポーン待ちやで。':w.missing?'今は '+w.missing+' を待ってるで。':w.mode==='stopped'||w.mode==='dead'?'今は待機中やで。採掘はしてないで。':'今は '+(w.runtime?.travel?.waiting||w.mode)+'。';
  if(/何して|なにして|何をして|なにをして|状態/.test(q)){say(status);return true;}
  const assistant=require('./chat-mode');
- const user=profile?.xuid||norm(chat.name);
+ const user=verified&&profile?.xuid?'xuid:'+profile.xuid:'name:'+norm(chat.name);
  const web=/^(?:web|検索)\s+/iu.test(q);
  const out=await assistant.answer(m,'game:'+scope+':'+user,web?q.replace(/^(?:web|検索)\s+/iu,''):q,{web,short:true});
- debug(m,w.id,'API','LumisAIの回答を受信');const source=out.sources?.[0]?.url;
+ debug(m,w.id,'応答',`LumisAI ${out.timing.mode} 初回 ${out.timing.firstMs}ms / 完了 ${out.timing.totalMs}ms`);const source=out.sources?.[0]?.url;
  if(source){
   const reference=source.length<=120?source:new URL(source).origin;
   say(out.text.slice(0,Math.max(30,176-reference.length))+' '+reference);

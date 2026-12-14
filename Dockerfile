@@ -19,6 +19,7 @@ COPY --from=inference /opt/lumis /opt/lumis
 COPY src ./src
 COPY model ./model
 COPY desktop ./desktop
+COPY desktop-native/descriptions-ja.h desktop-native/main.cpp ./desktop-native/
 COPY discord ./discord
 COPY data/*.js ./data/
 COPY web ./web

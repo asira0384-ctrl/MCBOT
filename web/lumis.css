@@ -48,3 +48,13 @@
 .lumis-chat-controls{display:flex;justify-content:flex-end;align-items:center;gap:6px}
 .lumis-chat-controls label{margin-right:auto;font-size:12px}
 .lumis-send{background:color-mix(in srgb,var(--shader,#858aff) 38%,#272b3a);font-weight:650}
+
+.lumis-chat,.lumis-chat textarea,.lumis-knowledge-editor input,.lumis-knowledge-editor select{font-family:"Segoe UI","Yu Gothic UI",Meiryo,system-ui,sans-serif}
+.lumis-chat textarea,.lumis-knowledge-editor textarea{color-scheme:dark;color:#eee;background:#191c24;caret-color:#f6f7f8}
+.lumis-chat .lumis-message.assistant{margin-right:18%;border-left:2px solid var(--shader,#9a9fff)}
+.lumis-chat .lumis-message.user{margin-left:18%;border-radius:11px}
+.lumis-chat .lumis-message{padding:7px 10px;margin-bottom:6px}
+.lumis-knowledge-editor{position:absolute;inset:43px 0 0;background:#191c24;padding:10px;z-index:4;overflow:auto}
+.lumis-knowledge-editor>input,.lumis-knowledge-editor>textarea,.lumis-knowledge-editor>select{display:block;width:100%;margin:0 0 6px;background:#262936;color:white;border:1px solid #58607a;padding:5px}
+.lumis-knowledge-editor textarea{min-height:100px}
+.lumis-chat [hidden]{display:none!important}

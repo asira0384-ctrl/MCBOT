@@ -240,7 +240,7 @@ class MapView {
    this.save();this.schedule();
   });
   button(bar,'全画面',()=>document.fullscreenElement ? document.exitFullscreen() : p.requestFullscreen?.());
-  button(bar,'探索',()=>{this.survey.hidden=!this.survey.hidden;this.refreshSurvey();});
+  button(bar,'探索管理',()=>{this.survey.hidden=!this.survey.hidden;this.refreshSurvey();});
   this.message=el('div',undefined,{className:'lumis-map-status',role:'status'});
   const filters=el('details',undefined,{className:'lumis-filters'});
   filters.append(el('summary','表示設定'));
@@ -409,10 +409,14 @@ class MapView {
     const cut=this.settings.hideCeiling && info.scopes.some(s=>x>=s.x1&&x<=s.x2&&z>=s.z1&&z<=s.z2);
     // Cutaway uses dimension top as the boundary even when the display has a lower Max Y.
     let top=high;
-    if(cut)for(let y=info.maxY;y>=low;y--){
-     const n=nameAt(y);
-     if(n==='unknown')break;
-     if(air.test(n)){top=Math.min(top,y-1);break;}
+    if(cut){
+     let roof=false;
+     for(let y=info.maxY;y>=info.minY;y--){
+      const n=nameAt(y);
+      if(n==='unknown')break;
+      if(air.test(n)){if(roof)top=Math.min(top,y);break;}
+      roof=true;
+     }
     }
     const surface=solidTop(nameAt,top,low,{...this.settings,hideCeiling:false});
     if(surface)cells.set(`${x},${z}`,{x,z,...surface,color:nameColor(surface.name)});

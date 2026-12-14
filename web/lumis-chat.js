@@ -55,7 +55,7 @@ function markdown(node,source) {
 }
 
 function setup({space,button,api,csrf,ready,place,raise}) {
- let panel,chat,question,state,send,stop,web,history,controller,meta,busy,requestGeneration=0;
+ let panel,chat,question,state,send,stop,web,history,controller,meta,busy,knowledgeButton,knowledgePanel,composing=false,imeEnd=-Infinity,requestGeneration=0;
  const storage='lumis-chat-ui';
  let options={};
  try{options=JSON.parse(localStorage.getItem(storage))||{};}catch{}
@@ -74,9 +74,9 @@ function setup({space,button,api,csrf,ready,place,raise}) {
  }
  function message(role,text){
   const row=element('article',undefined,{className:'lumis-message '+role});
-  const title=element('div',role==='assistant'?'LumisAI':'あなた',{className:'lumis-message-title'});
+  const title=role==='user'?element('div','あなた',{className:'lumis-message-title'}):null;
   const content=element('div',text,{className:'lumis-message-content'});
-  row.append(title,content);history.append(row);
+  if(title)row.append(title);row.append(content);history.append(row);
   while(history.children.length>30) history.firstElementChild.remove();
   scroll(true);
   return {row,content};
@@ -84,13 +84,13 @@ function setup({space,button,api,csrf,ready,place,raise}) {
  async function submit(event){
   event.preventDefault();
   const value=question.value.trim();
-  if(!value||busy||!ready()||!meta?.configured)return;
+  if(!value||busy||composing||!ready()||!meta?.configured)return;
   busy=true;
   send.disabled=true;stop.hidden=false;question.value='';sizeInput();
   message('user',value);
   const response=message('assistant','');
   const current=++requestGeneration;
-  let raw='',fail='',sources=[],frame;
+  let raw='',fail='',sources=[],timing,frame;
   const abort=new AbortController();
   controller=abort;
   status('接続中',true);
@@ -118,6 +118,7 @@ function setup({space,button,api,csrf,ready,place,raise}) {
     if(event.type==='status')status(event.value,true);
     if(event.type==='delta'){raw+=event.value;show();}
     if(event.type==='sources')sources=event.value;
+    if(event.type==='timing')timing=event.value;
     if(event.type==='done')raw=event.value;
     if(event.type==='error')fail=event.value;
    }
@@ -152,7 +153,7 @@ function setup({space,button,api,csrf,ready,place,raise}) {
      try{await navigator.clipboard.writeText(raw);button.textContent='コピー済み';}
      catch{status('コピーできませんでした');}
     },response.row);
-    scroll();status(fail?'応答エラー':'接続済み');
+    scroll();status(fail?'応答エラー':timing?`初回 ${timing.firstMs}ms · 完了 ${timing.totalMs}ms`:'接続済み');
    }
    controller=null;busy=false;send.disabled=!meta?.configured;stop.hidden=true;question.focus();
   }
@@ -168,6 +169,39 @@ function setup({space,button,api,csrf,ready,place,raise}) {
   try{await api('/api/lumis-ai',{clear:true});status('接続済み');}
   catch(error){status(error.message);}
  }
+ function knowledgeEditor(){
+  if(knowledgePanel){knowledgePanel.remove();knowledgePanel=null;return;}
+  const section=knowledgePanel=element('section',undefined,{className:'lumis-knowledge-editor'});
+  const items=element('select',undefined,{ariaLabel:'登録済み知識'});
+  const title=element('input',undefined,{placeholder:'見出し',maxLength:80,ariaLabel:'知識の見出し'});
+  const keys=element('input',undefined,{placeholder:'キーワードをカンマで区切る',maxLength:700,ariaLabel:'キーワード'});
+  const text=element('textarea',undefined,{placeholder:'確認済みの説明',maxLength:1000,ariaLabel:'知識の本文'});
+  const output=element('span','',{className:'lumis-chat-status',role:'status'});
+  let rows=[];
+  function fill(){
+   const row=rows.find(r=>r.id===items.value);
+   title.value=row?.title||'';keys.value=row?.keys.join(', ')||'';text.value=row?.text||'';
+  }
+  function render(next){
+   rows=next;items.replaceChildren(element('option','新規',{value:''}),
+    ...rows.map(row=>element('option',row.title,{value:row.id})));fill();
+  }
+  items.addEventListener('change',fill);
+  section.append(items,title,keys,text);
+  tool('保存',async()=>{
+   try{const r=await api('/api/lumis-knowledge',{action:'save',id:items.value,title:title.value,keys:keys.value,text:text.value});
+    render(r.rows);output.textContent='保存しました';}
+   catch(error){output.textContent=error.message;}
+  },section);
+  tool('削除',async()=>{
+   if(!items.value||!confirm('この知識を削除しますか？'))return;
+   try{render((await api('/api/lumis-knowledge',{action:'delete',id:items.value})).rows);output.textContent='削除しました';}
+   catch(error){output.textContent=error.message;}
+  },section);
+  section.append(output);
+  panel.append(section);
+  api('/api/lumis-knowledge').then(r=>render(r.rows)).catch(e=>output.textContent=e.message);
+ }
  function create(){
   panel=element('section',undefined,{className:'panel lumis-chat',hidden:true});
   const heading=element('div',undefined,{className:'lumis-chat-head'});
@@ -176,6 +210,7 @@ function setup({space,button,api,csrf,ready,place,raise}) {
   heading.append(handle,state);
   tool('全画面',()=>document.fullscreenElement?document.exitFullscreen():panel.requestFullscreen?.(),heading);
   tool('クリア',clear,heading);
+  knowledgeButton=tool('知識管理',knowledgeEditor,heading);knowledgeButton.hidden=true;
   tool('閉じる',()=>panel.hidden=true,heading);
   chat=element('div',undefined,{className:'lumis-chat-body'});
   history=element('div',undefined,{className:'lumis-chat-messages','aria-live':'off'});
@@ -183,8 +218,13 @@ function setup({space,button,api,csrf,ready,place,raise}) {
   const form=element('form',undefined,{className:'lumis-chat-form'});
   question=element('textarea',undefined,{placeholder:'LumisBotの操作について質問',maxLength:1600,rows:1,ariaLabel:'LumisAIへの質問'});
   question.addEventListener('input',sizeInput);
+  question.addEventListener('compositionstart',()=>{composing=true;});
+  question.addEventListener('compositionend',()=>{composing=false;imeEnd=performance.now();sizeInput();});
+  question.addEventListener('blur',()=>{composing=false;});
   question.addEventListener('keydown',e=>{
-   if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing&&e.keyCode!==229){e.preventDefault();form.requestSubmit();}
+   if(e.key!=='Enter'||e.shiftKey||composing||e.isComposing||e.keyCode===229)return;
+   e.preventDefault();
+   if(performance.now()-imeEnd>50)form.requestSubmit();
   });
   const line=element('div',undefined,{className:'lumis-chat-controls'});
   const label=element('label','Web検索');
@@ -227,7 +267,8 @@ function setup({space,button,api,csrf,ready,place,raise}) {
   if(busy)return;
   try{
    meta=await api('/api/lumis-ai');
-   status(meta.configured?'接続済み':'内蔵モデル未配置');
+   status(meta.model?'接続済み':'操作案内モード');
+   knowledgeButton.hidden=!meta.canEditKnowledge;
    web.disabled=!meta.web;
    if(!meta.web)web.checked=false;
    web.title=meta.web?'公開情報を検索':'Web検索は無効です';
