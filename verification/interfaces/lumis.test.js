@@ -2,39 +2,22 @@
 
 const test=require('node:test');
 const assert=require('node:assert/strict');
-const {createServer}=require('node:http');
-const {once}=require('node:events');
 const {handle}=require('../../model/chat/ai/game-ai');
 const {aiChat}=require('../../model/chat/delivery/chat-input');
 const {gameCoordinates}=require('../../model/player/coordinates/coordinates');
 
-test('Lumis sends Bearer auth, requests minimal reasoning, and returns visible chat',async t=>{
- let received;
- const api=createServer(async(req,res)=>{
-  let text='';
-  for await(const chunk of req)text+=chunk;
-  received={path:req.url,auth:req.headers.authorization,body:JSON.parse(text)};
-  res.end(JSON.stringify({choices:[{message:{content:'こんにちは'}}]}));
- });
- api.listen(0,'127.0.0.1');
- await once(api,'listening');
- t.after(()=>api.close());
- const original={url:process.env.LUMIS_API_URL,key:process.env.LUMIS_API_KEY};
- process.env.LUMIS_API_URL='http://127.0.0.1:'+api.address().port+'/v1/chat/completions';
- process.env.LUMIS_API_KEY='test-key';
- t.after(()=>{
-  for(const [env,value] of [['LUMIS_API_URL',original.url],['LUMIS_API_KEY',original.key]]){
-   if(value===undefined)delete process.env[env];else process.env[env]=value;
-  }
- });
+test('Minecraft chat sends the question to the built-in worker without API credentials',async t=>{
+ const fixtureEngine=require('../helpers/local-inference').localInference(t);
+ for(const [name,value] of Object.entries(fixtureEngine.env)){
+  const old=process.env[name];process.env[name]=value;
+  t.after(()=>{if(old===undefined)delete process.env[name];else process.env[name]=old;});
+ }
+ t.mock.method(globalThis,'fetch',async()=>assert.fail('model inference must not use HTTP'));
  const {m,w,answers}=fixture();
  m.store.data.gameAI={mode:'all',allow:[],notes:[]};
  const p={type:'chat',source_name:'Asira',xuid:'12345',message:'?ai 挨拶して'};
  await handle(m,w,p,aiChat(p));
- assert.equal(received.path,'/v1/chat/completions');
- assert.equal(received.auth,'Bearer test-key');
- assert.equal(received.body.reasoning_effort,'minimal');
- assert.match(received.body.messages[0].content,/MCBOT/);
+ assert.equal(fixtureEngine.jobs()[0].messages.at(-1).content,'挨拶して');
  assert.match(answers[0],/\[Lumis\].*こんにちは/);
 });
 

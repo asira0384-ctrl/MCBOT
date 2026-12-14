@@ -19,19 +19,15 @@ test('LumisAI leaves bot and local GUI settings untouched without an API key',as
  }
  assert.deepEqual(calls,[]);
 });
-test('LumisAI does not execute actions embedded in a provider response or upload the GUI',async t=>{
+test('LumisAI keeps model action text read-only and omits private GUI data',async t=>{
  const {w,calls}=aiFixture();
- w.env={LUMIS_API_KEY:'test-key',LUMIS_API_URL:'https://example.invalid/v1/chat/completions'};
- let sent;
  const reply=JSON.stringify({reply:'設定案',actions:[{module:'ClickGUI',values:{Shader:true}}]});
- t.mock.method(globalThis,'fetch',async(_,options)=>{
-  sent=JSON.parse(options.body);
-  return new Response(JSON.stringify({choices:[{message:{content:reply}}]}),{headers:{'Content-Type':'application/json'}});
- });
+ const fixture=require('../helpers/local-inference').localInference(t,reply);
+ w.env=fixture.env;
  const result=await assistant.chat(w,{owner:'operator'},{target:'2',message:'設定を適用して',gui:{privateKey:'PRIVATE'}});
  assert.deepEqual(result.actions,[]);
  assert.deepEqual(calls,[]);
- assert(!JSON.stringify(sent).includes('PRIVATE'));
+ assert(!JSON.stringify(fixture.jobs()[0]).includes('PRIVATE'));
  assert.equal(result.reply,reply);
 });
 test('Rotation Delay waits before completion and cancellation aborts it',async t=>{const{CrystalCombat}=require('../../model/combat/crystalaura/combat'),controller=new AbortController();let calls=0;const c=new CrystalCombat({bot:{lookAt(){calls++;}},config:{rotateCA:true,rotateDelayCA:50}});const at=Date.now();await c.rotate(c.bot,{x:0,y:0,z:0},false);assert(Date.now()-at>=40);assert.equal(calls,1);const task=c.rotate(c.bot,{x:0,y:0,z:0},false,false,controller.signal);controller.abort();await assert.rejects(task);});

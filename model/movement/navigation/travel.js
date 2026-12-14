@@ -16,6 +16,7 @@ class Travel{
  constructor(runtime){this.runtime=runtime;this.bot=runtime.bot;this.route=null;this.flight=null;this.embed=null;this.waiting='';
   this.bot.motion=this;
   this.clearAnchor=()=>{
+   if(this.elytra)require('../../world/survey/elytra').finish(this,'状態切り替え');
    this.groundPlan=null;this.antiRecovery=null;this.antiAnchor=null;
    this.floorEscape=null;this.embed=null;
   };
@@ -30,14 +31,16 @@ class Travel{
   this.bot.on('dimensionChanged',this.onDimension);
  }
  destroy(){
+  if(this.elytra)require('../../world/survey/elytra').finish(this,'接続終了');
   this.bot.removeListener('death',this.clearAnchor);
   this.bot.removeListener('dimensionChanged',this.onDimension);
   if(this.bot.motion===this)this.bot.motion=null;
  }
  command(mode,dim,x,y,z){const goal=validateGoal(mode,dim,x,y,z);this.cancel(false);this.route={...goal,portal:null,enteredAt:0};this.waiting='移動準備';}
  glide(on){if(this.bot.gliding===on)return;this.bot.gliding=on;require('../../../src/bedrock/session').action(this.bot,on?'start_glide':'stop_glide');}
- cancel(land=true,{preserveAnti=false}={}){if(this.surveyFlight)require('../../world/survey/flight').finish(this,'別の移動操作で停止');this.groundPlan=null;this.floorEscape=null;this.bot.straightTimerActive=false;this.stopFollowing();this.bot.clearControlStates?.();this.bot.controlState.forward=false;this.route=null;if(!preserveAnti)this.unbury();this.waiting='';if(this.flight&&land){const floor=landingFloor(this.bot,this.bot.entity.position,16);if(floor){this.flight={goal:floor,landing:true};this.waiting='着地中';return;}this.flight={goal:this.bot.entity.position.clone(),paused:true};this.waiting='着地点が未受信・飛行待機';return;}this.flight=null;if(this.bot.gliding)this.glide(false);}
+ cancel(land=true,{preserveAnti=false}={}){if(this.elytra)require('../../world/survey/elytra').requestLanding(this,'移動操作による停止');if(this.surveyFlight)require('../../world/survey/flight').finish(this,'別の移動操作で停止');this.groundPlan=null;this.floorEscape=null;this.bot.straightTimerActive=false;this.stopFollowing();this.bot.clearControlStates?.();this.bot.controlState.forward=false;this.route=null;if(!preserveAnti)this.unbury();this.waiting='';if(this.flight&&land){const floor=landingFloor(this.bot,this.bot.entity.position,16);if(floor){this.flight={goal:floor,landing:true};this.waiting='着地中';return;}this.flight={goal:this.bot.entity.position.clone(),paused:true};this.waiting='着地点が未受信・飛行待機';return;}this.flight=null;if(this.bot.gliding)this.glide(false);}
  rollback(){
+  if(this.elytra)require('../../world/survey/elytra').finish(this,'位置補正を受信');
   if(this.surveyFlight)require('../../world/survey/flight').finish(this,'位置補正を受信');
   this.bot.desiredMoveWorld=null;
   if(this.walking)this.walking.error='位置補正のため経路を再計算します';
@@ -322,6 +325,7 @@ class Travel{
    if(air(b.blockAt(block.position))&&w.owned(block.position)?.kind==='scaffold')w.removeOwned(block.position);this.collisionRecovery={phase:'recheck',at:Date.now()};}catch(e){if(signal?.aborted)throw e;this.collisionRecovery={phase:'retry',reason:e.message,at:Date.now()};this.collisionRetryAt=Date.now()+2000;}finally{if(existing===undefined)w.manager.claims.delete(claim);}return true;
  }
  step(){const b=this.bot;b.straightTimerActive=false;if(!b.connected||b.dead)return false;
+  if(this.elytra)return require('../../world/survey/elytra').step(this);
   if(this.surveyFlight)return require('../../world/survey/flight').step(this);
   if(this.floorEscape){const escape=this.floorEscape;if(Date.now()-escape.at>750||escape.expires&&Date.now()>=escape.expires){this.floorEscape=null;b.setControlState('jump',false);return false;}
    const result=require('../../../vendor/bedrockflayer/lib/physics/collision').moveEntity(b,b.entity,new Vec3(0,escape.velocity,0),.6,1.8);

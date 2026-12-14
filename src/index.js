@@ -30,6 +30,7 @@ async function main() {
   if (closing) return;
   closing = true;
   manager.web.close();
+  require('../model/chat/ai/lumis').close();
   server.close();
   try {
    await manager.shutdown();

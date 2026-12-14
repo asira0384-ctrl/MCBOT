@@ -9,7 +9,7 @@ const { landingFloor } = require('../../movement/navigation/travel');
 const { pass } = require('../../movement/navigation/navigation');
 const jobs = new WeakMap();
 const markerTypes = new Set(['Chest', 'Trapped Chest', 'Ender Chest', 'Shulker Box', 'Barrel', 'Hopper', 'Waypoint']);
-const elytraDurability = 432;
+const elytra = require('./elytra');
 
 function reject(message) {
  throw Object.assign(Error(message), {status: 400});
@@ -43,10 +43,10 @@ function gear(bot) {
  if (!bot) return {durability: null, spares: 0, rockets: 0};
  const list = bot.list();
  const equipped = bot.armor?.[1];
- const damage = bot.name(equipped) === 'elytra' ? bot.damage(equipped) : null;
+ const durability = elytra.remaining(bot,equipped);
  return {
-  durability: damage === null ? null : Math.max(0, (1 - damage / elytraDurability) * 100),
-  spares: list.filter(item => item.name === 'elytra' && bot.damage(item.raw) < elytraDurability - 1).length,
+  durability,
+  spares: list.filter(item => item.name === 'elytra' && elytra.remaining(bot,item.raw)>0.25).length,
   rockets: list.filter(item => /^(?:firework_rocket|fireworks)$/.test(item.name)).reduce((sum, item) => sum + (item.count || item.raw?.count || 0), 0)
  };
 }
@@ -91,9 +91,11 @@ function checkpoint(job) {
 function stop(job, reason, resumeAfterRestart = false) {
  if (!job.active) return;
  job.active = false;
+ if(job.worker.runtime)job.worker.runtime.elytraSurvey=false;
  job.reason = reason;
  const travel=job.worker.runtime?.travel;
  if(travel?.surveyFlight)require('./flight').finish(travel,reason);
+ if(travel?.elytra)elytra.requestLanding(travel,reason);
  job.signal.abort();
  job.worker.bot.removeListener('physicsTick', job.record);
  job.worker.bot.removeListener('end', job.ended);
@@ -127,6 +129,7 @@ function launch(worker, cfg, env, previous = {}) {
   distance:previous.distance || 0, elapsed:previous.elapsed || 0, started:Date.now(), nextSave:0, nextRecord:0,
   dirty:true, reason:'', last:point(bot.entity.position), epoch:bot.positionEpoch };
  jobs.set(worker, job);
+ if(worker.runtime)worker.runtime.elytraSurvey=cfg.flight;
  job.record = () => {
   const p = bot.entity.position, now = Date.now();
   if (!authorized(cfg, bot, env) || !inside(cfg.area, p)) {
@@ -195,20 +198,18 @@ async function service(runtime, signal) {
   stop(job,'別の移動操作が開始されました');
   return false;
  }
- if (travel.surveyFlight) return true;
+ if (travel.surveyFlight || travel.elytra) return true;
  if (job.holding || worker.running || worker.cleanupRequested) return false;
  const telemetry = gear(bot);
- if (cfg.autoElytra && (job.replace || telemetry.durability !== null && telemetry.durability <= cfg.replaceAt)) {
+ if (cfg.flight && telemetry.durability===null || cfg.autoElytra &&
+   (job.replace || telemetry.durability !== null && telemetry.durability <= cfg.replaceAt)) {
   job.replace = true;
   if (!bot.entity.onGround || !require('../../../src/bedrock/positions').grounding(bot,'survey').support) {
-   job.state = '通常落下で着地を待機';
+   job.state = '着地後にエリトラ交換';
    if (travel.flight) travel.cancel(true);
-   else if (bot.gliding) travel.glide(false);
    return true;
   }
-  const spare = bot.list().filter(item => item.name === 'elytra' &&
-   (1-bot.damage(item.raw)/elytraDurability)*100 > cfg.replaceAt)
-   .sort((a,b) => bot.damage(a.raw)-bot.damage(b.raw))[0];
+  const spare = elytra.bestSpare(bot,cfg.replaceAt);
   if (!spare) { stop(job,'使用可能な予備エリトラがありません'); return true; }
   if (bot.handUse || bot.urgentOffhandPending || bot.urgentFoodPending) return true;
   job.state = 'エリトラ交換を確認中';
@@ -220,7 +221,10 @@ async function service(runtime, signal) {
    if (bot.name(bot.armor[1]) !== 'elytra' || bot.damage(bot.armor[1]) !== expected)
     throw Error('装備更新を確認できません');
    job.replace = false;
-  } catch { stop(job,'エリトラの交換を確認できません'); }
+  } catch (error) {
+   worker.manager.trace?.(worker.id,'AutoElytra: '+String(error?.message||'装備確認失敗').slice(0,200));
+   stop(job,'エリトラの交換を確認できません');
+  }
   return true;
  }
  if (!cfg.autoWalk&&!cfg.flight) { job.state = '移動履歴を記録中'; return false; }
@@ -228,21 +232,29 @@ async function service(runtime, signal) {
  const goal = nextGoal(job);
  if (!goal) { job.state = '受信済み地形に安全な探索先がありません'; return true; }
  if (Date.now() < (job.retryAt || 0)) return true;
- if (cfg.flight && bot.creativeFlightAllowed && Date.now()>=(job.groundOnlyUntil||0)){
-  const flight=require('./flight');
-  const path=flight.plan(bot,bot.entity.position,goal,cfg.flightHeight||3);
-  const distance=path?.reduce((total,p,i)=>total+p.distanceTo(i?path[i-1]:bot.entity.position),0);
-  if(path&&job.distance+distance<=cfg.maxDistance&&flight.begin(travel,path,
-   p=>job.active&&authorized(cfg,bot,job.env)&&inside(cfg.area,p,.32),reason=>{
+ if (cfg.flight && Date.now()>=(job.groundOnlyUntil||0)){
+  const allowed=p=>authorized(cfg,bot,job.env)&&inside(cfg.area,p,.32);
+  const route=elytra.plan(travel,goal,cfg.flightHeight||3,allowed);
+  const travelDistance=route&&bot.entity.position.distanceTo(route.top)+route.top.distanceTo(route.approach)+route.approach.distanceTo(goal);
+  if(route&&job.distance+travelDistance<=cfg.maxDistance&&elytra.begin(travel,route,{
+   allowed,minimum:cfg.autoElytra?cfg.replaceAt:1,signal:job.signal.signal,
+   finished:reason=>{
     job.state=reason;
-    if(reason!=='目的地へ到着')job.groundOnlyUntil=Date.now()+10000;
-   })){
-   job.state='サーバー許可のクリエイティブ飛行';
+    if(!job.active)return;
+    if(reason==='エリトラの耐久低下'&&cfg.autoElytra)job.replace=true;
+    else if(reason!=='着地済み'&&reason!=='到着・着地済み') {
+     worker.manager.trace?.(worker.id,'ElytraFly: '+reason);
+     job.groundOnlyUntil=Date.now()+10000;
+     if(!cfg.autoWalk)stop(job,reason);
+    }
+   }
+  })){
+   job.state='ElytraFly · 離陸準備';
    return true;
   }
  }
  if(!cfg.autoWalk){
-  job.state=bot.creativeFlightAllowed?'飛行可能な受信済み経路を待機中':'サーバーが飛行を許可していません';
+  job.state='エリトラで通れる受信済み経路・着地点を待機中';
   job.retryAt=Date.now()+2000;
   return true;
  }
@@ -264,6 +276,14 @@ async function service(runtime, signal) {
  return true;
 }
 
+function flightStatus(worker) {
+ const job=worker&&jobs.get(worker),travel=worker?.runtime?.travel;
+ if(!job?.cfg.flight&&!travel?.elytra)return null;
+ return {...gear(worker.bot),active:!!travel?.elytra,
+  state:travel?.elytra ? travel.waiting : job?.active ? job.state : '停止中',
+  reason:job?.reason||''};
+}
+
 function status(manager, id, env) {
  const worker = manager.workers.get(id), job = worker && jobs.get(worker), cfg = config(manager,id);
  const bot = worker?.bot, progress = !job && cfg ? readProgress(manager,id,cfg) : null;
@@ -274,7 +294,7 @@ function status(manager, id, env) {
   allowed:!!bot && worldScopes(env,bot.config,dimension).length>0,
   distance:job?.distance ?? progress?.distance ?? 0, count:job?.count ?? progress?.count ?? 0,
   total:cfg ? shape(cfg.area).total : 0, elapsed:job ? job.elapsed+Date.now()-job.started : progress?.elapsed || 0,
-  state:job?.active ? job.state : '停止中', reason:job?.reason || progress?.reason || '',
+  state:worker?.runtime?.travel?.elytra ? worker.runtime.travel.waiting : job?.active ? job.state : '停止中', reason:job?.reason || progress?.reason || '',
   suggestedHeight:position && Number.isInteger(dimension) ? heightHint(bot,position) : null,
   route:(job?.route || progress?.route || []).slice(-256), ...telemetry};
 }
@@ -331,7 +351,7 @@ function configure(manager,id,d,env) {
  }
  if (d.action !== 'start') reject('操作が不明です');
  if (job?.active || job?.saving) reject('探索を停止して保存が終わってから開始してください');
- if (worker.running || worker.cleanupRequested || worker.runtime?.travel?.route || worker.runtime?.travel?.flight)
+ if (worker.running || worker.cleanupRequested || worker.runtime?.travel?.route || worker.runtime?.travel?.flight || worker.runtime?.travel?.elytra)
   reject('稼働中の移動や採掘を停止してから開始してください');
  const input = [d.x1,d.x2,d.z1,d.z2];
  if (!input.every(n => Number.isInteger(n) && Math.abs(n) <= 30000000)) reject('探索範囲を整数座標で指定してください');
@@ -350,4 +370,4 @@ function configure(manager,id,d,env) {
  return status(manager,id,env);
 }
 
-module.exports = { status, configure, service, inside, shape };
+module.exports = { status, configure, service, inside, shape, flightStatus };

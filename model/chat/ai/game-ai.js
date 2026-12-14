@@ -14,7 +14,7 @@ function debug(m,id,stage,reason){if(!m.store.data.gameAI?.debug)return;const li
 function settings(store){
  const c=store.data.gameAI||{};
  return {provider:'lumis',debug:!!c.debug,mode:c.mode||'list',allow:c.allow||[],notes:c.notes||[],
-  city:c.city||process.env.AI_WEATHER_CITY||'Tokyo',keySource:lumis.configured()?'環境変数':'未設定'};
+  city:c.city||process.env.AI_WEATHER_CITY||'Tokyo',keySource:lumis.configured()?'内蔵モデル':'モデル未配置'};
 }
 function configure(store,d){
  const bad=()=>{throw Object.assign(Error('AI設定の入力内容・件数・文字数を確認してください'),{status:400});};

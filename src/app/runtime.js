@@ -498,7 +498,7 @@ class Runtime {
     const b = this.bot;
     this.telemetry.sample();
     // Manual pilot owns the input while its lease is active.
-    if (b.pilotApply || b.pilotHandAction || this.pendingMove) return;
+    if (b.pilotApply || b.pilotHandAction || this.pendingMove || this.travel.elytra) return;
     if(b.settling&&!this.travel.embed&&!this.travel.floorEscape){if(require('../bedrock/positions').grounding(b,'motion').support)b.settling=false;else{this.holePosition?.cancel();return;}}
     this.travel.recoverAnti?.(!this.paused);
     if (this.manager?.circles) {
@@ -871,7 +871,7 @@ class Runtime {
           totem: this.config.autototem
         }, signal)],
         ['gear', '防具装着', () => equipment.wear(b, {
-          armor: this.config.gear && Date.now() > (this.manualSlotsUntil || 0),
+          armor: this.config.gear && !this.travel.elytra && !this.elytraSurvey && Date.now() > (this.manualSlotsUntil || 0),
           totem: this.config.autototem,
           elytra: !!(this.travel.flight || this.travel.route?.mode === 'fly')
         }, signal)],
@@ -892,7 +892,7 @@ class Runtime {
         this.restock.scan();
       }
       if (this.paused || this.circle) return;
-      if (this.config.anticrystal && !b.handUse && !this.travel.route && !this.travel.flight && !this.travel.embed && Date.now() > (this.burrowBlockedUntil || 0)) this.travel.bury(this.config.burrowDepth);
+      if (this.config.anticrystal && !b.handUse && !this.travel.route && !this.travel.flight && !this.travel.elytra && !this.elytraSurvey && !this.travel.embed && Date.now() > (this.burrowBlockedUntil || 0)) this.travel.bury(this.config.burrowDepth);
 
       const enemy = this.canFight() && !low ? this.chooseTarget() : null;
       this.target = enemy;

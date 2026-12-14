@@ -227,10 +227,10 @@ function setup({space,button,api,csrf,ready,place,raise}) {
   if(busy)return;
   try{
    meta=await api('/api/lumis-ai');
-   status(meta.configured?'接続済み':'API未設定');
+   status(meta.configured?'接続済み':'内蔵モデル未配置');
    web.disabled=!meta.web;
    if(!meta.web)web.checked=false;
-   web.title=meta.web?'公開情報を検索':'検索API未設定';
+   web.title=meta.web?'公開情報を検索':'Web検索は無効です';
    send.disabled=!meta.configured;
   }catch(error){status(error.message);}
  });

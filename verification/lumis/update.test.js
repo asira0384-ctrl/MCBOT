@@ -89,38 +89,26 @@ test('survey authorizes the full rectangle, records only known chunks and remove
  assert.equal(status(manager,1,env).active,false);
 });
 
-test('AI streams a fragmented response, keeps histories isolated and never searches a raw prompt',async t=>{
+test('AI streams from a local worker and only submits public terms to keyless search',async t=>{
+ const worker=require('../helpers/local-inference').localInference(t);
  const requests=[];
- const encoder=new TextEncoder();
- t.mock.method(globalThis,'fetch',async (url,options)=>{
-  requests.push({url:String(url),options});
-  if(url.hostname==='api.search.brave.com')return new Response(JSON.stringify({web:{results:[
-   {title:'Official notes',url:'https://example.invalid/release',description:'An update.'}
-  ]}}));
-  return new Response(new ReadableStream({start(controller){
-   for(const frame of ['data: {"choices":[{"delta":{"content":"こん','にちは"}}]}\n\n','data: [DONE]\n\n'])
-    controller.enqueue(encoder.encode(frame));
-   controller.close();
-  }}),{headers:{'Content-Type':'text/event-stream'}});
+ t.mock.method(globalThis,'fetch',async url=>{
+  requests.push(url);
+  assert.equal(url.hostname,'minecraft.wiki');
+  return new Response(JSON.stringify({query:{search:[{title:'Bedrock Edition',snippet:'Release notes'}]}}));
  });
- const config={
-  LUMIS_API_URL:'https://example.invalid/v1/chat/completions', LUMIS_API_KEY:'fake-key',
-  LUMIS_SEARCH_API_KEY:'fake-search'
- };
  const manager={},first=[];
- assert.deepEqual(available(config),{configured:true,web:true});
- const output=await answer(manager,'hud:one','Minecraftの最新アップデート TOKEN_PRIVATE',{env:config,web:true,emit:(...args)=>first.push(args)});
- assert.equal(output.text,'こんにちは');
+ assert.deepEqual(available(worker.env),{configured:true,web:true});
+ const result=await answer(manager,'hud:one','Minecraftの最新アップデート TOKEN_PRIVATE',{env:worker.env,web:true,emit:(...args)=>first.push(args)});
+ assert.equal(result.text,'こんにちは');
  assert(first.some(([type,value])=>type==='delta'&&value==='こんにちは'));
- assert.match(requests[0].url,/Minecraft\+Bedrock\+latest/);
- assert(!requests[0].url.includes('TOKEN_PRIVATE'));
+ assert.match(requests[0].searchParams.get('srsearch'),/Bedrock latest/);
+ assert(!requests[0].href.includes('TOKEN_PRIVATE'));
  assert.equal(publicQuery('秘密のログだけ TOKEN_PRIVATE'),undefined);
- const second=requests.length;
- await answer(manager,'hud:two','Mapの使い方',{env:config});
- const other=JSON.parse(requests[second].options.body);
- assert.equal(other.messages.length,2);
- assert(!JSON.stringify(other).includes('TOKEN_PRIVATE'));
- await assert.rejects(answer(manager,'hud:one','another',{env:config}),e=>e.status===429);
+ await answer(manager,'hud:two','Mapの使い方',{env:worker.env});
+ assert.equal(worker.jobs()[1].messages.length,2);
+ assert(!JSON.stringify(worker.jobs()[1]).includes('TOKEN_PRIVATE'));
+ await assert.rejects(answer(manager,'hud:one','another',{env:worker.env}),e=>e.status===429);
 });
 
 test('survey flight requires granted flight permission and rejects unknown or obstructed corridors',()=>{
@@ -132,4 +120,50 @@ test('survey flight requires granted flight permission and rejects unknown or ob
  assert.equal(flight.begin({bot},[goal],()=>true,()=>{}),false);
  bot.blockAt=p=>p.x===4?null:{name:'air',solid:false};
  assert.equal(flight.plan(bot,origin,goal,3),null);
+});
+
+test('ElytraFly requires real equipment, known landing terrain and verified glide flags',()=>{
+ const {Vec3}=require('vec3');
+ const elytra=require('../../model/world/survey/elytra');
+ const bot={
+  dimensionId:0,positionEpoch:3,tick:50,connected:true,controlState:{},armor:[null,{name:'elytra',damage:0}],
+  entity:{position:new Vec3(.5,73,.5),velocity:new Vec3(.2,-.1,0),yaw:-Math.PI/2,onGround:false},
+  name:item=>item?.name||'',damage:item=>item?.damage||0,list:()=>[],
+  blockAt:p=>p.y<64?{name:'stone',solid:true,boundingBox:'block'}:{name:'air',solid:false}
+ };
+ const travel={bot,stopFollowing(){},glide(on){bot.gliding=on;}};
+ const stop=[];
+ const allowed=p=>p.x>=0&&p.x<24&&p.z>=0&&p.z<6;
+ const route=elytra.plan(travel,new Vec3(17.5,64,.5),3,allowed);
+ assert(route);
+ bot.armor[1]={name:'diamond_chestplate'};
+ assert(!elytra.begin(travel,route,{allowed,finished:why=>stop.push(why)}));
+ bot.armor[1]={name:'elytra',damage:0};
+ assert(elytra.begin(travel,route,{allowed,finished:why=>stop.push(why)}));
+ elytra.observeFlags(bot,[{key:0,value:1n<<32n}]);
+ assert.deepEqual(bot.serverGlide,{active:true,tick:50,epoch:3});
+ travel.elytra.requestedAt=50;
+ const previous=bot.entity.position;
+ assert(elytra.step(travel));
+ assert.equal(travel.elytra.stage,'cruise');
+ assert(bot.entity.position.x>previous.x&&allowed(bot.entity.position));
+ bot.positionEpoch++;
+ assert(!elytra.step(travel));
+ assert.equal(travel.elytra,null);
+ assert.match(stop[0],/位置補正/);
+});
+
+test('Bedrock AutoElytra uses the 3% threshold and selects the best usable spare',()=>{
+ const elytra=require('../../model/world/survey/elytra');
+ const items=[431,82,9,333].map((damage,slot)=>({name:'elytra',raw:{name:'elytra',damage},slot}));
+ const bot={name:item=>item?.name||'',damage:item=>item.damage,list:()=>items};
+ assert(elytra.remaining(bot,{name:'elytra',damage:420})>3);
+ assert(elytra.remaining(bot,{name:'elytra',damage:421})<=3);
+ assert.equal(elytra.bestSpare(bot,3).slot,2);
+ assert.equal(elytra.bestSpare(bot,99),undefined);
+ const {Vec3}=require('vec3');
+ const fallen=elytra.glideVelocity(new Vec3(.2,-.08,0),-Math.PI/2,0,false);
+ assert(fallen.x>.2&&fallen.y<0);
+ const boosted=elytra.glideVelocity(new Vec3(.2,-.08,0),-Math.PI/2,-.1,true);
+ assert(boosted.x>fallen.x&&boosted.y>fallen.y);
 });

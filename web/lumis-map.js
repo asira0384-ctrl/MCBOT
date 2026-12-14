@@ -515,7 +515,7 @@ class MapView {
   ]) values[key]=input(fields,label,'number',initial,()=>{});
   for(const [label,key,initial] of [
    ['SaveProgress','saveProgress',true],['AutoResume','autoResume',false],
-   ['自動歩行','autoWalk',true],['許可済み飛行','flight',false],['AutoElytra','autoElytra',true]
+   ['自動歩行','autoWalk',true],['ElytraFly','flight',false],['AutoElytra','autoElytra',true]
   ])values[key]=input(fields,label,'checkbox',initial,()=>{});
   s.append(fields);
   const run=async (action,data={})=>{
