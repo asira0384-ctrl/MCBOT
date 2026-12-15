@@ -55,10 +55,10 @@ function select(parent,title,values,value,change) {
 function preferences(value) {
  const result={};
  if(!value||typeof value!=='object')return result;
- if(['2D','3D'].includes(value.mode))result.mode=value.mode;
- for(const key of ['heading','hideBedrock','hideCeiling','hideWater','hideLava','coordinates','borders','trail','waypoints','marker','tracer','distance','names'])
+ if(['2D','3D','4D'].includes(value.mode))result.mode=value.mode;
+ for(const key of ['heading','hideBedrock','hideCeiling','hideWater','hideLava','coordinates','borders','trail','waypoints','marker','tracer','distance','names','players','playerNames'])
   if(typeof value[key]==='boolean')result[key]=value[key];
- for(const [key,min,max] of [['minY',-64,319],['maxY',-64,319],['line',.5,8],['opacity',.1,1],['width',280,1600],['height',150,1000]])
+ for(const [key,min,max] of [['minY',-64,319],['maxY',-64,319],['sliceY',-64,319],['line',.5,8],['opacity',.1,1],['width',280,1600],['height',150,1000]])
   if(Number.isFinite(value[key]))result[key]=clamp(value[key],min,max);
  const types={};
  for(const type of Object.keys(markerColors)){
@@ -197,16 +197,17 @@ class MapView {
   this.hooks=hooks;
   this.settings={
    mode:'2D',heading:false,hideBedrock:false,hideCeiling:false,hideWater:false,hideLava:false,
-   minY:-64,maxY:319,borders:false,coordinates:true,trail:false,waypoints:true,
+   minY:-64,maxY:319,sliceY:64,players:true,playerNames:true,borders:false,coordinates:true,trail:false,waypoints:true,
    marker:true,tracer:false,line:1.5,opacity:.9,distance:true,names:true,types:{},
    width:520,height:330,...load()
   };
   this.chunks=new Map();
+  this.cache=new Map();this.versions=new Map();this.playerHits=[];
   this.palette=['unknown'];
   this.ids=new Map([['unknown',0]]);
   this.cells=new Map();
   this.center={x:0,z:0};
-  this.zoom=4;
+  this.zoom=6;
   this.at=0;
   this.angle=.6;
   this.tilt=.55;
@@ -228,22 +229,36 @@ class MapView {
   this.canvas3=el('canvas',undefined,{hidden:true});
   this.overlay=el('canvas',undefined,{className:'lumis-map-overlay'});
   this.viewport.replaceChildren(this.canvas2,this.canvas3,this.overlay);
-  this.layer=button(bar,this.settings.mode,()=>{
-   this.settings.mode=this.settings.mode==='2D'?'3D':'2D';
-   this.updateMode();
-   this.save();
+  this.worldPicker=el('select',undefined,{ariaLabel:'Map World'});
+  this.worldPicker.addEventListener('change',()=>{
+   this.pinnedWorld=this.worldPicker.value;this.follow=false;this.refresh();
   });
-  button(bar,'現在地',()=>{this.follow=true;this.refresh();});
-  this.heading=button(bar,this.settings.heading?'Botの向き':'北固定',()=>{
+  bar.append(this.worldPicker);
+  this.layer=select(bar,'View',['2D','3D','4D'],this.settings.mode,mode=>{
+   this.settings.mode=mode;this.updateMode();this.project();this.save();
+  });
+  button(bar,'Home',()=>{this.pinnedWorld=null;this.follow=true;this.refresh();});
+  button(bar,'World Map',()=>{this.fitWorld=true;this.refresh();});
+  const coordinate=el('input',undefined,{placeholder:'X, Z',size:12,ariaLabel:'Map coordinates'});
+  bar.append(coordinate);
+  const locate=()=>{
+   const match=/^\s*(-?\d+)\s*[, ]\s*(-?\d+)\s*$/.exec(coordinate.value);
+   if(!match)return;
+   this.center={x:clamp(Number(match[1]),-29999920,29999920),z:clamp(Number(match[2]),-29999920,29999920)};
+   this.follow=false;this.refresh();this.schedule();
+  };
+  coordinate.addEventListener('keydown',event=>{if(event.key==='Enter')locate();});
+  button(bar,'Go',locate);
+  this.heading=button(bar,this.settings.heading?'Heading':'North Up',()=>{
    this.settings.heading=!this.settings.heading;
-   this.heading.textContent=this.settings.heading?'Botの向き':'北固定';
+   this.heading.textContent=this.settings.heading?'Heading':'North Up';
    this.save();this.schedule();
   });
-  button(bar,'全画面',()=>document.fullscreenElement ? document.exitFullscreen() : p.requestFullscreen?.());
-  button(bar,'探索管理',()=>{this.survey.hidden=!this.survey.hidden;this.refreshSurvey();});
+  button(bar,'Fullscreen',()=>document.fullscreenElement ? document.exitFullscreen() : p.requestFullscreen?.());
+  button(bar,'Survey',()=>{this.survey.hidden=!this.survey.hidden;this.refreshSurvey();});
   this.message=el('div',undefined,{className:'lumis-map-status',role:'status'});
   const filters=el('details',undefined,{className:'lumis-filters'});
-  filters.append(el('summary','表示設定'));
+  filters.append(el('summary','Map Settings'));
   const prefs=el('div',undefined,{className:'lumis-map-prefs'});
   const field=(title,key,type='checkbox',options)=>input(prefs,title,type,this.settings[key],value=>{
    if(type==='number'||type==='range'){
@@ -255,6 +270,8 @@ class MapView {
   },options);
   this.cut=field('Hide Ceiling','hideCeiling');
   field('Hide Bedrock','hideBedrock');field('Hide Water','hideWater');field('Hide Lava','hideLava');
+  this.slice=field('Slice Y','sliceY','range',{min:-64,max:319});
+  field('Show Players','players');field('Show Player Names','playerNames');
   field('Min Y','minY','number',{min:-64,max:319});field('Max Y','maxY','number',{min:-64,max:319});
   field('Chunk Border','borders');field('Coordinates','coordinates');field('Flight Trail','trail');field('Show Waypoints','waypoints');
   field('Marker','marker');field('Tracer','tracer');field('Show Distance','distance');field('Show Name','names');
@@ -263,7 +280,7 @@ class MapView {
    input(prefs,type,'checkbox',this.settings.types[type]?.enabled!==false,v=>{
     (this.settings.types[type]??={}).enabled=v;this.save();this.schedule();
    });
-   input(prefs,type+' 色','color',this.settings.types[type]?.color||color,v=>{
+   input(prefs,type+' Color','color',this.settings.types[type]?.color||color,v=>{
     (this.settings.types[type]??={}).color=v;this.save();this.schedule();
    });
   }
@@ -280,7 +297,7 @@ class MapView {
   this.viewport.addEventListener('wheel',event=>{
    event.preventDefault();
    const previous=this.zoom;
-   this.zoom=clamp(previous*Math.exp(-event.deltaY*(event.deltaMode===1?.035:.0025)),.7,26);
+   this.zoom=clamp(previous*Math.exp(-event.deltaY*(event.deltaMode===1?.035:.0025)),.000008,26);
    const r=this.viewport.getBoundingClientRect();
    const [x,z]=this.panVector(event.clientX-r.left-r.width/2,event.clientY-r.top-r.height/2);
    const factor=(1/previous-1/this.zoom)*this.viewport.clientWidth/r.width;
@@ -292,8 +309,9 @@ class MapView {
   let drag;
   // Capture only over the canvas so the native resize handle remains usable.
   this.overlay.addEventListener('pointerdown',event=>{
+   if(event.button===1){event.preventDefault();return;}
    if(event.button!==0&&event.button!==2)return;
-   drag={x:event.clientX,y:event.clientY,rotate:this.settings.mode==='3D'&&!event.shiftKey&&event.button===0};
+   drag={x:event.clientX,y:event.clientY,rotate:this.settings.mode!=='2D'&&(event.button===2||event.shiftKey)};
    this.overlay.setPointerCapture(event.pointerId);
   });
   this.overlay.addEventListener('pointermove',event=>{
@@ -308,79 +326,143 @@ class MapView {
    this.schedule();
   });
   this.overlay.addEventListener('lostpointercapture',()=>{drag=null});
+  this.overlay.addEventListener('auxclick',async event=>{
+   if(event.button!==1)return;
+   event.preventDefault();
+   if(this.friendBusy)return;
+   const rect=this.viewport.getBoundingClientRect();
+   const x=(event.clientX-rect.left)*this.viewport.clientWidth/rect.width,y=(event.clientY-rect.top)*this.viewport.clientHeight/rect.height;
+   const marker=this.playerHits.filter(p=>Math.hypot(p.x-x,p.y-y)<12).sort((a,b)=>Math.hypot(a.x-x,a.y-y)-Math.hypot(b.x-x,b.y-y))[0]?.row;
+   if(!marker)return;
+   this.friendBusy=true;
+   try{
+    const result=await this.hooks.api('/api/friends',{action:'midclick',world:this.world.key,
+     dimension:this.info.dimension,name:marker.name,botId:marker.botId,add:marker.relation!=='friend'});
+    marker.relation=result.added?'friend':'neutral';
+    this.hooks.notice?.(result.result+(result.notification==='queued'?' · Message queued':''));
+    this.schedule();
+   }catch(error){this.hooks.notice?.(error.message,true);}
+   finally{this.friendBusy=false;}
+  });
   this.canvas3.addEventListener('webglcontextlost',event=>{
    event.preventDefault();this.gpu=null;this.settings.mode='2D';this.updateMode();
   });
   this.updateMode();
  }
  updateMode() {
-  if(this.settings.mode==='3D'&&!this.gpu){
+  if(this.settings.mode!=='2D'&&!this.gpu){
    try{this.gpu=new TerrainGPU(this.canvas3);this.gpu.upload(this.cells);}
    catch(error){this.settings.mode='2D';this.message.textContent=error.message;}
   }
-  const three=this.settings.mode==='3D';
+  const three=this.settings.mode!=='2D';
   this.canvas2.hidden=three;
   this.canvas3.hidden=!three;
-  this.layer.textContent=this.settings.mode;
+  this.layer.value=this.settings.mode;
+  this.slice.parentElement.hidden=this.settings.mode!=='4D';
   this.schedule();
  }
  angleOf() {
-  return this.settings.heading && Number.isFinite(this.bot?.yaw) ? Math.PI-this.bot.yaw : this.settings.mode==='3D'?this.angle:0;
+  return this.settings.heading && Number.isFinite(this.bot?.yaw) ? Math.PI-this.bot.yaw : this.settings.mode!=='2D'&&!this.overview?this.angle:0;
  }
  panVector(x,z) {
-  if(this.settings.mode==='3D')z/=Math.sin(this.tilt);
+  if(this.settings.mode!=='2D'&&!this.overview)z/=Math.sin(this.tilt);
   const a=this.angleOf(), c=Math.cos(a), s=Math.sin(a);
   return [x*c+z*s,-x*s+z*c];
  }
  async refresh() {
   if(this.busy || this.node.p.hidden || !this.hooks.ready())return;
-  this.busy=true;
+  this.busy=true;const updateStarted=performance.now();
   try{
    const preference=this.hooks.follow();
    if(preference!==this.followSetting){this.follow=this.followSetting=preference;}
    const bot=this.hooks.bot(), endpoint=bot?.endpoint;
    const endpointKey=endpoint ? endpoint.host+':'+endpoint.port : '';
-   if(!this.world || this.endpointKey!==endpointKey){
-    const {worlds}=await this.hooks.api('/api/maps');
-    this.world=endpoint ? worlds.find(w=>w.host===endpoint.host&&Number(w.port)===Number(endpoint.port)) : worlds[0];
-    this.endpointKey=endpointKey;
+   if(!this.worlds||Date.now()-(this.catalogAt||0)>=3000){
+    const {worlds}=await this.hooks.api('/api/maps?summary=1');
+    this.worlds=worlds;this.catalogAt=Date.now();
+    this.worldPicker.replaceChildren(el('option','Selected Bot',{value:''}),...worlds.map(w=>
+     el('option',w.host+':'+w.port,{value:w.key})));
    }
-   if(!this.world){this.message.textContent='受信済みの地形を待機中';return;}
+   this.world=this.worlds.find(w=>w.key===this.pinnedWorld)||
+    (endpoint?this.worlds.find(w=>w.host===endpoint.host&&Number(w.port)===Number(endpoint.port)):this.worlds[0]);
+   if(!this.world){this.message.textContent='Waiting for terrain';return;}
+   this.worldPicker.value=this.pinnedWorld||'';
+   this.endpointKey=endpointKey;
    const dimSetting=this.hooks.dimension();
-   const dimension=dimSetting==='Auto'?bot?.dimension||0:['Overworld','Nether','End'].indexOf(dimSetting);
+   const dimension=dimSetting==='Auto'?(this.pinnedWorld?this.world.dimensions?.[0]?.id:bot?.dimension)??0:['Overworld','Nether','End'].indexOf(dimSetting);
    const key=this.world.key+':'+dimension;
    if(key!==this.worldKey){
-    this.worldKey=key;this.chunks.clear();this.record=[];this.queryKey=null;this.follow=this.followSetting;this.markers=[];
-    if(bot?.position)this.center={x:bot.position.x,z:bot.position.z};
+    this.worldKey=key;this.chunks.clear();this.cache.clear();this.versions.clear();this.info=null;this.cells.clear();this.coverage=null;this.overviewKey=null;this.gpu?.upload(this.cells);this.record=[];this.queryKey=null;this.follow=this.followSetting;this.markers=[];
+    if(!this.pinnedWorld&&bot?.position)this.center={x:bot.position.x,z:bot.position.z};
    }
-   if(this.follow&&bot?.position)this.center={x:bot.position.x,z:bot.position.z};
+   if(this.follow&&!this.pinnedWorld&&bot?.position)this.center={x:bot.position.x,z:bot.position.z};
+   this.center.x=clamp(this.center.x,-29999920,29999920);this.center.z=clamp(this.center.z,-29999920,29999920);
    const cx=Math.floor(this.center.x/16),cz=Math.floor(this.center.z/16);
    const physical=Math.max(this.viewport.clientWidth,this.viewport.clientHeight);
-   const range=Math.min(this.hooks.range(),physical/Math.max(1,this.zoom));
-   const radius=clamp(Math.ceil(range/32),1,3);
+   const range=physical/this.zoom;
+   if(this.fitWorld||range>120){
+    const step=2**Math.max(0,Math.min(17,Math.ceil(Math.log2(range/448))));
+    const radius=Math.min(24,Math.ceil(range/(32*step))+2);
+    const qKey=[key,Math.floor(cx/step),Math.floor(cz/step),step,radius].join(':');
+    const p=new URLSearchParams({world:this.world.key,dimension,cx,cz,radius,step});
+    if(!this.fitWorld&&this.overviewKey===qKey)p.set('rev',this.coverage?.rev||'');
+    const result=await this.hooks.api('/api/terrain-overview?'+p);
+    if(result.cells)this.coverage=result;
+    else if(this.coverage)this.coverage.players=result.players;
+    this.overviewKey=qKey;
+    if(this.fitWorld){
+     this.fitWorld=false;
+     const extent=result.extent;
+     if(extent){
+      this.follow=false;
+      this.center={x:(extent.minX+extent.maxX+1)*8,z:(extent.minZ+extent.maxZ+1)*8};
+      this.zoom=clamp(.85*Math.min(this.viewport.clientWidth/((extent.maxX-extent.minX+1)*16),
+       this.viewport.clientHeight/((extent.maxZ-extent.minZ+1)*16)),.000008,26);
+     }
+    }
+    this.info={...this.info,dimension,players:result.players};
+    this.bot=result.players.find(row=>row.own&&row.id===bot?.id)||result.players.find(row=>row.own);
+    this.message.textContent=result.allowed?`${this.coverage?.total||0} recorded chunks · Overview`:'Map recording requires an authorized scope';
+    this.overview=true;this.schedule();return;
+   }
+   const wasOverview=this.overview;this.overview=false;
+   const radius=clamp(Math.ceil(range/32)+1,1,3),visible=[];
+   for(let z=cz-radius;z<=cz+radius;z++)for(let x=cx-radius;x<=cx+radius;x++)visible.push(`${x},${z}`);
    const qKey=[key,cx,cz,radius].join(':');
    const p=new URLSearchParams({world:this.world.key,dimension,cx,cz,radius});
-   if(this.queryKey===qKey){p.set('rev',this.revisions.join('.'));p.set('epoch',this.epoch);}
+   if(this.epoch){
+    p.set('rev',visible.map(k=>this.versions.get(k)||'').join('.'));p.set('epoch',this.epoch);
+   }
    const info=await this.hooks.api('/api/terrain-map?'+p);
-   const previous=this.info;
-   this.queryKey=qKey;
-   this.revisions=info.revisions;
-   this.epoch=info.epoch;
-   this.info=info;
+   const previous=this.info,newWindow=this.queryKey!==qKey;
+   if(this.epoch!==info.epoch){this.cache.clear();this.versions.clear();}
+   this.queryKey=qKey;this.epoch=info.epoch;this.info=info;
    for(const chunk of info.chunks){
     const k=`${chunk.x},${chunk.z}`;
-    this.chunks.delete(k);
+    this.cache.delete(k);
     if(!chunk.sections)continue;
     const sections=new Map(Object.entries(chunk.sections).map(([sy,section])=>[Number(sy),decodeSection(section,name=>{
      if(!this.ids.has(name)){this.ids.set(name,this.palette.length);this.palette.push(name);}
      return this.ids.get(name);
     })]));
-    this.chunks.set(k,{...chunk,sections});
+    this.cache.set(k,{...chunk,sections});
    }
-   for(const [k,chunk] of this.chunks)
-    if(Math.abs(chunk.x-cx)>radius||Math.abs(chunk.z-cz)>radius)this.chunks.delete(k);
+   const active=[];
+   visible.forEach((k,i)=>{
+    const cached=this.cache.get(k);
+    if(cached){this.cache.delete(k);this.cache.set(k,cached);active.push([k,cached]);}
+    this.versions.set(k,info.revisions[i]);
+   });
+   this.chunks=new Map(active);
+   while(this.cache.size>96){
+    const first=this.cache.keys().next().value;this.cache.delete(first);this.versions.delete(first);
+   }
+   if(this.versions.size>256)for(const k of this.versions.keys())
+    if(!this.cache.has(k)&&!visible.includes(k))this.versions.delete(k);
+   this.slice.min=info.minY;this.slice.max=info.maxY;
+   this.slice.value=clamp(this.settings.sliceY,info.minY,info.maxY);
    const oldBot=this.bot?.position;
-   this.bot=info.players.find(row => Number(row.id)===bot?.id)||info.players.find(row=>row.name===bot?.name)||info.players[0];
+   this.bot=info.players.find(row => Number(row.id)===bot?.id)||info.players.find(row=>row.name===bot?.name)||info.players.find(row=>row.own);
    const pos=this.bot?.position;
    if(pos&&(!oldBot||Math.hypot(oldBot.x-pos.x,oldBot.z-pos.z,oldBot.y-pos.y)>.5)){
     this.record.push(pos);
@@ -389,18 +471,20 @@ class MapView {
    this.cut.disabled=!info.scopes.length;
    this.cut.title=this.cut.disabled?'このワールドの探索許可範囲が未設定です':'許可範囲の受信済み地形だけに適用';
    this.markers=info.markers;
-   if(info.chunks.length||!previous||JSON.stringify(previous.scopes)!==JSON.stringify(info.scopes))this.project();
+   if(wasOverview||newWindow||info.chunks.length||!previous||JSON.stringify(previous.scopes)!==JSON.stringify(info.scopes))this.project();
    this.message.textContent=!pos?'Botの位置を待機中':this.settings.coordinates?
     `X ${pos.x.toFixed(1)}　Y ${pos.y.toFixed(1)}　Z ${pos.z.toFixed(1)}　·　${this.chunks.size} chunks`:`${this.chunks.size} chunks`;
    this.schedule();
    if(!this.survey.hidden&&Date.now()>(this.surveyAt||0)+1800)this.refreshSurvey();
   }catch(error){this.message.textContent=error.message;}
-  finally{this.busy=false;}
+  finally{this.updateMs=performance.now()-updateStarted;this.busy=false;}
  }
  project() {
   const info=this.info;
-  if(!info)return;
-  const low=clamp(Math.trunc(this.settings.minY),info.minY,info.maxY),high=clamp(Math.trunc(this.settings.maxY),info.minY,info.maxY);
+  if(!info||!Number.isFinite(info.minY)||this.overview)return;
+  const low=clamp(Math.trunc(this.settings.minY),info.minY,info.maxY);
+  const high=Math.min(clamp(Math.trunc(this.settings.maxY),info.minY,info.maxY),
+   this.settings.mode==='4D'?clamp(this.settings.sliceY,info.minY,info.maxY):info.maxY);
   const cells=new Map();
   if(low<=high)for(const c of this.chunks.values()){
    for(let i=0;i<256;i++){
@@ -423,17 +507,37 @@ class MapView {
    }
   }
   this.cells=cells;
+  this.tileImages=new Map([...this.chunks.values()].map(c=>{
+   const canvas=el('canvas',undefined,{width:16,height:16}),g=canvas.getContext('2d');
+   const image=g.createImageData(16,16);
+   for(let i=0;i<256;i++){
+    const x=c.x*16+(i&15),z=c.z*16+(i>>4),cell=cells.get(`${x},${z}`);
+    if(!cell)continue;
+    const dy=cell.y-(cells.get(`${x},${z-1}`)?.y??cell.y),shade=dy>0?1:dy<0?.70:.86;
+    image.data.set([...cell.color.map(n=>Math.round(n*shade)),255],i*4);
+   }
+   g.putImageData(image,0,0);
+   return [c,{canvas,x:c.x*16,z:c.z*16}];
+  }));
   this.gpu?.upload(cells);
  }
  schedule() {
   if(this.frame||this.node.p.hidden)return;
   this.frame=requestAnimationFrame(()=>{this.frame=0;this.draw();});
  }
+ diagnostics(){
+  return {mode:this.settings.mode,overview:!!this.overview,updateMs:this.updateMs??null,cachedChunks:this.cache.size,
+   displayedChunks:this.chunks.size,renderedFramesLastSecond:(this.drawTimes||[]).filter(t=>performance.now()-t<1000).length};
+ }
  draw() {
   if(this.node.p.hidden)return;
+  const now=performance.now();
+  this.drawTimes=(this.drawTimes||[]).filter(t=>now-t<1000).concat(now);
   const w=this.viewport.clientWidth,h=this.viewport.clientHeight;
   if(!w||!h)return;
-  const ratio=Math.min(2,devicePixelRatio||1),zoom=this.zoom,three=this.settings.mode==='3D';
+  const ratio=Math.min(2,devicePixelRatio||1),zoom=this.zoom,three=this.settings.mode!=='2D'&&!this.overview;
+  this.canvas2.hidden=three;
+  this.canvas3.hidden=!three;
   const scene=three?this.canvas3:this.canvas2;
   for(const canvas of [scene,this.overlay]){
    const width=Math.round(w*ratio),height=Math.round(h*ratio);
@@ -452,18 +556,30 @@ class MapView {
    const g=this.canvas2.getContext('2d');g.setTransform(ratio,0,0,ratio,0,0);
    g.fillStyle='#0e1015';g.fillRect(0,0,w,h);
    g.translate(w/2,h/2);g.rotate(a);g.scale(zoom,zoom);g.translate(-this.center.x,-this.center.z);
-   for(const c of this.cells.values()){
-    const dy=c.y-(this.cells.get(`${c.x},${c.z-1}`)?.y??c.y);
-    const shade=dy>0?1:dy<0?.70:.86;
-    g.fillStyle='rgb('+c.color.map(n=>Math.round(n*shade)).join(',')+')';
-    g.fillRect(c.x,c.z,1.015,1.015);
-   }
+   g.imageSmoothingEnabled=false;
+   if(this.overview){
+    const step=16*(this.coverage?.step||1);
+    for(const [x,z,count] of this.coverage?.cells||[]){
+     g.fillStyle=`rgba(105,165,185,${Math.min(.92,.4+Math.log2(count+1)*.095)})`;
+     g.fillRect(x*16,z*16,step,step);
+    }
+   }else for(const tile of this.tileImages?.values()||[])g.drawImage(tile.canvas,tile.x,tile.z);
   }
   const g=this.overlay.getContext('2d');
   g.setTransform(ratio,0,0,ratio,0,0);g.clearRect(0,0,w,h);
+  this.playerHits=[];
   const s=this.settings,p=this.bot?.position;
+  if(s.players)for(const row of this.info?.players||[]){
+   if(row.own&&row===this.bot)continue;
+   const [x,y]=coords(row.position.x,row.position.y,row.position.z);
+   if(x<0||y<0||x>w||y>h)continue;
+   g.fillStyle=row.relation==='friend'?'#76e7bd':'#e1d8ff';g.strokeStyle='#1a1525';g.lineWidth=1;
+   g.beginPath();g.arc(x,y,4,0,Math.PI*2);g.fill();g.stroke();
+   if(s.playerNames){g.font='11px system-ui';g.strokeText(row.name,x+6,y-5);g.fillText(row.name,x+6,y-5);}
+   if(!row.own)this.playerHits.push({x,y,row});
+  }
   const line=(a,b)=>{g.beginPath();g.moveTo(...a);g.lineTo(...b);g.stroke();};
-  if(s.borders){
+  if(s.borders&&!this.overview){
    g.strokeStyle='#a5b1c470';g.lineWidth=1;
    for(const c of this.chunks.values()){
     const x=c.x*16,z=c.z*16;
@@ -509,17 +625,17 @@ class MapView {
  }
  buildSurvey(){
   const s=this.survey;
-  this.surveyStatus=el('div','探索状態を取得中',{className:'lumis-map-status'});
+  this.surveyStatus=el('div','Loading Survey',{className:'lumis-map-status'});
   s.append(this.surveyStatus);
   const fields=el('div',undefined,{className:'lumis-map-prefs'});
   const values={};
   for(const [label,key,initial] of [
    ['From X','x1',0],['From Z','z1',0],['To X','x2',127],['To Z','z2',127],
-   ['MaxDistance','maxDistance',2048],['FlightHeight','flightHeight',3],['交換耐久値 %','replaceAt',3]
+   ['MaxDistance','maxDistance',2048],['FlightHeight','flightHeight',3],['Replace At %','replaceAt',3]
   ]) values[key]=input(fields,label,'number',initial,()=>{});
   for(const [label,key,initial] of [
    ['SaveProgress','saveProgress',true],['AutoResume','autoResume',false],
-   ['自動歩行','autoWalk',true],['ElytraFly','flight',false],['AutoElytra','autoElytra',true]
+   ['Walk Fallback','autoWalk',true],['ElytraFly','flight',false],['AutoElytra','autoElytra',true]
   ])values[key]=input(fields,label,'checkbox',initial,()=>{});
   s.append(fields);
   const run=async (action,data={})=>{
@@ -528,20 +644,20 @@ class MapView {
     await this.refreshSurvey();this.refresh();
    }catch(error){this.surveyStatus.textContent=error.message;}
   };
-  button(s,'探索を開始',()=>run('start',Object.fromEntries(Object.entries(values).map(([key,i])=>[key,i.type==='checkbox'?i.checked:i.valueAsNumber]))));
-  button(s,'停止',()=>run('stop'));
+  button(s,'Start Survey',()=>run('start',Object.fromEntries(Object.entries(values).map(([key,i])=>[key,i.type==='checkbox'?i.checked:i.valueAsNumber]))));
+  button(s,'Stop',()=>run('stop'));
   this.surveyValues=values;
   const section=el('details',undefined,{className:'lumis-filters'});
-  section.append(el('summary','マーカーを登録'));
+  section.append(el('summary','Register Marker'));
   const group=el('div',undefined,{className:'lumis-map-prefs'});
-  const type=select(group,'種類',Object.keys(markerColors),'Waypoint',()=>{});
-  const name=input(group,'表示名','text','',()=>{},{maxLength:64});
+  const type=select(group,'Type',Object.keys(markerColors),'Waypoint',()=>{});
+  const name=input(group,'Label','text','',()=>{},{maxLength:64});
   const position=['X','Y','Z'].map((axis,i)=>input(group,axis,'number',i===1?64:0,()=>{}));
   section.append(group);
   const data=()=>({type:type.value,name:name.value,x:position[0].valueAsNumber,y:position[1].valueAsNumber,z:position[2].valueAsNumber});
-  button(section,'現在座標',()=>{const p=this.hooks.bot()?.position;if(p)['x','y','z'].forEach((axis,i)=>position[i].value=Math.floor(p[axis]));});
-  button(section,'登録',()=>run('marker',data()));
-  button(section,'この座標から削除',()=>run('remove-marker',data()));
+  button(section,'Bot Position',()=>{const p=this.hooks.bot()?.position;if(p)['x','y','z'].forEach((axis,i)=>position[i].value=Math.floor(p[axis]));});
+  button(section,'Add Marker',()=>run('marker',data()));
+  button(section,'Remove Marker',()=>run('remove-marker',data()));
   s.append(section);
  }
  async refreshSurvey(){

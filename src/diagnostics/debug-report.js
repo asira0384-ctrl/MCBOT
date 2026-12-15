@@ -38,6 +38,10 @@ function report(manager,ids){
   row.xboxFriends=clean(manager.xboxFriends?.diagnostics?.(id)||null);
   row.selectedVersion=s.builderVersion||'auto';
   if(b){
+   const portal=b.entity?.position&&b.blockAt?.(b.entity.position);
+   row.navigation=clean({liquid:b.liquidState??null,portalContact:!!portal&&/^(?:portal|nether_portal|end_portal)$/.test(portal.name),
+    dimensions:b.dimensionHistory||[],elytra:require('../../model/world/survey/survey').flightStatus(w)||
+     {active:!!w.runtime?.travel?.elytra,state:w.runtime?.travel?.waiting},water:b.safety?.snapshot?.()});
    const delivery=require('../../model/chat/delivery/chat-delivery').snapshot(b);
    row.chat={queue:b.chatQueue?.snapshot(),delivery:delivery&&{type:delivery.type,status:delivery.status,at:delivery.at,error:delivery.status==='rejected'?'server-rejected':delivery.error}};
   }
@@ -51,6 +55,11 @@ function report(manager,ids){
   }
   return row;
  });
- return {format:'asira-debug-v1',product:'LumisBot',productVersion:require('../../package.json').version,build:'7.25',repairRevision:'R5',chatRevision:'fleet-2',chatRequests:(manager.chatRequestsLog||[]).map(row=>({...row,results:row.results.filter(r=>ids.includes(r.id))})).filter(row=>row.results.length),processCrash:clean(require('./join-journal').crash(manager.store)),dependencies:{bedrockProtocol:require('bedrock-protocol/package.json').version,minecraftData:require('minecraft-data/package.json').version,prismarineChunk:require('prismarine-chunk/package.json').version},generatedAt:new Date().toISOString(),summary:{selected:rows.length,connected:rows.filter(r=>r.connected).length,mining:rows.filter(r=>r.running).length},bots:rows};
+ const env=manager.web?.env||process.env,memory=process.memoryUsage(),cpu=process.cpuUsage();
+ const service={uptimeSeconds:process.uptime(),cpuUserMs:cpu.user/1000,cpuSystemMs:cpu.system/1000,
+  memory:{rss:memory.rss,heapUsed:memory.heapUsed,external:memory.external},railway:!!env.RAILWAY_ENVIRONMENT};
+ const lumisAI=require('../../model/chat/ai/chat-mode').diagnostics(manager,env);
+ const gameAI=(manager.aiDebug||[]).slice(-30).map(({at,id,stage,reason})=>clean({at,id,stage,reason}));
+ return {service,lumisAI,gameAI,map:manager.atlas?.stats?.(),format:'asira-debug-v1',product:'LumisBot',productVersion:require('../../package.json').version,build:'7.25',repairRevision:'R5',chatRevision:'fleet-2',chatRequests:(manager.chatRequestsLog||[]).map(row=>({...row,results:row.results.filter(r=>ids.includes(r.id))})).filter(row=>row.results.length),processCrash:clean(require('./join-journal').crash(manager.store)),dependencies:{bedrockProtocol:require('bedrock-protocol/package.json').version,minecraftData:require('minecraft-data/package.json').version,prismarineChunk:require('prismarine-chunk/package.json').version},generatedAt:new Date().toISOString(),summary:{selected:rows.length,connected:rows.filter(r=>r.connected).length,mining:rows.filter(r=>r.running).length},bots:rows};
 }
 module.exports={report,clean};

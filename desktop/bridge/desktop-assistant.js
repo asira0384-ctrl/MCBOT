@@ -12,7 +12,7 @@ async function chat(web,session,d){
  const actor=String(session.discordId||session.owner);
 
  try {
-  const result=await assistant.answer(web.manager,'hud:'+actor,d.message,{web:d.web===true,env,stream:false});
+  const result=await assistant.answer(web.manager,'hud:'+actor,assistant.questionFromBody(d),{web:d.web===true,env,stream:false});
   return {ok:true,reply:result.text,sources:result.sources,actions:[],model:'LumisAI'};
  } catch(error) {
   if(error.status!==503)throw error;

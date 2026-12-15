@@ -177,6 +177,7 @@ function _simulateTick(bot) {
     const inWater = bot.blockAt ? isInWater(bot, entity) : false
     const inLava = bot.blockAt ? isInLava(bot, entity) : false
     const onClimbable = bot.blockAt ? isOnClimbable(bot, entity) : false
+    bot.liquidState = inWater ? 'water' : inLava ? 'lava' : 'dry'
 
     if(inWater||inLava||onClimbable)bot.settling=false
     // --- Calculate horizontal input vector ---

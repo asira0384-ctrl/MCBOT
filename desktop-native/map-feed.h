@@ -2,7 +2,7 @@
 
 static int mapChunk(double world){return (int)std::floor(world/16.0);}
 
-struct MapFilter {int low,high;bool bedrock,ceiling;};
+struct MapFilter {int low,high;bool bedrock,ceiling,water=false,lava=false;};
 struct MapCamera {
  double x=0,z=0,zoom=1;
  bool follow=true,initialized=false;
@@ -10,11 +10,12 @@ struct MapCamera {
  void reset(const std::string& world,double px,double pz){
   key=world;x=px;z=pz;zoom=1;follow=true;initialized=true;
  }
- int span(double range)const{return std::clamp((int)std::round(range/zoom),8,94);}
+ double worldSpan(double range)const{return std::clamp(range/zoom,8.,60000000.);}
+ int span(double range)const{return std::clamp((int)std::round(worldSpan(range)),8,112);}
  void wheel(double steps,double relx,double relz,double range){
-  const int before=span(range);
-  zoom=std::clamp(zoom*std::pow(1.22,steps),.35,16.);
-  const int after=span(range);
+  const double before=worldSpan(range);
+  zoom=std::clamp(zoom*std::pow(1.22,steps),.000001,16.);
+  const double after=worldSpan(range);
   x=std::clamp(x+(before-after)*relx,-29999920.,29999920.);
   z=std::clamp(z+(before-after)*relz,-29999920.,29999920.);
   follow=false;
@@ -28,7 +29,9 @@ class MapFeed{
  };
  struct Tile{std::map<int,Layer> layers;};
  std::map<std::pair<int,int>,Tile> tiles;
- std::vector<std::string> revisions;
+ std::map<std::pair<int,int>,std::string> revisions;
+ std::vector<std::pair<int,int>> viewport;
+ std::vector<std::pair<int,int>> recent;
  J scopes=J::array(),players=J::array(),markers=J::array();
  std::string key,query,epoch;
  int minimum=-64,maximum=319;
@@ -51,25 +54,33 @@ class MapFeed{
 public:
  std::string address(const std::string&world,int dimension,int cx,int cz,int radius){
   std::string prefix=world+"&dimension="+std::to_string(dimension);
-  if(key!=prefix){key=prefix;tiles.clear();epoch.clear();query.clear();revisions.clear();}
+  if(key!=prefix){key=prefix;tiles.clear();epoch.clear();query.clear();revisions.clear();recent.clear();}
   std::string route=prefix+"&cx="+std::to_string(cx)+"&cz="+std::to_string(cz)+"&radius="+std::to_string(radius);
-  if(route!=query){
-   query=route;revisions.clear();
-   // All tiles in the new window are re-requested. Discard overlapping tiles
-   // now so a missing or reset server tile cannot show stale geometry.
-   tiles.clear();
-  }
+  query=route;
+  viewport.clear();
+  for(int z=cz-radius;z<=cz+radius;z++)for(int x=cx-radius;x<=cx+radius;x++)viewport.emplace_back(x,z);
   std::string result="/api/desktop/terrain-map?world="+route;
-  if(!epoch.empty()&&!revisions.empty()){
+  if(!epoch.empty()){
    result+="&epoch="+epoch+"&rev=";
-   for(size_t i=0;i<revisions.size();++i){if(i)result+='.';result+=revisions[i];}
+   for(size_t i=0;i<viewport.size();++i){
+    if(i)result+='.';
+    const auto found=revisions.find(viewport[i]);if(found!=revisions.end())result+=found->second;
+   }
   }
   return result;
  }
 
  void absorb(const J&reply){
-  if(reply.value("epoch","")!=epoch){tiles.clear();epoch=reply.value("epoch","");}
-  revisions=reply.value("revisions",std::vector<std::string>{});
+  if(reply.value("epoch","")!=epoch){
+   tiles.clear();revisions.clear();recent.clear();epoch=reply.value("epoch","");
+  }
+  const auto encoded=reply.value("revisions",std::vector<std::string>{});
+  for(size_t i=0;i<viewport.size()&&i<encoded.size();i++){
+   revisions[viewport[i]]=encoded[i];
+   recent.erase(std::remove(recent.begin(),recent.end(),viewport[i]),recent.end());
+   recent.push_back(viewport[i]);
+  }
+  while(recent.size()>96){tiles.erase(recent.front());revisions.erase(recent.front());recent.erase(recent.begin());}
   minimum=reply.value("minY",-64);maximum=reply.value("maxY",319);
   scopes=reply.value("scopes",J::array());players=reply.value("players",J::array());markers=reply.value("markers",J::array());
   for(const auto&chunk:reply.value("chunks",J::array())){
@@ -115,7 +126,7 @@ public:
    bool found=false;
    for(int y=max;y>=low;y--){
     const std::string&n=at(t,x,y,z);
-    if(n.empty()||n=="unknown"||knownAir(n)||(filter.bedrock&&n=="bedrock"))continue;
+    if(n.empty()||n=="unknown"||knownAir(n)||(filter.bedrock&&n=="bedrock")||(filter.water&&n.find("water")!=std::string::npos)||(filter.lava&&n.find("lava")!=std::string::npos))continue;
     auto [color,fresh]=indices.emplace(n,(int)palette.size());
     if(fresh)palette.push_back(n);
     cells.push_back(color->second);heights.push_back(y);found=true;break;
@@ -131,3 +142,6 @@ public:
 static MapCamera mapCamera;
 static MapFeed mapFeed;
 static float mapLeft,mapTop,mapWidth,mapHeight;
+static bool mapPan=false,mapFit=false;
+static float mapLastX=0,mapLastY=0;
+static J mapPlayerHits=J::array();

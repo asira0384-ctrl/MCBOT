@@ -3,7 +3,7 @@
 const {Vec3} = require('vec3');
 const {bounds} = require('../../../src/bedrock/subchunk-request');
 const {action} = require('../../../src/bedrock/session');
-const {moveEntity} = require('../../../vendor/bedrockflayer/lib/physics/collision');
+const {moveEntity,isInWater,isInLava} = require('../../../vendor/bedrockflayer/lib/physics/collision');
 const durability = 433;
 const clamp=(n,min,max)=>Math.max(min,Math.min(max,n));
 const rad=Math.PI/180;
@@ -189,6 +189,9 @@ function landingTarget(travel,f) {
 
 function step(travel) {
  const b=travel.bot,f=travel.elytra,p=b.entity.position;
+ if(b.blockAt&&(isInWater(b,b.entity)||isInLava(b,b.entity))){
+  finish(travel,'滑空を終了・液体内の移動に移行');return false;
+ }
  if(f.epoch!==b.positionEpoch||f.dimension!==b.dimensionId||!f.allowed(p)){
   finish(travel,'位置補正またはディメンションの変更');return false;
  }

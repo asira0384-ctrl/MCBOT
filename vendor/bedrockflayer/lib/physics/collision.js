@@ -410,20 +410,24 @@ function _isInLiquid(bot, entity, liquidType) {
     const bb = AABB.fromPlayer(entity.position, width, height)
 
     const minX = Math.floor(bb.minX)
-    const maxX = Math.floor(bb.maxX)
+    const maxX = Math.floor(bb.maxX - 1e-7)
     const minY = Math.floor(bb.minY)
-    const maxY = Math.floor(bb.maxY)
+    const maxY = Math.floor(bb.maxY - 1e-7)
     const minZ = Math.floor(bb.minZ)
-    const maxZ = Math.floor(bb.maxZ)
+    const maxZ = Math.floor(bb.maxZ - 1e-7)
 
     for (let x = minX; x <= maxX; x++) {
         for (let y = minY; y <= maxY; y++) {
             for (let z = minZ; z <= maxZ; z++) {
                 const block = bot.blockAt ? bot.blockAt({ x, y, z }, false) : null
-                if (block) {
-                    if (liquidType === 'water' && (block.name === 'water' || block.name === 'flowing_water')) return true
-                    if (liquidType === 'lava' && (block.name === 'lava' || block.name === 'flowing_lava')) return true
-                }
+                if (block?.name !== liquidType && block?.name !== 'flowing_' + liquidType) continue
+                // Bedrock's low three bits indicate horizontal depth; bit 3 marks falling liquid.
+                const depth = block.getProperties?.()?.liquid_depth
+                const above = bot.blockAt({ x, y: y + 1, z }, false)
+                const covered = above?.name === liquidType || above?.name === 'flowing_' + liquidType
+                const height = !covered && Number.isInteger(depth) && depth >= 0 && depth < 8
+                    ? (8 - depth) / 9 : 1
+                if (bb.minY < y + height - 1e-7) return true
             }
         }
     }

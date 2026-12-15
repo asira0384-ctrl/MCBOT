@@ -28,18 +28,34 @@ function configure(store,d){
 }
 async function handle(m,w,p,chat){
  const match=/^[!?](aig|ai)(?=$|\s|[ぁ-んァ-ヶ一-龠？?@])\s*(.*)$/iu.exec(chat.message);if(!match)return false;
- if(match[1].toLowerCase()==='ai'&&m.store.data.desktopAIEnabled===false)return true;
+ 
  debug(m,w.id,'受信','AIコマンドを認識');const cfg=m.store.data.gameAI??={mode:'list',allow:[],notes:[]};
  const admin=m.store.authorized(p,w.bot.players),profile=w.bot.players.get(norm(chat.name));
  const verified=adminUser.verified(p,profile,chat.name);
  // Display-only server chat can answer read-only questions for an online allowed MCID.
  // Never grant training or operator commands from a formatted display name.
- const registered=profile&&(cfg.allow.includes(norm(chat.name))||(m.store.data.admins||[]).some(a=>norm(a.name)===norm(chat.name)&&a.xuid&&String(a.xuid)===String(profile.xuid)));
+ const registered=profile&&((cfg.allow||[]).includes(norm(chat.name))||(m.store.data.admins||[]).some(a=>norm(a.name)===norm(chat.name)&&a.xuid&&String(a.xuid)===String(profile.xuid)));
  const senderOK=(!p.source_name||norm(p.source_name)===norm(chat.name))&&(!p.xuid||/^0+$/.test(String(p.xuid))||String(p.xuid)===String(profile?.xuid));
- const training=match[1].toLowerCase()==='aig';if(training?!(verified&&(admin||adminUser.allows(m.store,p))):!(admin||verified&&adminUser.allows(m.store,p))&&!(cfg.mode==='all'||senderOK&&registered)){debug(m,w.id,'権限','公開範囲・許可MCID・本人確認を確認');m.trace?.(w.id,'AI: '+chat.name+' の質問・指示を権限設定で拒否（公開範囲・許可MCIDを確認）');return true;}
- const scope=w.bot.config.host+':'+w.bot.config.port,now=Date.now();m.aiSeen??=new Map();for(const [k,t] of m.aiSeen)if(now-t>15000)m.aiSeen.delete(k);
- const k=scope+'|'+norm(chat.name)+'|'+norm(chat.message);if(now-(m.aiSeen.get(k)||0)<(training?1500:5000)){debug(m,w.id,'抑制','同じプレイヤーへの短時間の重複返信');return true;}m.aiSeen.set(k,now);
- const say=t=>{if(!w.bot.connected||m.workers.get(w.id)!==w)return;const ok=w.bot.chat(reply(w.id,chat.name,t),false,{priority:true,dedupeMs:5000});debug(m,w.id,'返信',ok===false?'未送信：待機上限または重複':'キュー受付（サーバー表示未確認）');m.trace?.(w.id,ok===false?'AI: 待機上限または重複制限で未送信':'AI: 返信を送信キューに受付');};const q=(match[2]||'').trim().slice(0,500);
+ const training=match[1].toLowerCase()==='aig';
+ if(training&&!(verified&&(admin||adminUser.allows(m.store,p))))return true;
+ const scope=w.bot.config.host+':'+w.bot.config.port,now=Date.now();m.aiSeen??=new Map();
+ for(const [key,at] of m.aiSeen)if(now-at>5000)m.aiSeen.delete(key);
+ const k=scope+'|'+(senderOK?'matched':'unverified')+'|'+norm(chat.name)+'|'+norm(chat.message);
+ if(m.aiSeen.has(k)){debug(m,w.id,'抑制','短時間の重複返信');return true;}
+ if(m.aiSeen.size>=1024)return true;
+ m.aiSeen.set(k,now);
+ const say=text=>{
+  if(!w.bot.connected||m.workers.get(w.id)!==w){debug(m,w.id,'未送信','接続終了');return;}
+  const ok=w.bot.chat(reply(w.id,chat.name,text),false,{priority:true,dedupeMs:5000});
+  debug(m,w.id,'返信',ok===false?'未送信：待機上限または重複':'キュー受付（サーバー表示未確認）');
+ };
+ if(!training&&!(admin||verified&&adminUser.allows(m.store,p))&&!(senderOK&&(cfg.mode==='all'||registered))){
+  debug(m,w.id,'権限','公開範囲・許可MCID・本人確認を確認');
+  if(!training&&senderOK&&profile)say('AI access denied. Ask an admin to check the allow list.');
+  return true;
+ }
+ if(!training&&m.store.data.desktopAIEnabled===false){say('In-game AI is disabled.');return true;}
+ const q=(match[2]||'').trim().slice(0,500);
  try{
  if(training){
  const normalized=q.normalize('NFKC');
@@ -73,13 +89,23 @@ async function handle(m,w,p,chat){
  const assistant=require('./chat-mode');
  const user=verified&&profile?.xuid?'xuid:'+profile.xuid:'name:'+norm(chat.name);
  const web=/^(?:web|検索)\s+/iu.test(q);
- const out=await assistant.answer(m,'game:'+scope+':'+user,web?q.replace(/^(?:web|検索)\s+/iu,''):q,{web,short:true});
+ const out=await assistant.answer(m,'game:'+scope+':'+user,web?q.replace(/^(?:web|検索)\s+/iu,''):q,{web,short:true,env:m.web?.env||process.env,signal:AbortSignal.timeout(30_000)});
  debug(m,w.id,'応答',`LumisAI ${out.timing.mode} 初回 ${out.timing.firstMs}ms / 完了 ${out.timing.totalMs}ms`);const source=out.sources?.[0]?.url;
  if(source){
   const reference=source.length<=120?source:new URL(source).origin;
   say(out.text.slice(0,Math.max(30,176-reference.length))+' '+reference);
  }else say(out.text);
 
- }catch(e){debug(m,w.id,'エラー',e?.providerStatus?'HTTP '+e.providerStatus:e?.name==='TimeoutError'?'通信タイムアウト':training?'管理操作失敗':'通信・応答の読み取り失敗');say(training?'管理操作に失敗しました。':e?.status===429||e?.status===503?e.message:'LumisAIの回答を取得できませんでした。');}return true;
+ }catch(e){debug(m,w.id,'エラー',e?.providerStatus?'HTTP '+e.providerStatus:e?.name==='TimeoutError'?'通信タイムアウト':training?'管理操作失敗':'通信・応答の読み取り失敗');say(training?'管理操作に失敗しました。':e?.name==='TimeoutError'?'LumisAI timed out.':e?.status===429||e?.status===503||e?.status===400?e.message:'LumisAIの回答を取得できませんでした。');}return true;
 }
-module.exports={handle,reply,settings,configure,debug};
+function dispatch(manager,worker,packet){
+ const chat=require('../delivery/chat-input').aiChat(packet);
+ if(!chat)return false;
+ if(manager.desktopOnly&&/^[!?]aig(?=$|\s|[^a-z])/iu.test(chat.message))return true;
+ handle(manager,worker,packet,chat).catch(error=>{
+  debug(manager,worker.id,'エラー','チャット処理失敗');
+  manager.trace?.(worker.id,'AIチャット処理失敗: '+error.name);
+ });
+ return true;
+}
+module.exports={handle,dispatch,reply,settings,configure,debug};

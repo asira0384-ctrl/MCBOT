@@ -48,7 +48,7 @@ case 'xbox-friends':{
 }
 case 'debug-export':return {ok:true,report:require('../../src/diagnostics/debug-report').report(m,ids())};
 case 'form-response':{const chosen=ids();if(chosen.length!==1)throw fail('Choose one bot form. Each form must be submitted manually.');return require('../../src/bedrock/server-forms').respond(m.workers.get(chosen[0])?.bot,d.token,d.response,d.cancel===true);}
-case 'relation':{if(!['friend','enemy'].includes(d.kind)||!['add','remove'].includes(d.operation))throw fail('リスト操作を選択してください');const name=require('../../model/chat/delivery/chat-output').name(d.name);return {result:await m.execute(String(m.names.keys().next().value),d.kind+' '+d.operation+' '+name,'web')};}
+case 'relation':{if(!['friend','enemy'].includes(d.kind)||!['add','remove'].includes(d.operation))throw fail('リスト操作を選択してください');const name=require('../../model/chat/delivery/chat-output').name(d.name);if(d.kind==='friend'){web.requireOwner(s);return require('../../model/social/friend-list').change(m,d.operation,name,d.target||'all');}return {result:await m.execute(String(m.names.keys().next().value),d.kind+' '+d.operation+' '+name,'web')};}
 case 'queue-clear':{let count=0;for(const id of ids())count+=m.workers.get(id)?.bot.chatQueue?.clear()||0;return {ok:true,result:'Cleared '+count+' queued messages'};}
 case 'instant':{if(!['kit','world','back'].includes(d.kind))throw fail('操作を選択してください');let value=String(d.value||'').trim();if(value.length>80||/[\x00-\x1f]/.test(value))throw fail('入力を確認してください');return await web.command({target:d.target,command:d.kind+(value?' '+value:'')});}
 

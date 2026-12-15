@@ -16,6 +16,7 @@ async function main() {
  console.log('データ保存先: ' + directory);
  const manager = new Manager(store);
  manager.desktopOnly = true;
+ manager.atlas?.configureRecording(process.env);
  manager.web = new WebControl(manager);
  manager.web.deviceAccess = new DeviceAccess(directory);
 

@@ -62,7 +62,7 @@ defs.TPA=[E('Action','Request',['Request','Accept','Deny']),T('Player')];
 defs.PublicChat=[T('Message')];defs.PrivateChat=[T('Player'),T('Message')];defs.Players=[];
 S.on.Weather??=S.on.Snow!==false;
 
-function labelOf(m){return ({Gemini:'LumisAI',MapHUD:'Map',HealthHUD:'BotHealth',BpsHUD:'BPS',HotbarHUD:'Hotbar',PlayerListHUD:'PlayerList',AutoTPA:'AutoTPAccept'})[m]||m}
+function labelOf(m){return ({ExportDebug:'Export Debug',Gemini:'LumisAI',MapHUD:'Map',HealthHUD:'BotHealth',BpsHUD:'BPS',HotbarHUD:'Hotbar',PlayerListHUD:'PlayerList',AutoTPA:'AutoTPAccept'})[m]||m}
 function val(m,n){return S.val[m+'/'+n]??defs[m]?.find(a=>a[0]===n)?.[2]}
 
 function appearance(){let root=document.documentElement,g=k=>val('ClickGUI',k);
@@ -79,6 +79,30 @@ function playToggle(on,force=false){if(!force&&!S.on.ToggleSound)return;let pair
 
 function open(o){if(!o)return;let i=opened.indexOf(o);if(i>=0){opened.splice(i,1);o.box.classList.remove('open');o.b.classList.remove('open');o.box.inert=true;return}if(opened.length===2)open(opened[0]);opened.push(o);o.box.inert=false;o.box.classList.add('open');o.b.classList.add('open')}
 
+defs.ClickGUI.push(E('Layout Mode','Auto',['Auto','Custom']),R('Category Spacing',8,4,24),R('HUD Scale',100,65,150),R('Tooltip Opacity',92,25,100));
+groups.Player.push('MidClick');groups.Control.push('ExportDebug');
+defs.MidClick=[];
+function customLayout(){return val('ClickGUI','Layout Mode')==='Custom';}
+async function openMidClick(){
+ try{
+  const {settings}=await api('/api/friends');
+  tools('MidClick',box=>{
+   const controls={};
+   for(const [key,title] of [['enabled','Enabled'],['message','Message'],['prefix','Prefix'],['addMessage','Add Message'],['removeMessage','Remove Message']]){
+    const label=document.createElement('label'),input=document.createElement('input');
+    label.append(document.createTextNode(title+' '),input);box.append(label,document.createElement('br'));
+    input.type=typeof settings[key]==='boolean'?'checkbox':'text';
+    if(input.type==='checkbox')input.checked=settings[key];else input.value=settings[key];
+    controls[key]=input;
+   }
+   button(box,'Save',async()=>{
+    try{await api('/api/friends',{action:'settings',...Object.fromEntries(Object.entries(controls).map(([key,input])=>[key,input.type==='checkbox'?input.checked:input.value]))});
+     status('MidClick settings saved');
+    }catch(error){status(error.message,true);}
+   });
+  });
+ }catch(error){status(error.message,true);}
+}
 function settings(m){let box=document.createElement('section'),inner=document.createElement('div');box.className='opts';box.inert=true;box.append(inner);
 if(m==='Nuke')button(inner,'Nuke Debug Log',async()=>{
  const {report}=await api('/api/control',{action:'nuke-log',target:target()});
@@ -87,7 +111,9 @@ if(m==='Nuke')button(inner,'Nuke Debug Log',async()=>{
  link.download='Lumis-Debug-Nuke-'+Date.now()+'.json';link.click();setTimeout(()=>URL.revokeObjectURL(link.href),1000);
 });
 for(let[n,type,def,lo,hi,step]of defs[m]||[]){let label=document.createElement('label'),multi=['Players','Messages','Allowed Players','Join','Leave','Chat','Message'].includes(n),f=document.createElement(type==='select'?'select':type==='text'&&multi?'textarea':'input'),v=val(m,n)??def;
-label.append(document.createTextNode(n));if(m==='ClickGUI'&&n.startsWith('Shader ')&&n!=='Shader Mode')label.dataset.shaderSetting='1';
+label.append(document.createTextNode(n));
+const description=type==='range'?`Default ${def}. Range ${lo}–${hi}. Step ${step}.`:type==='select'?`Default ${def}. Choices: ${lo.join(', ')}.`:type==='checkbox'?`Default ${def?'ON':'OFF'}.`:'';
+label.dataset.helpModule=m;label.dataset.helpField=n;label.dataset.helpDefault=description;if(m==='ClickGUI'&&n.startsWith('Shader ')&&n!=='Shader Mode')label.dataset.shaderSetting='1';
 if(type==='select'){for(let x of lo)f.add(new Option(x,x));f.value=v;}else{if(f.tagName!=='TEXTAREA')f.type=type;if(type==='range'){f.min=lo;f.max=hi;f.step=step}if(type==='checkbox')f.checked=!!v;else f.value=v;}
 if(['Target','Player','IP'].includes(n)&&f.tagName==='INPUT'){if(n!=='IP')f.setAttribute('list','online-names');f.autocomplete='off'}
 if(type==='color'){let hex=document.createElement('output');hex.textContent=v;label.append(hex);f.addEventListener('input',()=>hex.textContent=f.value)}
@@ -99,11 +125,25 @@ if(m==='ClickGUI'){let l=document.createElement('label');l.textContent='Wallpape
 if(['Connect','TPA','PublicChat','PrivateChat','CustomCommand','AdminUser'].includes(m)){let b=document.createElement('button');b.className='plain';b.textContent=m==='AdminUser'?'Save':m==='Connect'?'Save server':m==='TPA'?'Send TPA':'Send';b.onclick=()=>controlAction(m);inner.append(b)}
 if(remoteCatalog[m]&&!defs[m].length){let note=document.createElement('small');note.textContent='Left click: ON / OFF';inner.append(note)}return box}
 
-for(const [g,ms]of Object.entries(groups)){let p=document.createElement('section'),h=document.createElement('button'),l=document.createElement('div');p.className='panel';h.className='cap';h.innerHTML=g+'<span>⠿</span>';l.className='list';p.append(h,l);space.append(p);panels.push([g,p,h]);for(const m of ms){let b=document.createElement('button');b.textContent=labelOf(m);b.className='row';l.append(b);let account=g==='Account';if(account){let dot=document.createElement('i');dot.className='dot';b.prepend(dot)}let box=account?null:settings(m),o={b,box,m,account,g};if(box)l.append(box);rows.push(o);b.onclick=()=>handleClick(o);b.oncontextmenu=e=>{e.preventDefault();if(box)open(o)};b.onkeydown=e=>{if(e.key==='F2'&&box){e.preventDefault();open(o)}}}
-let drag=null,t;h.onpointerdown=e=>{if(e.button!==0)return;h.setPointerCapture(e.pointerId);drag={dx:(e.clientX-p.getBoundingClientRect().left)/(val('ClickGUI','Scale')/100),dy:(e.clientY-p.getBoundingClientRect().top)/(val('ClickGUI','Scale')/100),active:false};t=setTimeout(()=>{if(!drag)return;drag.active=true;p.classList.add('drag');p.style.zIndex=++z},240)};h.onpointermove=e=>{if(!drag?.active)return;const r=space.getBoundingClientRect();place(p,(e.clientX-r.left)/(val('ClickGUI','Scale')/100)-drag.dx+space.scrollLeft,(e.clientY-r.top)/(val('ClickGUI','Scale')/100)-drag.dy+space.scrollTop)};function end(){clearTimeout(t);if(drag?.active){S.pos[g]=[parseFloat(p.style.left),parseFloat(p.style.top)];saved()}p.classList.remove('drag');drag=null}h.onpointerup=h.onpointercancel=h.onlostpointercapture=end}
+for(const [g,ms]of Object.entries(groups)){let p=document.createElement('section'),h=document.createElement('button'),l=document.createElement('div');p.className='panel';h.className='cap';h.innerHTML=g+'<span>⠿</span>';l.className='list';p.append(h,l);space.append(p);panels.push([g,p,h]);for(const m of ms){let b=document.createElement('button');b.textContent=labelOf(m);b.className='row';b.dataset.helpModule=m;l.append(b);let account=g==='Account';if(account){let dot=document.createElement('i');dot.className='dot';b.prepend(dot)}let box=account?null:settings(m),o={b,box,m,account,g};if(box)l.append(box);rows.push(o);b.onclick=()=>handleClick(o);b.oncontextmenu=e=>{e.preventDefault();if(box)open(o)};b.onkeydown=e=>{if(e.key==='F2'&&box){e.preventDefault();open(o)}}}
+let drag=null,t;h.onpointerdown=e=>{if(e.button!==0||!customLayout())return;h.setPointerCapture(e.pointerId);drag={dx:(e.clientX-p.getBoundingClientRect().left)/(val('ClickGUI','Scale')/100),dy:(e.clientY-p.getBoundingClientRect().top)/(val('ClickGUI','Scale')/100),active:false};t=setTimeout(()=>{if(!drag)return;drag.active=true;p.classList.add('drag');p.style.zIndex=++z},240)};h.onpointermove=e=>{if(!drag?.active)return;const r=space.getBoundingClientRect();place(p,(e.clientX-r.left)/(val('ClickGUI','Scale')/100)-drag.dx+space.scrollLeft,(e.clientY-r.top)/(val('ClickGUI','Scale')/100)-drag.dy+space.scrollTop)};function end(){clearTimeout(t);if(drag?.active){S.pos[g]=[parseFloat(p.style.left),parseFloat(p.style.top)];saved()}p.classList.remove('drag');drag=null}h.onpointerup=h.onpointercancel=h.onlostpointercapture=end}
 function place(p,x,y){x=Math.max(0,Math.min(x,space.clientWidth-p.offsetWidth));y=Math.max(0,Math.min(y,space.clientHeight-50));p.style.left=x+'px';p.style.top=y+'px';p.style.setProperty('--avail',Math.max(30,space.clientHeight-y-48)+'px')}
 
-function layout(){const w=space.clientWidth,gap=8,pw=Math.min(168,Math.max(116,Math.floor((w-38)/8)-gap)),cols=Math.max(1,Math.min(8,Math.floor((w-22)/(pw+gap))));const map={Account:[0,0],Control:[1,0],Combat:[2,0],Movement:[3,0],Player:[4,0],HUD:[5,0],GUI:[5,225],Chat:[6,0],Misc:[7,0],World:[7,240]};for(let[g,p]of panels){p.style.width=pw+'px';let[c,y]=map[g]||[0,400];if(c>=cols)y+=450*Math.floor(c/cols);place(p,...(S.pos[g]||[12+(c%cols)*(pw+gap),12+y]))}}
+function layout(){
+ const w=space.clientWidth,h=space.clientHeight;
+ if(w<1||h<1)return;
+ const gap=Number(val('ClickGUI','Category Spacing'))||8;
+ const cols=Math.min(panels.length,Math.max(1,Math.floor((w-gap)/(144+gap))));
+ const width=Math.min(174,Math.floor((w-gap*(cols+1))/cols));
+ const rows=Math.ceil(panels.length/cols),height=Math.max(32,Math.floor((h-gap*(rows+1))/rows));
+ panels.forEach(([name,panel],index)=>{
+  panel.style.width=Math.max(1,width)+'px';
+  const auto=[gap+(index%cols)*(width+gap),gap+Math.floor(index/cols)*(height+gap)];
+  place(panel,...(customLayout()&&S.pos[name]||auto));
+  if(!customLayout())panel.style.setProperty('--avail',Math.max(0,height-32)+'px');
+ });
+}
+new ResizeObserver(()=>layout()).observe(space);
 
 function paint(){for(const o of rows)o.b.classList.toggle('on',o.account?S.acc===o.m:!!S.on[o.m]);$('#lang').value=S.lang;$('#guide').textContent=tr('左：切替　／　右：設定　／　見出し長押し：移動','LMB toggle　/　RMB settings　/　Hold header to move');$('#reset').textContent=tr('配置を戻す','Reset layout');$('#history').textContent=tr('操作結果を開く ↗','Open activity ↗');$('#search').placeholder=tr('モジュール検索　/','Search modules　/')}
 $('#search').oninput=e=>{let q=e.target.value.trim().toLowerCase();rows.forEach(o=>{let visible=o.account||(o.m+' '+labelOf(o.m)).toLowerCase().includes(q)||o.g.toLowerCase().includes(q);o.b.hidden=!visible;o.b.style.display=visible?'':'none';if(!visible&&opened.includes(o))open(o)})};$('#lang').onchange=e=>{S.lang=e.target.value;saved();paint()};$('#reset').onclick=()=>{S.pos={};saved();layout()};$('#history').onclick=()=>{$('#heading').textContent=tr('操作結果','Activity');$('#logs').replaceChildren();for(const [t,s] of logs){let p=document.createElement('p'),time=document.createElement('time');time.textContent=t;p.append(time,s);$('#logs').append(p)}$('#result').showModal()};$('#back').onclick=()=>$('#result').close();window.onkeydown=e=>{if(e.key==='/'&&!e.target.matches('input,select')){e.preventDefault();$('#search').focus()}if(e.key==='Escape'&&!$('#result').open&&opened.length)open(opened.at(-1))};window.onresize=layout;paint();appearance();layout();log('Nocturne / local session');
@@ -155,7 +195,7 @@ async function handleClick(o){let m=o.m;if(m==='RecoveryLog'){
  }if(m==='Disconnect')return connectionCommand('disconnect');if(m==='Stop')return connectionCommand('stop');if(m==='MicrosoftLogin')return $('#mcauth').onclick();if(m==='BackNow')return instant('back','');if(['Friendlist','EnemyList'].includes(m))return relationUI(m);if(['KitNow','WorldNow'].includes(m))return instantUI(m);if(m==='Config')return configUI();if(['Connect','TPA','PublicChat','PrivateChat','Players'].includes(m)){if(m==='Connect'&&liveState?.botGroups?.some(g=>g.id===S.acc)){
  try{const r=await api('/api/control',{action:'connect-route',target:target(),realm:val(m,'Server'),custom:val(m,'Custom IP'),host:val(m,'IP'),port:Number(val(m,'Port'))});showResults(r.result);}catch(e){showResults(e.message)}return;
  }if(m==='Connect')return connectionCommand('connect');if(m==='Players')return showPlayers();if(!opened.includes(o))open(o);return}if(o.account){S.acc=m;saved();syncRemote(true);return}if(localModules.has(m)){S.on[m]=!S.on[m];if(m==='ClickGUI')S.on.ClickGUI=true;playToggle(S.on[m],m==='ToggleSound');saved();paint();appearance();renderHUD();return}if(!unlocked){lockUI();return}
- if(m==='WorldMap'){openMap();return}if(m==='Inventory'){showInventory();return}if(m==='ChatQueue'){showResults(selected().map(b=>'[Bot'+b.id+'] '+b.name+' · '+JSON.stringify(b.chatQueue)).join('\n'));return}
+ if(m==='ExportDebug'){exportLumisDebug();return}if(m==='MidClick'){openMidClick();return}if(m==='WorldMap'){S.on.MapHUD=true;saved();paint();renderHUD();hudNodes.get('MapHUD')?.map?.refresh();return}if(m==='Inventory'){showInventory();return}if(m==='ChatQueue'){showResults(selected().map(b=>'[Bot'+b.id+'] '+b.name+' · '+JSON.stringify(b.chatQueue)).join('\n'));return}
  if(m==='CustomCommand'||m==='AdminUser'){if(!opened.includes(o))open(o);return}return saveModule(m,!S.on[m]);}
 async function showInventory(){await refreshRemote();$('#heading').textContent='Inventory';$('#logs').replaceChildren();for(let b of selected()){let title=document.createElement('h3');title.textContent='[Bot'+b.id+'] '+b.name;$('#logs').append(title);let armor=document.createElement('p');armor.textContent='Armor: '+b.armor.map(x=>x.name||'—').join(' / ')+' · Offhand: '+(b.offhand.name||'—');$('#logs').append(armor);for(let x of b.inventory.filter(x=>x.count)){let line=document.createElement('button');line.className='plain';line.textContent=(x.slot+1)+': '+x.name+' ×'+x.count+(x.selected?' ✓':'');line.onclick=async()=>{try{await api('/api/equip',{target:String(b.id),slot:x.slot});await refreshRemote();showInventory()}catch(e){status(e.message,true)}};$('#logs').append(line)}}if(!$('#result').open)$('#result').showModal()}
 async function connectionCommand(cmd){if(!unlocked)return lockUI();try{let r=await api('/api/command',{target:target(),command:cmd});await refreshRemote();showResults(r.result)}catch(e){showResults(e.message)}}
@@ -209,9 +249,9 @@ function icon(item){let n=document.createElement('span');n.className='itemicon';
 async function showInventory(){await refreshRemote();tools('Inventory',p=>{for(let b of selected()){let h=document.createElement('h3');h.textContent='[Bot'+b.id+'] '+b.name;p.append(h);let gear=document.createElement('div');gear.className='inventorygear';for(let x of [...b.armor,b.offhand])gear.append(icon(x));p.append(gear);let grid=document.createElement('div');grid.className='inventorygrid';for(let x of b.inventory){let cell=document.createElement('button');cell.className='slot'+(x.selected?' selected':'');cell.title=(x.slot+1)+': '+(x.name||'未受信/空き');cell.append(icon(x));cell.onclick=async()=>{try{await api('/api/equip',{target:String(b.id),slot:x.slot});await showInventory()}catch(e){status(e.message,true)}};grid.append(cell)}p.append(grid)}})}
 const hudNodes=new Map();S.hudPos??={};
 function makeHUD(m){let p=document.createElement('section');p.className='panel hudwidget';p.dataset.hud=m;let h=document.createElement('button');h.className='cap';h.textContent=labelOf(m);let content=document.createElement('div');content.className='hudcontent';p.append(h,content);space.append(p);let drag;h.onpointerdown=e=>{if(e.button!==0)return;h.setPointerCapture(e.pointerId);let sc=val('ClickGUI','Scale')/100,r=p.getBoundingClientRect();drag={x:(e.clientX-r.left)/sc,y:(e.clientY-r.top)/sc};p.style.zIndex=++z};h.onpointermove=e=>{if(!drag)return;let sc=val('ClickGUI','Scale')/100,r=space.getBoundingClientRect();place(p,(e.clientX-r.left)/sc-drag.x,(e.clientY-r.top)/sc-drag.y);S.hudPos[m]=[parseFloat(p.style.left),parseFloat(p.style.top)];saved()};h.onpointerup=h.onpointercancel=h.onlostpointercapture=()=>drag=null;return {p,h,content}}
-function renderHUD(){if(!unlocked)return;for(let m of ['MapHUD','HealthHUD','BpsHUD','HotbarHUD','PlayerListHUD']){let node=hudNodes.get(m);if(!S.on[m]){if(node)node.p.hidden=true;continue}if(!node){node=makeHUD(m);hudNodes.set(m,node);place(node.p,...(S.hudPos[m]||[12+hudNodes.size*35,Math.max(30,space.clientHeight-280)]))}node.p.hidden=false;node.h.hidden=!val(m,'Title');node.p.style.setProperty('--alpha',val(m,'Opacity')/100);node.p.style.zoom=val(m,'Scale');if(m==='MapHUD'){
+function renderHUD(){if(!unlocked)return;for(let m of ['MapHUD','HealthHUD','BpsHUD','HotbarHUD','PlayerListHUD']){let node=hudNodes.get(m);if(!S.on[m]){if(node)node.p.hidden=true;continue}if(!node){node=makeHUD(m);hudNodes.set(m,node);place(node.p,...(S.hudPos[m]||[12+hudNodes.size*35,Math.max(30,space.clientHeight-280)]))}node.p.hidden=false;node.h.hidden=!val(m,'Title');node.p.style.setProperty('--alpha',val(m,'Opacity')/100);node.p.style.zoom=val(m,'Scale')*(val('ClickGUI','HUD Scale')/100);if(m==='MapHUD'){
   if(!node.map)node.map=new LumisMap.MapView(node,{
-   api,ready:()=>unlocked&&S.on.MapHUD,bot:()=>selected().find(b=>b.connected),
+   api,notice:status,ready:()=>unlocked&&S.on.MapHUD,bot:()=>selected().find(b=>b.connected),
    dimension:()=>val('MapHUD','Dimension'),range:()=>val('MapHUD','Range'),follow:()=>val('MapHUD','Follow Bot')
   });
   continue;
@@ -285,7 +325,7 @@ let toastNode=document.createElement('div');toastNode.id='center-notice';documen
 function notify(message,error=false){clearTimeout(toastTimer);toastNode.textContent=String(message).slice(0,240);toastNode.dataset.error=String(error);toastNode.classList.remove('shown');void toastNode.offsetWidth;toastNode.classList.add('shown');toastTimer=setTimeout(()=>toastNode.classList.remove('shown'),1900)}
 function status(s,error=false){log(s);notify(s,error)}
 function showResults(s){notify(s)}
-async function relationUI(m){await refreshRemote();tools(m,p=>{let input=field(p,'MCID');let add=button(p,'+ Add',async()=>{let r=await api('/api/control',{action:'relation',kind:m==='Friendlist'?'friend':'enemy',operation:'add',name:input.value});status(r.result);await refreshRemote();renderList()});let list=document.createElement('div');p.append(list);const renderList=()=>{list.replaceChildren();for(let name of liveState[m==='Friendlist'?'friends':'enemies']||[]){let row=document.createElement('div');row.className='playerrow';row.append(document.createTextNode(name));button(row,'×',async()=>{await api('/api/control',{action:'relation',kind:m==='Friendlist'?'friend':'enemy',operation:'remove',name});await refreshRemote();renderList()});list.append(row)}};renderList()})}
+async function relationUI(m){await refreshRemote();tools(m,p=>{let input=field(p,'MCID');let add=button(p,'+ Add',async()=>{let r=await api('/api/control',{action:'relation',target:target(),kind:m==='Friendlist'?'friend':'enemy',operation:'add',name:input.value});status(r.result);await refreshRemote();renderList()});let list=document.createElement('div');p.append(list);const renderList=()=>{list.replaceChildren();for(let name of liveState[m==='Friendlist'?'friends':'enemies']||[]){let row=document.createElement('div');row.className='playerrow';row.append(document.createTextNode(name));button(row,'×',async()=>{await api('/api/control',{action:'relation',target:target(),kind:m==='Friendlist'?'friend':'enemy',operation:'remove',name});await refreshRemote();renderList()});list.append(row)}};renderList()})}
 async function instant(kind,value){let r=await api('/api/control',{action:'instant',target:target(),kind,value});status(r.result)}
 function instantUI(m){tools(m,p=>{let input=field(p,m==='KitNow'?'Kit':'World');button(p,'Go',()=>instant(m==='KitNow'?'kit':'world',input.value))})}
 
@@ -325,3 +365,40 @@ lumisChatHUD=LumisChat.setup({
  space,button:$('#lumis-ai'),api,csrf:()=>csrf,ready:()=>online()&&unlocked,
  place,raise:panel=>panel.style.zIndex=++z
 });
+
+let helpCatalog,tipTimer,tipAnchor;
+const helpAliases={Gemini:'LumisAI',MapHUD:'HUDMap'};
+const tip=document.createElement('aside');tip.className='lumis-tooltip';tip.hidden=true;document.body.append(tip);
+async function showHelp(anchor){
+ if(!unlocked||val('ClickGUI','Description')===false)return;
+ try{helpCatalog??=await api('/api/help');}catch{return;}
+ if(tipAnchor!==anchor)return;
+ const module=anchor.dataset.helpModule,field=anchor.dataset.helpField,entry=helpCatalog[helpAliases[module]||module];
+ const lang=S.lang==='en'?'en':'ja',help=field?entry?.fields[field]?.[lang]:entry?.[lang];
+ const fallback=anchor.dataset.helpDefault||(!field&&entry?.command?'Command: '+entry.command:'');
+ if(!(help||fallback))return;
+ tip.textContent=[field||labelOf(module),help,fallback].filter(Boolean).join('\n');
+ tip.style.setProperty('--tip-alpha',val('ClickGUI','Tooltip Opacity')/100);
+ tip.hidden=false;
+ const r=anchor.getBoundingClientRect();
+ tip.style.left=Math.max(4,Math.min(r.left,innerWidth-tip.offsetWidth-4))+'px';
+ tip.style.top=(r.bottom+tip.offsetHeight+8<innerHeight?r.bottom+4:Math.max(4,r.top-tip.offsetHeight-4))+'px';
+}
+space.addEventListener('pointerover',event=>{
+ const anchor=event.target.closest('[data-help-module]');
+ if(anchor===tipAnchor)return;
+ clearTimeout(tipTimer);tip.hidden=true;tipAnchor=anchor;
+ if(anchor)tipTimer=setTimeout(()=>showHelp(anchor),380);
+});
+space.addEventListener('pointerleave',()=>{clearTimeout(tipTimer);tip.hidden=true;tipAnchor=null;});
+async function exportLumisDebug(){
+ try{
+  const {report}=await api('/api/control',{action:'debug-export',target:target()});
+  report.browser={width:innerWidth,height:innerHeight,pixelRatio:devicePixelRatio,layout:val('ClickGUI','Layout Mode'),
+   map:hudNodes.get('MapHUD')?.map?.diagnostics()};
+  const url=URL.createObjectURL(new Blob([JSON.stringify(report,null,2)],{type:'application/json'}));
+  const a=document.createElement('a');
+  a.href=url;a.download='Lumis-Debug-'+Date.now()+'.json';a.click();
+  setTimeout(()=>URL.revokeObjectURL(url),1000);
+ }catch(error){status(error.message,true);}
+}

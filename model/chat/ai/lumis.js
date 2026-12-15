@@ -55,6 +55,7 @@ function launch(job) {
   if (worker !== child || !active) return;
   try {
    const data = JSON.parse(line);
+   if(data.event==='ready')child.modelLoaded=true;
    if (data.event === 'delta' && typeof data.text === 'string') {
     active.text += data.text;
     if (active.text.length > 12000) throw Error('output limit');
@@ -118,4 +119,9 @@ function close() {
  settle(failure(503, 'サービスを停止しています'));
 }
 
-module.exports = {complete,configured,knowledge,close};
+function diagnostics(env=process.env){
+ return {configured:configured(env),resident:!!worker,loaded:worker?.modelLoaded===true,inference:!!active,queued:!!queued,
+  retryMs:Math.max(0,retryAfter-Date.now())};
+}
+
+module.exports = {complete,configured,knowledge,close,diagnostics};
