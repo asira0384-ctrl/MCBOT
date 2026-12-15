@@ -19,7 +19,8 @@ function configure(store,input) {
  }
  const before=store.data.midClick;
  store.data.midClick=next;
- try{store.save();}catch(error){store.data.midClick=before;throw error;}
+ try{store.save();store.midClickSaveError=null;}
+ catch(error){store.data.midClick=before;store.midClickSaveError={at:Date.now(),code:error.code||'SAVE_FAILED'};throw error;}
  return next;
 }
 

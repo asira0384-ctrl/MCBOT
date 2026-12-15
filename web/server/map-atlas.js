@@ -6,7 +6,7 @@ const keyName=s=>String(s??'').normalize('NFKC').trim().toLowerCase();
 const invisible=name=>!name||/^(air|cave_air|void_air|bedrock|unknown)$/.test(name);
 const worldKey=bot=>crypto.createHash('sha256').update(String(bot.config?.host||'').toLowerCase()+':'+(bot.config?.port||19132)).digest('hex').slice(0,20);
 class MapAtlas{
- constructor(manager){this.manager=manager;this.dir=path.join(manager.store.dir,'maps');this.tiles=new Map();this.jobs=new Map();this.listeners=new Set();this.index={worlds:{}};this.indexDirty=false;this.revision=0;this.epoch=crypto.randomBytes(6).toString('hex');try{this.index=JSON.parse(fs.readFileSync(path.join(this.dir,'index.json')));}catch{}this.timer=setInterval(()=>this.process(),25);this.timer.unref?.();this.saveTimer=setInterval(()=>this.flushAsync(),2000);this.saveTimer.unref?.();}
+ constructor(manager){this.manager=manager;this.live=new WeakMap();this.mapErrors={decode:0,storedRead:0,save:0,api:0};this.dir=path.join(manager.store.dir,'maps');this.tiles=new Map();this.jobs=new Map();this.listeners=new Set();this.index={worlds:{}};this.indexDirty=false;this.revision=0;this.epoch=crypto.randomBytes(6).toString('hex');try{this.index=JSON.parse(fs.readFileSync(path.join(this.dir,'index.json')));}catch{}this.timer=setInterval(()=>this.process(),25);this.timer.unref?.();this.saveTimer=setInterval(()=>this.flushAsync(),2000);this.saveTimer.unref?.();}
  configureRecording(env){
   this.recordingEnv=env;
   this.maxChunks=Math.max(1,Math.min(200000,Math.trunc(Number(env.LUMIS_MAP_MAX_CHUNKS)||10000)));
@@ -20,13 +20,88 @@ class MapAtlas{
    (realm.dimensions[dimension]?.chunks?.[`${x},${z}`]||this.chunksStored<this.maxChunks);
  }
  stats(){
-  return {chunks:this.chunksStored??0,limit:this.maxChunks??null,diskBytes:Object.values(this.index.worlds)
-   .reduce((n,world)=>n+Object.values(world.dimensions).reduce((m,dimension)=>m+(dimension.bytes||0),0),0),
+  const bots=[...this.manager.workers.values()].filter(w=>w.bot.connected).map(({id,bot})=>{
+   const mirror=bot.worldMirror,received=new Set();
+   for(const key of mirror?.known||[]){
+    const [x,,z]=key.split(',');received.add(x+','+z);
+   }
+   return {id,dimension:bot.dimensionId,receivedChunks:received.size,receivedSections:mirror?.known?.size||0,
+    packets:bot.terrainPackets||0,decodeFailures:bot.terrainDecodeErrors||0,lastTerrainUpdateAt:bot.lastTerrainUpdateAt??null};
+  });
+  const recordedChunks=Object.values(this.index.worlds).reduce((n,world)=>n+
+   Object.values(world.dimensions).reduce((m,dim)=>m+Object.keys(dim.chunks).length,0),0);
+  const unsavedChunks=[...this.tiles.values()].filter(t=>t.dirty&&!t.onDisk).length;
+  return {chunks:recordedChunks,savedChunks:Math.max(0,recordedChunks-unsavedChunks),unsavedChunks,limit:this.maxChunks??null,
+   receivedChunks:bots.reduce((n,b)=>n+b.receivedChunks,0),
+   decodeFailures:bots.reduce((n,b)=>n+b.decodeFailures,0)+this.mapErrors.decode,
+   lastTerrainUpdateAt:Math.max(0,...bots.map(b=>b.lastTerrainUpdateAt||0))||null,bots,errors:{...this.mapErrors},
+   diskBytes:Object.values(this.index.worlds)
+    .reduce((n,world)=>n+Object.values(world.dimensions).reduce((m,dimension)=>m+(dimension.bytes||0),0),0),
    cacheTiles:this.tiles.size,queuedSections:this.jobs.size,revision:this.revision};
  }
+ liveState(bot){
+  let state=this.live.get(bot);
+  if(!state||state.generation!==bot.worldGeneration||state.dimension!==bot.dimensionId){
+   state={generation:bot.worldGeneration,dimension:bot.dimensionId,epoch:crypto.randomBytes(5).toString('hex'),revision:0,dirty:new Map(),tiles:new Map()};
+   this.live.set(bot,state);
+  }
+  return state;
+ }
+ liveChange(bot,x,z){
+  const state=this.liveState(bot),key=`${x},${z}`;
+  state.dirty.delete(key);state.dirty.set(key,++state.revision);
+  state.tiles.delete(key);
+  if(state.dirty.size>512){
+   const first=state.dirty.keys().next().value;state.dirty.delete(first);state.tiles.delete(first);
+  }
+ }
+ liveObserver(world,dimension,id){
+  const worker=this.manager.workers.get(id),bot=worker?.bot;
+  if(!bot?.connected||bot.ended||!bot.entity?.position||!bot.worldMirror?.columns||worldKey(bot)!==world||bot.dimensionId!==dimension)return null;
+  return bot;
+ }
+ liveDescriptor(bot,x,z){
+  if(!bot)return null;
+  const {position:p}=bot.entity;
+  if(Math.abs(x-Math.floor(p.x/16))>3||Math.abs(z-Math.floor(p.z/16))>3)return null;
+  const state=this.liveState(bot),key=`${x},${z}`,mirror=bot.worldMirror,column=mirror.columns.get(key);
+  if(!column)return null;
+  const bounds=require('../../src/bedrock/subchunk-request').bounds(bot.dimensionId),ys=[];
+  for(let y=bounds.min;y<=bounds.max;y++)
+   if(mirror.known.has(`${x},${y},${z}`))ys.push(y);
+  if(!ys.length)return null;
+  return {state,key,column,ys,version:'L'+state.epoch+'-'+(state.dirty.get(key)||0)+'-'+ys.join('_')};
+ }
+ liveTile(bot,x,z,descriptor){
+  const {state,key,column,ys,version}=descriptor;
+  const cached=state.tiles.get(key);
+  if(cached?.version===version&&cached.column===column)return cached;
+  const sections={};
+  for(const sy of ys)sections[sy]=this.encode(this.readCells({bot,mirror:bot.worldMirror,dimension:bot.dimensionId,x,z,sy,column}));
+  const tile={sections,version,column};
+  state.tiles.delete(key);state.tiles.set(key,tile);
+  if(state.tiles.size>64)state.tiles.delete(state.tiles.keys().next().value);
+  return tile;
+ }
+ readCells({column,sy,x,z,bot,mirror,dimension,edits}){
+  const cells=[];
+  for(let y=0;y<16;y++)for(let lz=0;lz<16;lz++)for(let lx=0;lx<16;lx++){
+   const p=new Vec3(lx,sy*16+y,lz),section=column.getSection(p);
+   const entry=section?.blocks?.[0]?section.getPaletteEntry(0,lx,y,lz):null;
+   let name=entry?.unresolvedRuntimeId!==undefined?'unknown':entry?
+    (entry.name||mirror.registry?.blocksByStateId?.[entry.stateId]?.name||'unknown'):
+    (mirror.registry?(section?'air':'unknown'):column.getBlock(p)?.name||'unknown');
+   const override=bot.dimensionId===dimension&&bot.worldMirror===mirror?mirror.overrides?.get(`${x*16+lx},${sy*16+y},${z*16+lz}`):undefined;
+   if(override!==undefined)name=mirror.resolve(override)?.name||'unknown';
+   cells.push(name);
+  }
+  if(edits)for(const [i,name] of edits)cells[i]=name;
+  return cells;
+ }
  realm(bot){const key=worldKey(bot);if(!this.index.worlds[key])this.indexDirty=true;this.index.worlds[key]??={key,host:bot.config.host,port:bot.config.port||19132,dimensions:{}};return key;}
- tile(world,dimension,x,z){const id=[world,dimension,x,z].join('/');let tile=this.tiles.get(id);if(!tile){try{tile=JSON.parse(zlib.gunzipSync(fs.readFileSync(path.join(this.dir,id+'.json.gz'))));}catch{tile={world,dimension,x,z,sections:{},at:0};}this.tiles.set(id,tile);if(this.tiles.size>192)for(const [key,t]of this.tiles){if(!t.dirty&&key!==id){this.tiles.delete(key);break;}}}else{this.tiles.delete(id);this.tiles.set(id,tile);}return tile;}
+ tile(world,dimension,x,z){const id=[world,dimension,x,z].join('/');let tile=this.tiles.get(id);if(!tile){try{tile=JSON.parse(zlib.gunzipSync(fs.readFileSync(path.join(this.dir,id+'.json.gz'))));tile.onDisk=true;}catch(error){if(error.code!=='ENOENT'||this.versionAt(world,dimension,x,z)!=='0')this.mapErrors.storedRead++;tile={world,dimension,x,z,sections:{},at:0};}this.tiles.set(id,tile);if(this.tiles.size>192)for(const [key,t]of this.tiles){if(!t.dirty&&key!==id){this.tiles.delete(key);break;}}}else{this.tiles.delete(id);this.tiles.set(id,tile);}return tile;}
  counted(tile,size,oldSize){
+  tile.onDisk=true;
   const dim=this.index.worlds[tile.world]?.dimensions[tile.dimension];
   if(dim)dim.bytes=Math.max(0,(dim.bytes||0)+size-(tile.savedBytes??oldSize??0));
   tile.savedBytes=size;
@@ -38,6 +113,8 @@ class MapAtlas{
  attach(bot){
   const onTerrain=event=>{
    const dimension=bot.dimensionId,mirror=bot.worldMirror;
+   bot.lastTerrainUpdateAt=Date.now();
+   this.liveChange(bot,event.x,event.z);
    const column=mirror?.columns.get(`${event.x},${event.z}`);
    if(!column)return;
    const world=this.realm(bot),bounds=require('../../src/bedrock/subchunk-request').bounds(dimension);
@@ -52,6 +129,8 @@ class MapAtlas{
   };
   const onUpdate=p=>{
    const world=this.realm(bot),dimension=bot.dimensionId,x=p.x>>4,z=p.z>>4,sy=p.y>>4;
+   this.liveChange(bot,x,z);
+   bot.lastTerrainUpdateAt=Date.now();
    if(!this.recordable(world,dimension,x,z))return;
    const id=[world,dimension,x,z,sy].join('/'),job=this.jobs.get(id);
    const name=bot.blockAt(p)?.name||'unknown',index=((p.y&15)*16+(p.z&15))*16+(p.x&15);
@@ -79,16 +158,16 @@ class MapAtlas{
  versionAt(world,dimension,x,z){
   return String(this.index.worlds[world]?.dimensions[dimension]?.chunks?.[`${x},${z}`]||0);
  }
- process(){if(this.tiles.size>224&&[...this.tiles.values()].filter(t=>t.dirty).length>180){void this.flushAsync();return;}const started=performance.now();for(const [id,job]of this.jobs){this.jobs.delete(id);if(!this.recordable(job.world,job.dimension,job.x,job.z))continue;try{const {column,sy,x,z,bot,mirror}=job,cells=[];for(let y=0;y<16;y++)for(let lz=0;lz<16;lz++)for(let lx=0;lx<16;lx++){const p=new Vec3(lx,sy*16+y,lz),section=column.getSection(p),entry=section?.blocks?.[0]?section.getPaletteEntry(0,lx,y,lz):null;let name=entry?.unresolvedRuntimeId!==undefined?'unknown':entry?(entry.name||mirror.registry?.blocksByStateId?.[entry.stateId]?.name||''):(mirror.registry?(section?'air':'unknown'):column.getBlock(p)?.name||'unknown');const override=bot.dimensionId===job.dimension&&bot.worldMirror===mirror?mirror.overrides.get(`${x*16+lx},${sy*16+y},${z*16+lz}`):undefined;if(override!==undefined)name=mirror.resolve(override)?.name||'unknown';cells.push(name);}for(const [i,name]of job.edits)cells[i]=name;const t=this.tile(job.world,job.dimension,x,z);if(bot.terrainEstablished===false&&t.sections[sy]&&cells.every(invisible))continue;const next=this.encode(cells);
+ process(){if(this.tiles.size>224&&[...this.tiles.values()].filter(t=>t.dirty).length>180){void this.flushAsync();return;}const started=performance.now();for(const [id,job]of this.jobs){this.jobs.delete(id);if(!this.recordable(job.world,job.dimension,job.x,job.z))continue;try{const {sy,x,z,bot}=job,cells=this.readCells(job);const t=this.tile(job.world,job.dimension,x,z);if(bot.terrainEstablished===false&&t.sections[sy]&&cells.every(invisible))continue;const next=this.encode(cells);
  if(JSON.stringify(t.sections[sy])===JSON.stringify(next))continue;
- t.sections[sy]=next;this.mark(t);}catch(error){this.manager.trace?.(0,'地図記録: '+error.message);}if(performance.now()-started>8)break;}}
- flushAsync(){if(this.saving)return this.saving;if(!this.indexDirty&&![...this.tiles.values()].some(t=>t.dirty))return Promise.resolve();const run=async()=>{try{await fs.promises.mkdir(this.dir,{recursive:true,mode:0o700});const gzip=require('node:util').promisify(zlib.gzip);for(const [id,t]of [...this.tiles]){if(!t.dirty)continue;const revision=t.mapRevision,data={...t};delete data.dirty;delete data.projections;delete data.savedBytes;const json=JSON.stringify(data),file=path.join(this.dir,id+'.json.gz');await fs.promises.mkdir(path.dirname(file),{recursive:true,mode:0o700});const compressed=await gzip(json);
+ t.sections[sy]=next;this.mark(t);}catch(error){this.mapErrors.decode++;this.manager.trace?.(0,'地図記録: '+error.message);}if(performance.now()-started>8)break;}}
+ flushAsync(){if(this.saving)return this.saving;if(!this.indexDirty&&![...this.tiles.values()].some(t=>t.dirty))return Promise.resolve();const run=async()=>{try{await fs.promises.mkdir(this.dir,{recursive:true,mode:0o700});const gzip=require('node:util').promisify(zlib.gzip);for(const [id,t]of [...this.tiles]){if(!t.dirty)continue;const revision=t.mapRevision,data={...t};delete data.dirty;delete data.projections;delete data.savedBytes;delete data.onDisk;const json=JSON.stringify(data),file=path.join(this.dir,id+'.json.gz');await fs.promises.mkdir(path.dirname(file),{recursive:true,mode:0o700});const compressed=await gzip(json);
  const previous=await fs.promises.stat(file).then(s=>s.size,()=>0);
  await fs.promises.writeFile(file+'.async.tmp',compressed,{mode:0o600});await fs.promises.rename(file+'.async.tmp',file);
- this.counted(t,compressed.length,previous);if(t.mapRevision===revision)t.dirty=false;await new Promise(setImmediate);}const revision=this.revision,index=JSON.stringify(this.index),file=path.join(this.dir,'index.json');await fs.promises.writeFile(file+'.async.tmp',index,{mode:0o600});await fs.promises.rename(file+'.async.tmp',file);if(revision===this.revision)this.indexDirty=false;}catch(error){this.manager.trace?.(0,'地図保存: '+error.message);}};this.saving=run().finally(()=>{this.saving=null;});return this.saving;}
- flush(){try{fs.mkdirSync(this.dir,{recursive:true,mode:0o700});for(const [id,t]of this.tiles){if(!t.dirty)continue;const file=path.join(this.dir,id+'.json.gz');fs.mkdirSync(path.dirname(file),{recursive:true,mode:0o700});const data={...t};delete data.dirty;delete data.projections;delete data.savedBytes;const previous=fs.statSync(file,{throwIfNoEntry:false})?.size||0;
+ this.counted(t,compressed.length,previous);if(t.mapRevision===revision)t.dirty=false;await new Promise(setImmediate);}const revision=this.revision,index=JSON.stringify(this.index),file=path.join(this.dir,'index.json');await fs.promises.writeFile(file+'.async.tmp',index,{mode:0o600});await fs.promises.rename(file+'.async.tmp',file);if(revision===this.revision)this.indexDirty=false;}catch(error){this.mapErrors.save++;this.manager.trace?.(0,'地図保存: '+error.message);}};this.saving=run().finally(()=>{this.saving=null;});return this.saving;}
+ flush(){try{fs.mkdirSync(this.dir,{recursive:true,mode:0o700});for(const [id,t]of this.tiles){if(!t.dirty)continue;const file=path.join(this.dir,id+'.json.gz');fs.mkdirSync(path.dirname(file),{recursive:true,mode:0o700});const data={...t};delete data.dirty;delete data.projections;delete data.savedBytes;delete data.onDisk;const previous=fs.statSync(file,{throwIfNoEntry:false})?.size||0;
  const compressed=zlib.gzipSync(JSON.stringify(data));
- fs.writeFileSync(file+'.tmp',compressed,{mode:0o600});fs.renameSync(file+'.tmp',file);this.counted(t,compressed.length,previous);t.dirty=false;}const file=path.join(this.dir,'index.json');fs.writeFileSync(file+'.tmp',JSON.stringify(this.index),{mode:0o600});fs.renameSync(file+'.tmp',file);}catch(error){this.manager.trace?.(0,'地図保存: '+error.message);}}
+ fs.writeFileSync(file+'.tmp',compressed,{mode:0o600});fs.renameSync(file+'.tmp',file);this.counted(t,compressed.length,previous);t.dirty=false;}const file=path.join(this.dir,'index.json');fs.writeFileSync(file+'.tmp',JSON.stringify(this.index),{mode:0o600});fs.renameSync(file+'.tmp',file);}catch(error){this.mapErrors.save++;this.manager.trace?.(0,'地図保存: '+error.message);}}
  worlds(summary=false){
   for(const w of this.manager.workers.values())if(w.bot.connected)this.realm(w.bot);
   return Object.values(this.index.worlds).map(({key,host,port,dimensions})=>({
@@ -101,7 +180,7 @@ class MapAtlas{
  }
  players(world,dimension,{ownOnly=false}={}){const names=new Map(),friendly=new Set([...(this.manager.names?.values()||[]),...(this.manager.store.data.friends||[]).map(p=>p.name||p)].map(n=>String(n).toLowerCase())),enemies=new Set((this.manager.store.data.enemies||[]).map(p=>String(p.name||p).toLowerCase()));
   const add=(b,a,own)=>{const n=String(a.name||''),key=n.toLowerCase();if(!n||!a.position||!own&&(names.get(key)?.own||(names.get(key)?.seen||0)>(a.seen||0)))return;const item=raw=>raw?{name:b.name(raw)||'',count:raw.count||0}:null;names.set(key,{name:n,seen:a.seen||Date.now(),position:{...a.position},id:own?a.id:undefined,yaw:own?Number(b.entity.yaw)||0:undefined,own,relation:friendly.has(key)?'friend':enemies.has(key)?'enemy':'neutral',mainhand:item(a.mainhand),offhand:item(a.offhand),armor:(a.armor||[null,null,null,null]).map(item)});};
-  for(const w of this.manager.workers.values()){const b=w.bot;if(!b.connected||worldKey(b)!==world||b.dimensionId!==dimension)continue;if(!ownOnly)for(const a of b.actors?.values()||[])if(a.player&&a.dimension===dimension)add(b,a,false);add(b,{name:b.username||b.config.name,id:w.id,position:b.entity.position,mainhand:b.items?.[b.quickBarSlot],offhand:b.offhand?.[0],armor:b.armor},true);}return [...names.values()];}
+  for(const w of this.manager.workers.values()){const b=w.bot;if(!b.connected||!b.entity?.position||worldKey(b)!==world||b.dimensionId!==dimension)continue;if(!ownOnly)for(const a of b.actors?.values()||[])if(a.player&&a.dimension===dimension)add(b,a,false);add(b,{name:b.username||b.config.name,id:w.id,position:b.entity.position,mainhand:b.items?.[b.quickBarSlot],offhand:b.offhand?.[0],armor:b.armor},true);}return [...names.values()];}
  visiblePlayers(world,dimension,scopes,now=Date.now()){
   const result=this.players(world,dimension,{ownOnly:true});
   const seen=new Set(result.map(p=>keyName(p.name)));
@@ -113,7 +192,7 @@ class MapAtlas{
     const name=actor.name, id=keyName(name),p=actor.position;
     if(!actor.player||actor.dimension!==dimension||!p||!name||seen.has(id)||
      ![p.x,p.y,p.z].every(Number.isFinite)||!Number.isFinite(actor.seen)||now-actor.seen>15000||
-     !bot.players?.has(id))continue;
+     !bot.players?.has(id)&&!(actor.uuid&&now-actor.seen<=5000))continue;
     const scope=scopes.find(r=>p.x>=r.x1&&p.x<r.x2+1&&p.z>=r.z1&&p.z<r.z2+1&&
      Array.isArray(r.players)&&r.players.some(value=>keyName(value)===id));
     if(!scope)continue;

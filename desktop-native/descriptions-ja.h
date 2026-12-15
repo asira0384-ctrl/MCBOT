@@ -9,7 +9,7 @@ if(m=="MidClick"){
  if(k=="Add Message"||k=="Remove Message")return "それぞれ登録時・解除時に送る1行の通知文です。";
  if(k=="Prefix")return "通知文の先頭に付ける文字列です。";
 }
-if(m=="Survey"&&k.empty())return "許可範囲内の探索を管理します。エリトラ滑空と装備交換を別々に設定できます。";
+if(m=="StashHunter"&&k.empty())return "許可範囲内の探索を管理します。エリトラ滑空と装備交換を別々に設定できます。";
 if(m=="ClickGUI"&&k=="Layout Mode")return "Autoは画面に合わせて再配置します。Customは保存した位置を使い、見出しのドラッグで移動します。";
 if(m=="HUDMap"&&k=="Slice Y")return "4Dで表示する上限の高さです。ディメンションの範囲内に制限されます。";
 if(m=="HUDMap"&&k=="Hide Ceiling")return "確実に受信した空気を境界に、許可済み領域の天井を表示から取り除きます。";

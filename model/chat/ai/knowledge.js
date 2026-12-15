@@ -17,14 +17,17 @@ function hoverMap(start) {
  const segment = hover.split('>'+start+'=')[1]?.split(';')[0] || '';
  return new Map([...segment.matchAll(/\{"([^"]+)","([^"]+)"\}/g)].map(m => [m[1], m[2]]));
 }
+const detail=new Map([...read('desktop-native/descriptions-detail.h').matchAll(/\{"([^"]+)",\{"([^"]+)","([^"]*)"\}\}/g)]
+ .map(([,key,ja,en])=>[key,{ja,en}]));
+const meaning=(name,key)=>detail.get(key?`${name}/${key}`:name)||detail.get(`*/${key}`)||{};
 const descriptions = hoverMap('mods'), fields = hoverMap('fields');
 const commands = [...new Set([...read('src/app/manager.js').matchAll(/\bcase '([a-z][a-z0-9-]*)'\s*:/g)].map(m => m[1]))].sort();
 const modules = Object.entries(catalog).map(([name, def]) => ({
  name: name === 'Gemini' ? 'LumisAI' : name, group: def.group,
  command: commands.includes(def.cmd) ? def.cmd : null,
- ja: descriptions.get(name) || '',
+ ja: meaning(name).ja || descriptions.get(name) || '',
  fields: (def.settings || []).map(([key,type,value,min,max]) => ({
-  key,type,value,min,max,ja:fields.get(key) || ''
+  key,type,value,min,max,ja:meaning(name,key).ja || fields.get(key) || ''
  }))
 }));
 
@@ -33,7 +36,7 @@ const native = read('desktop-native/main.cpp');
 const english={
  Offhand:'Manages offhand equipment from the confirmed inventory, with Totem, Shield, and Auto options.',
  HUDMap:'Shows recorded terrain, authorized player markers, and survey controls.',
- Survey:'Manages an exploration route inside the configured authorized area.',
+ StashHunter:'Manages an exploration route inside the configured authorized area.',
  MidClick:'Changes FriendList when an approved live player marker is middle-clicked.',
  ClickGUI:'Controls the local category layout, display scale, and theme.',
  ElytraFly:'Sets the destination and ordinary settings of the existing Elytra movement module.',
@@ -52,7 +55,7 @@ const descriptionsEn={
  'Line Width':'Tracer stroke width in layout pixels.',
 };
 
-const localGroups={HUDMap:'HUD',HUDIGNGPT:'HUD',Survey:'Movement',MidClick:'Player',ClickGUI:'GUI',Weather:'GUI',Notification:'Misc',Config:'Control'};
+const localGroups={HUDMap:'HUD',HUDIGNGPT:'HUD',StashHunter:'World',MidClick:'Player',ClickGUI:'GUI',Weather:'GUI',Notification:'Misc',Config:'Control'};
 for(const [id,group] of Object.entries(localGroups)){
  const quoted=id.replace(/[.*+?^$${}()|[\]\\]/g,'\\$&');
  const fragments=[...native.matchAll(new RegExp('localDefs\\["'+quoted+'"\\](?:=J::array\\(\\{|\\.push_back\\()([^;]+);','g'))].map(m=>m[1]).join(' ');
@@ -66,7 +69,7 @@ for(const [id,group] of Object.entries(localGroups)){
   else if(f[1]==='T')rows.push({key:f[2],type:'text'});
  }
  const publicName=id==='HUDIGNGPT'?'LumisAI HUD':id;
- if(rows.length&&!modules.some(m=>m.name===publicName))modules.push({name:publicName,group,ja:descriptions.get(id)||'',fields:rows});
+ if(rows.length&&!modules.some(m=>m.name===publicName))modules.push({name:publicName,group,ja:meaning(id).ja||descriptions.get(id)||'',fields:rows.map(f=>({...f,ja:meaning(id,f.key).ja||f.ja||''}))});
 }
 
 // Operator guidance grounded in the release's enabled routes and UI controls.
@@ -74,9 +77,9 @@ const guides = [
  {keys:['Map','Map HUD','HUDMap','マップ','地図','hide ceiling','hide bedrock','waypoint','チャンク境界','トレーサー'],
   ja:'WebはHUDの「Map」を開きます。Windows版は HUD → HUDMap を開きます。Map上のホイールでカーソル位置を中心にズームできます。「View」で2D・3D・4Dを切り替えます。4DのSlice Yは表示の上限高度です。Hide Bedrockは岩盤、Hide Ceilingは許可範囲内の天井を非表示にします。',
   en:'Enable Map under HUD on the Web, or HUDMap in the desktop app. Scroll over the map to zoom around the cursor. Use View to choose 2D, 3D, or 4D. Slice Y caps the visible elevation in 4D. Hide Bedrock filters bedrock. Hide Ceiling applies in administrator-approved areas.'},
- {keys:['エリトラ','探索','survey','巡航','autoelytra'],
-  ja:'管理者が許可したワールドで、接続済みBotを1体選択します。Webは HUD → Map → Survey、Windows版は Movement → Survey を開き、From/ToのX・Zと飛行・交換設定を入力して開始します。耐久低下時は着地してから交換します。',
-  en:'Select one connected bot in an approved world. Open HUD → Map → Survey on the Web or Movement → Survey on Windows. Enter the From/To X and Z coordinates and flight settings, then press Start. AutoElytra replaces gear after landing.'},
+ {keys:['エリトラ','探索','stashhunter','survey','巡航','autoelytra'],
+  ja:'管理者が許可したワールドで、接続済みBotを1体選択します。Webは World → StashHunter または Map → StashHunter を開き、From/ToのX・Zと飛行・交換設定を入力して開始します。耐久低下時は着地してから交換します。',
+  en:'Select one connected bot in an approved world. Open World → StashHunter or the StashHunter button on Map. Enter the From/To X and Z coordinates and flight settings, then press Start. AutoElytra replaces gear after landing.'},
  {keys:['railway','port','830','volume','デプロイ','ボリューム'],
   ja:'RailwayでGitHubのサービスをDockerfileからデプロイします。LumisBotはPORT環境変数のポートを使い、未指定なら830です。既存のVolumeを維持し、RAILWAY_VOLUME_MOUNT_PATHまたはDATA_DIRが同じ保存先を指すことを確認してください。',
   en:'Deploy the GitHub service using its Dockerfile. LumisBot binds to PORT, defaulting to 830. Keep the existing Volume and verify that RAILWAY_VOLUME_MOUNT_PATH or DATA_DIR still points to the same data directory.'},
@@ -105,8 +108,8 @@ guides.push(
   ja:'1文字でもHTTP 400が出る場合は、RailwayとEXEが同じ更新か確認してください。0.3.29のAI APIは question と旧クライアントの message を受け付けます。',
   en:'If a single character returns HTTP 400, check the Railway and EXE versions. The 0.3.29 AI endpoint accepts question and the legacy message field.'},
  {keys:['autoportal','自動ポータル'],
-  ja:'この版のClickGUIにAutoPortalはありません。Surveyは許可範囲内の探索管理です。ディメンション切り替えを検知すると飛行を停止します。',
-  en:'AutoPortal is absent from this ClickGUI build. Survey manages exploration inside authorized boundaries and stops the flight on a dimension change.'}
+  ja:'この版のClickGUIにAutoPortalはありません。StashHunterは許可範囲内の探索管理です。ディメンション切り替えを検知すると飛行を停止します。',
+  en:'AutoPortal is absent from this ClickGUI build. StashHunter manages exploration inside authorized boundaries and stops the flight on a dimension change.'}
 );
 
 const matchesKey = (query,key) => /^[a-z0-9]{2,4}$/i.test(key)
@@ -148,7 +151,7 @@ function direct(manager,query,{listLimit=28}={}) {
  const {custom,general,specific}=search(manager,query);
  if(custom.some(row=>row.keys.some(key=>compact(key)===compact(query))))return custom.find(row=>row.keys.some(key=>compact(key)===compact(query))).text;
  const survey=general.find(guide=>guide.keys.includes('survey'));
- if(survey&&/(?:探索|survey|巡航|autoelytra)/i.test(query))return survey[ja?'ja':'en'];
+ if(survey&&/(?:探索|stashhunter|survey|巡航|autoelytra)/i.test(query))return survey[ja?'ja':'en'];
  const map=general.find(guide=>guide.keys.includes('Map'));
  if(map&&/(?:使い方|ズーム|zoom|開き|open|where)/i.test(query))return map[ja?'ja':'en'];
  const midClick=general.find(guide=>guide.keys.includes('midclick'));
@@ -200,10 +203,17 @@ function update(manager, input) {
 }
 
 function help() {
- return Object.fromEntries(modules.map(m=>[m.name,{
-  ja:m.ja,en:english[m.name]||'',command:m.command,
-  fields:Object.fromEntries(m.fields.map(f=>[f.key,{ja:f.ja||'',en:descriptionsEn[f.key]||''}]))
+ const catalog=Object.fromEntries(modules.map(m=>[m.name,{
+  ja:m.ja,en:meaning(m.name).en||english[m.name]||'',command:m.command,
+  fields:Object.fromEntries(m.fields.map(f=>[f.key,{ja:f.ja||'',en:meaning(m.name,f.key).en||descriptionsEn[f.key]||''}]))
  }]));
+ for(const [key,description] of detail){
+  if(!key.includes('/')||key.startsWith('@')||key.startsWith('*/'))continue;
+  const [module,field]=key.split('/');
+  if(catalog[module])catalog[module].fields[field]=description;
+ }
+ catalog.actions=Object.fromEntries([...detail].filter(([key])=>key.startsWith('@')).map(([key,value])=>[key.slice(1),value]));
+ return catalog;
 }
 
 module.exports = { rows, update, context, direct, commands, modules, help };

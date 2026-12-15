@@ -46,7 +46,7 @@ test('grounded answers stream without a model, search, or unsupported modules', 
  assert(reply.timing.firstMs<=reply.timing.totalMs);
  assert.deepEqual(events.map(([event])=>event),['delta','timing']);
  assert.match((await chat.answer(manager,'hud:alice','Mapの使い方',options)).text,/カーソル位置/);
- assert.match((await chat.answer(manager,'hud:alice','ElytraFlyの探索設定',options)).text,/Movement → Survey/);
+ assert.match((await chat.answer(manager,'hud:alice','ElytraFlyの探索設定',options)).text,/World → StashHunter/);
  assert.match((await chat.answer(manager,'hud:alice','存在しないTestModuleの設定',options)).text,/確認できません/);
 });
 

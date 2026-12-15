@@ -28,25 +28,46 @@ function view(atlas, query, env) {
   markers: (atlas.manager.store.data.lumisMarkers?.[world] || []).filter(row => row.dimension === dimension &&
    scopes.some(scope => row.x >= scope.x1 && row.x <= scope.x2 && row.z >= scope.z1 && row.z <= scope.z2))
  };
- let changedTiles=0;
- for (let z = cz - radius; z <= cz + radius; z++) {
-  for (let x = cx - radius; x <= cx + radius; x++) {
-   const recorded = worldInfo.dimensions[dimension]?.chunks?.[`${x},${z}`];
-   const allowed=allowsColumn(scopes,x,z),eligible=recorded&&(!atlas.recordingEnv||allowed);
-   const index=result.revisions.length;
-   let version=eligible?atlas.versionAt?.(world,dimension,x,z):'0';
-   if(same&&version!==undefined&&revisions[index]===version){result.revisions.push(version);continue;}
-   if(eligible&&changedTiles>=8){result.revisions.push(same?revisions[index]||'':'');continue;}
-   const tile=eligible?atlas.tile(world,dimension,x,z):null;
-   version??=tile?String(tile.mapRevision??tile.at):'0';
-   result.revisions.push(version);
-   if(same&&revisions[index]===version)continue;
-   if(tile)changedTiles++;
-   // Overlay and cutaway are computed on received or previously recorded sections.
-   // Old empty cells are ambiguous and retain their original encoding for the renderer.
-   result.chunks.push({x, z, sections: tile?.sections || null, allowed});
-  }
+ const observer=atlas.liveObserver?.(world,dimension,Number(query.get('bot')));
+ result.status={liveChunks:0,archivedChunks:0,visiblePlayers:result.players.filter(row=>!row.own).length,
+  scopeConfigured:scopes.length>0,packets:observer?.terrainPackets||0,decodeFailures:observer?.terrainDecodeErrors||0,
+  lastTerrainUpdateAt:observer?.lastTerrainUpdateAt??null,archiveReadFailures:0,pending:0,liveBot:!!observer};
+ const work=[];
+ for(let z=cz-radius;z<=cz+radius;z++)for(let x=cx-radius;x<=cx+radius;x++){
+  const index=result.revisions.length;
+  const recorded=worldInfo.dimensions[dimension]?.chunks?.[`${x},${z}`];
+  const allowed=allowsColumn(scopes,x,z),eligible=recorded&&(!atlas.recordingEnv||allowed);
+  const live=atlas.liveDescriptor?.(observer,x,z);
+  const version=live?live.version:eligible?atlas.versionAt?.(world,dimension,x,z):'0';
+  if(live)result.status.liveChunks++;
+  if(eligible)result.status.archivedChunks++;
+  result.revisions.push(version??'');
+  if(same&&version!==undefined&&revisions[index]===version)continue;
+  work.push({x,z,index,eligible,allowed,live,version});
  }
+ work.sort((a,b)=>(Math.abs(a.x-cx)+Math.abs(a.z-cz))-(Math.abs(b.x-cx)+Math.abs(b.z-cz)));
+ let changedTiles=0,encodedLive=0;
+ for(const {x,z,index,eligible,allowed,live,version} of work){
+  if((live||eligible)&&changedTiles>=8||live&&encodedLive>=2){
+   result.status.pending++;result.revisions[index]=same?revisions[index]||'':'';
+   continue;
+  }
+  let tile;
+  if(live){
+   encodedLive++;
+   try{tile=atlas.liveTile(observer,x,z,live);}
+   catch{if(atlas.mapErrors)atlas.mapErrors.decode++;result.status.decodeFailures++;}
+  }
+  if(!tile&&eligible)tile=atlas.tile(world,dimension,x,z);
+  const sections=tile?.sections&&Object.keys(tile.sections).length?tile.sections:null;
+  if(!sections&&eligible)result.status.archiveReadFailures++;
+  const next=sections?version??String(tile.mapRevision??tile.at):'0';
+  result.revisions[index]=next;
+  if(same&&revisions[index]===next)continue;
+  if(sections)changedTiles++;
+  result.chunks.push({x,z,sections,allowed,source:sections?(tile.version===live?.version&&live?'live':'archive'):'empty'});
+ }
+ if(atlas.mapErrors)atlas.lastView={at:Date.now(),world,dimension,...result.status};
  return result;
 }
 // Return coverage at a scale that bounds the number of cells in the viewport.
@@ -59,7 +80,7 @@ function overview(atlas,query,env) {
   ![cx,cz,radius,step].every(Number.isInteger)||Math.abs(cx)>1875000||Math.abs(cz)>1875000||
   step<1||step>131072||(step&(step-1))||radius<1||radius>24)throw invalid();
  const scopes=worldScopes(env,info,dimension),index=info.dimensions[dimension]?.chunks||{};
- const rev=atlas.epoch+':'+atlas.revision;
+ const rev=atlas.epoch+':'+atlas.revision+':'+require('node:crypto').createHash('sha256').update(JSON.stringify(scopes)).digest('hex').slice(0,8);
  const players=atlas.visiblePlayers?.(world,dimension,scopes)||atlas.players(world,dimension,{ownOnly:true});
  const fraction=1/step,gx=Math.floor(cx*fraction),gz=Math.floor(cz*fraction);
  const result={rev,players,step,allowed:scopes.length>0};

@@ -290,7 +290,7 @@ function status(manager, id, env) {
  const telemetry = gear(bot);
  const position = bot?.entity?.position;
  const dimension = bot?.dimensionId;
- return {config:cfg, position:position && point(position), dimension, active:!!job?.active,
+ return {authorization:require('./scopes').authorization(env,bot),config:cfg, position:position && point(position), dimension, active:!!job?.active,
   allowed:!!bot && worldScopes(env,bot.config,dimension).length>0,
   distance:job?.distance ?? progress?.distance ?? 0, count:job?.count ?? progress?.count ?? 0,
   total:cfg ? shape(cfg.area).total : 0, elapsed:job ? job.elapsed+Date.now()-job.started : progress?.elapsed || 0,
@@ -325,7 +325,7 @@ function configure(manager,id,d,env) {
  }
  if (!worker || !bot.connected || !bot.entity || bot.dead) reject('接続済みのBotを選択してください');
  const allowed = worldScopes(env,bot.config,bot.dimensionId);
- if (!allowed.length) reject('このワールドの探索範囲をRailwayの環境変数に登録してください');
+ if (!allowed.length) reject(require('./scopes').authorization(env,bot).reason);
  if (d.action === 'marker') {
   const {type, name, x, y, z} = d;
   if (!markerTypes.has(type) || typeof name !== 'string' || name.length > 64 ||
@@ -356,8 +356,9 @@ function configure(manager,id,d,env) {
  const input = [d.x1,d.x2,d.z1,d.z2];
  if (!input.every(n => Number.isInteger(n) && Math.abs(n) <= 30000000)) reject('探索範囲を整数座標で指定してください');
  const area = {x1:Math.min(d.x1,d.x2),x2:Math.max(d.x1,d.x2),z1:Math.min(d.z1,d.z2),z2:Math.max(d.z1,d.z2)};
- if (!allowed.some(scope => contains(scope,area)) || !inside(area,bot.entity.position) || shape(area).total>8000000)
-  reject('許可範囲内の800万チャンク以下を指定し、Botをその範囲内に移動してください');
+ if(!allowed.some(scope=>contains(scope,area)))reject('指定したFrom/ToのX/Z範囲が、登録済みの許可範囲からはみ出しています。');
+ if(!inside(area,bot.entity.position))reject('Botの現在位置が指定した探索範囲の外です。');
+ if(shape(area).total>8000000)reject('探索範囲を800万チャンク以下にしてください。');
  if (!Number.isFinite(d.maxDistance) || d.maxDistance<1 || d.maxDistance>30000000 ||
   !Number.isFinite(d.replaceAt) || d.replaceAt<1 || d.replaceAt>25)
   reject('最大移動距離と交換基準を確認してください');

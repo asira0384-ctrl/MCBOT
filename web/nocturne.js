@@ -80,8 +80,27 @@ function playToggle(on,force=false){if(!force&&!S.on.ToggleSound)return;let pair
 function open(o){if(!o)return;let i=opened.indexOf(o);if(i>=0){opened.splice(i,1);o.box.classList.remove('open');o.b.classList.remove('open');o.box.inert=true;return}if(opened.length===2)open(opened[0]);opened.push(o);o.box.inert=false;o.box.classList.add('open');o.b.classList.add('open')}
 
 defs.ClickGUI.push(E('Layout Mode','Auto',['Auto','Custom']),R('Category Spacing',8,4,24),R('HUD Scale',100,65,150),R('Tooltip Opacity',92,25,100));
-groups.Player.push('MidClick');groups.Control.push('ExportDebug');
-defs.MidClick=[];
+groups.Player.push('MidClick');groups.World.push('StashHunter');groups.Control.push('ExportDebug');
+defs.MidClick=[];defs.StashHunter=[];
+let midClickBusy=false,midClickSaveError=null;
+async function saveMidClick(values) {
+ if(midClickBusy)return;
+ midClickBusy=true;
+ try{
+  const {settings}=await api('/api/friends',{action:'settings',...values});
+  S.on.MidClick=settings.enabled;
+  if(liveState)liveState.midClickEnabled=settings.enabled;
+  midClickSaveError=null;paint();
+  status(settings.enabled?'MidClick ON':'MidClick OFF');
+  return settings;
+ }catch(error){midClickSaveError={at:Date.now(),message:error.message};status(error.message,true);}
+ finally{midClickBusy=false;}
+}
+function openStashHunter(){
+ if(!unlocked)return lockUI();
+ S.on.MapHUD=true;saved();paint();renderHUD();
+ hudNodes.get('MapHUD')?.map?.openStashHunter();
+}
 function customLayout(){return val('ClickGUI','Layout Mode')==='Custom';}
 async function openMidClick(){
  try{
@@ -90,15 +109,14 @@ async function openMidClick(){
    const controls={};
    for(const [key,title] of [['enabled','Enabled'],['message','Message'],['prefix','Prefix'],['addMessage','Add Message'],['removeMessage','Remove Message']]){
     const label=document.createElement('label'),input=document.createElement('input');
+    label.dataset.helpModule='MidClick';label.dataset.helpField=title;
     label.append(document.createTextNode(title+' '),input);box.append(label,document.createElement('br'));
     input.type=typeof settings[key]==='boolean'?'checkbox':'text';
     if(input.type==='checkbox')input.checked=settings[key];else input.value=settings[key];
     controls[key]=input;
    }
    button(box,'Save',async()=>{
-    try{await api('/api/friends',{action:'settings',...Object.fromEntries(Object.entries(controls).map(([key,input])=>[key,input.type==='checkbox'?input.checked:input.value]))});
-     status('MidClick settings saved');
-    }catch(error){status(error.message,true);}
+    await saveMidClick(Object.fromEntries(Object.entries(controls).map(([key,input])=>[key,input.type==='checkbox'?input.checked:input.value])));
    });
   });
  }catch(error){status(error.message,true);}
@@ -125,7 +143,7 @@ if(m==='ClickGUI'){let l=document.createElement('label');l.textContent='Wallpape
 if(['Connect','TPA','PublicChat','PrivateChat','CustomCommand','AdminUser'].includes(m)){let b=document.createElement('button');b.className='plain';b.textContent=m==='AdminUser'?'Save':m==='Connect'?'Save server':m==='TPA'?'Send TPA':'Send';b.onclick=()=>controlAction(m);inner.append(b)}
 if(remoteCatalog[m]&&!defs[m].length){let note=document.createElement('small');note.textContent='Left click: ON / OFF';inner.append(note)}return box}
 
-for(const [g,ms]of Object.entries(groups)){let p=document.createElement('section'),h=document.createElement('button'),l=document.createElement('div');p.className='panel';h.className='cap';h.innerHTML=g+'<span>⠿</span>';l.className='list';p.append(h,l);space.append(p);panels.push([g,p,h]);for(const m of ms){let b=document.createElement('button');b.textContent=labelOf(m);b.className='row';b.dataset.helpModule=m;l.append(b);let account=g==='Account';if(account){let dot=document.createElement('i');dot.className='dot';b.prepend(dot)}let box=account?null:settings(m),o={b,box,m,account,g};if(box)l.append(box);rows.push(o);b.onclick=()=>handleClick(o);b.oncontextmenu=e=>{e.preventDefault();if(box)open(o)};b.onkeydown=e=>{if(e.key==='F2'&&box){e.preventDefault();open(o)}}}
+for(const [g,ms]of Object.entries(groups)){let p=document.createElement('section'),h=document.createElement('button'),l=document.createElement('div');p.className='panel';h.className='cap';h.innerHTML=g+'<span>⠿</span>';l.className='list';p.append(h,l);space.append(p);panels.push([g,p,h]);for(const m of ms){let b=document.createElement('button');b.textContent=labelOf(m);b.className='row';b.dataset.helpModule=m;l.append(b);let account=g==='Account';if(account){let dot=document.createElement('i');dot.className='dot';b.prepend(dot)}let box=account?null:settings(m),o={b,box,m,account,g};if(box)l.append(box);rows.push(o);b.onclick=()=>handleClick(o);b.oncontextmenu=e=>{e.preventDefault();if(m==='MidClick'){openMidClick();return;}if(m==='StashHunter'){openStashHunter();return;}if(box)open(o)};b.onkeydown=e=>{if(e.key==='F2'&&box){e.preventDefault();open(o)}}}
 let drag=null,t;h.onpointerdown=e=>{if(e.button!==0||!customLayout())return;h.setPointerCapture(e.pointerId);drag={dx:(e.clientX-p.getBoundingClientRect().left)/(val('ClickGUI','Scale')/100),dy:(e.clientY-p.getBoundingClientRect().top)/(val('ClickGUI','Scale')/100),active:false};t=setTimeout(()=>{if(!drag)return;drag.active=true;p.classList.add('drag');p.style.zIndex=++z},240)};h.onpointermove=e=>{if(!drag?.active)return;const r=space.getBoundingClientRect();place(p,(e.clientX-r.left)/(val('ClickGUI','Scale')/100)-drag.dx+space.scrollLeft,(e.clientY-r.top)/(val('ClickGUI','Scale')/100)-drag.dy+space.scrollTop)};function end(){clearTimeout(t);if(drag?.active){S.pos[g]=[parseFloat(p.style.left),parseFloat(p.style.top)];saved()}p.classList.remove('drag');drag=null}h.onpointerup=h.onpointercancel=h.onlostpointercapture=end}
 function place(p,x,y){x=Math.max(0,Math.min(x,space.clientWidth-p.offsetWidth));y=Math.max(0,Math.min(y,space.clientHeight-50));p.style.left=x+'px';p.style.top=y+'px';p.style.setProperty('--avail',Math.max(30,space.clientHeight-y-48)+'px')}
 
@@ -174,7 +192,7 @@ function selected(){if(!liveState)return[];let t;try{t=target()}catch{return[]}r
 function moduleValues(m){return Object.fromEntries((defs[m]||[]).map(d=>[d[0],val(m,d[0])]))}
 function setAccountRows(){const p=panels.find(x=>x[0]==='Account')?.[1],list=p?.querySelector('.list');if(!list)return;for(let i=rows.length-1;i>=0;i--)if(rows[i].account)rows.splice(i,1);list.replaceChildren();for(const name of ['All Bots','IGN PvP',...(liveState.botGroups||[]).map(g=>g.id),'2b2e',...liveState.bots.map(b=>b.name)]){let b=document.createElement('button');b.className='row';b.textContent=liveState.botGroups?.find(g=>g.id===name)?.name||name;let o={b,m:name,account:true,g:'Account'};rows.push(o);list.append(b);b.onclick=()=>{S.acc=name;saved();syncRemote(true);renderHUD()};b.oncontextmenu=e=>{e.preventDefault();let bot=liveState.bots.find(b=>b.name===name);if(bot)accountMenu(bot)}}}
 function syncRemote(load=false){
- if(!liveState)return;const ids=new Set(selected().map(b=>b.id)),ms=liveState.desktopModules.filter(x=>ids.has(x.id));
+ if(!liveState)return;if(!midClickBusy)S.on.MidClick=liveState.midClickEnabled===true;const ids=new Set(selected().map(b=>b.id)),ms=liveState.desktopModules.filter(x=>ids.has(x.id));
  for(const [m,c]of Object.entries(remoteCatalog)){if(c.action&&m!=='AdminUser')continue;let values=ms.map(x=>!!x.states[m]);if(!moduleIntents.has(m))S.on[m]=values.length>0&&values.every(Boolean);let o=rows.find(x=>!x.account&&x.m===m);o?.b.classList.toggle('mixed',values.some(Boolean)&&!values.every(Boolean));if(load){for(let d of defs[m]||[])S.val[m+'/'+d[0]]=ms[0]?.values[m]?.[d[0]]??d[2];if(o&&opened.includes(o)){o.box.replaceWith(o.box=settings(m));o.box.classList.add('open');o.box.inert=false}}}
  paint();$('#connect').textContent=(liveState.profile?.name||'Discord')+' / Logout';$('#connection').textContent='LIVE · '+selected().filter(b=>b.connected).length+'/'+selected().length+' ONLINE';
 }
@@ -195,7 +213,7 @@ async function handleClick(o){let m=o.m;if(m==='RecoveryLog'){
  }if(m==='Disconnect')return connectionCommand('disconnect');if(m==='Stop')return connectionCommand('stop');if(m==='MicrosoftLogin')return $('#mcauth').onclick();if(m==='BackNow')return instant('back','');if(['Friendlist','EnemyList'].includes(m))return relationUI(m);if(['KitNow','WorldNow'].includes(m))return instantUI(m);if(m==='Config')return configUI();if(['Connect','TPA','PublicChat','PrivateChat','Players'].includes(m)){if(m==='Connect'&&liveState?.botGroups?.some(g=>g.id===S.acc)){
  try{const r=await api('/api/control',{action:'connect-route',target:target(),realm:val(m,'Server'),custom:val(m,'Custom IP'),host:val(m,'IP'),port:Number(val(m,'Port'))});showResults(r.result);}catch(e){showResults(e.message)}return;
  }if(m==='Connect')return connectionCommand('connect');if(m==='Players')return showPlayers();if(!opened.includes(o))open(o);return}if(o.account){S.acc=m;saved();syncRemote(true);return}if(localModules.has(m)){S.on[m]=!S.on[m];if(m==='ClickGUI')S.on.ClickGUI=true;playToggle(S.on[m],m==='ToggleSound');saved();paint();appearance();renderHUD();return}if(!unlocked){lockUI();return}
- if(m==='ExportDebug'){exportLumisDebug();return}if(m==='MidClick'){openMidClick();return}if(m==='WorldMap'){S.on.MapHUD=true;saved();paint();renderHUD();hudNodes.get('MapHUD')?.map?.refresh();return}if(m==='Inventory'){showInventory();return}if(m==='ChatQueue'){showResults(selected().map(b=>'[Bot'+b.id+'] '+b.name+' · '+JSON.stringify(b.chatQueue)).join('\n'));return}
+ if(m==='ExportDebug'){exportLumisDebug();return}if(m==='MidClick'){await saveMidClick({enabled:liveState?.midClickEnabled!==true});return}if(m==='StashHunter'){openStashHunter();return}if(m==='WorldMap'){S.on.MapHUD=true;saved();paint();renderHUD();hudNodes.get('MapHUD')?.map?.refresh();return}if(m==='Inventory'){showInventory();return}if(m==='ChatQueue'){showResults(selected().map(b=>'[Bot'+b.id+'] '+b.name+' · '+JSON.stringify(b.chatQueue)).join('\n'));return}
  if(m==='CustomCommand'||m==='AdminUser'){if(!opened.includes(o))open(o);return}return saveModule(m,!S.on[m]);}
 async function showInventory(){await refreshRemote();$('#heading').textContent='Inventory';$('#logs').replaceChildren();for(let b of selected()){let title=document.createElement('h3');title.textContent='[Bot'+b.id+'] '+b.name;$('#logs').append(title);let armor=document.createElement('p');armor.textContent='Armor: '+b.armor.map(x=>x.name||'—').join(' / ')+' · Offhand: '+(b.offhand.name||'—');$('#logs').append(armor);for(let x of b.inventory.filter(x=>x.count)){let line=document.createElement('button');line.className='plain';line.textContent=(x.slot+1)+': '+x.name+' ×'+x.count+(x.selected?' ✓':'');line.onclick=async()=>{try{await api('/api/equip',{target:String(b.id),slot:x.slot});await refreshRemote();showInventory()}catch(e){status(e.message,true)}};$('#logs').append(line)}}if(!$('#result').open)$('#result').showModal()}
 async function connectionCommand(cmd){if(!unlocked)return lockUI();try{let r=await api('/api/command',{target:target(),command:cmd});await refreshRemote();showResults(r.result)}catch(e){showResults(e.message)}}
@@ -251,7 +269,7 @@ const hudNodes=new Map();S.hudPos??={};
 function makeHUD(m){let p=document.createElement('section');p.className='panel hudwidget';p.dataset.hud=m;let h=document.createElement('button');h.className='cap';h.textContent=labelOf(m);let content=document.createElement('div');content.className='hudcontent';p.append(h,content);space.append(p);let drag;h.onpointerdown=e=>{if(e.button!==0)return;h.setPointerCapture(e.pointerId);let sc=val('ClickGUI','Scale')/100,r=p.getBoundingClientRect();drag={x:(e.clientX-r.left)/sc,y:(e.clientY-r.top)/sc};p.style.zIndex=++z};h.onpointermove=e=>{if(!drag)return;let sc=val('ClickGUI','Scale')/100,r=space.getBoundingClientRect();place(p,(e.clientX-r.left)/sc-drag.x,(e.clientY-r.top)/sc-drag.y);S.hudPos[m]=[parseFloat(p.style.left),parseFloat(p.style.top)];saved()};h.onpointerup=h.onpointercancel=h.onlostpointercapture=()=>drag=null;return {p,h,content}}
 function renderHUD(){if(!unlocked)return;for(let m of ['MapHUD','HealthHUD','BpsHUD','HotbarHUD','PlayerListHUD']){let node=hudNodes.get(m);if(!S.on[m]){if(node)node.p.hidden=true;continue}if(!node){node=makeHUD(m);hudNodes.set(m,node);place(node.p,...(S.hudPos[m]||[12+hudNodes.size*35,Math.max(30,space.clientHeight-280)]))}node.p.hidden=false;node.h.hidden=!val(m,'Title');node.p.style.setProperty('--alpha',val(m,'Opacity')/100);node.p.style.zoom=val(m,'Scale')*(val('ClickGUI','HUD Scale')/100);if(m==='MapHUD'){
   if(!node.map)node.map=new LumisMap.MapView(node,{
-   api,notice:status,ready:()=>unlocked&&S.on.MapHUD,bot:()=>selected().find(b=>b.connected),
+   api,notice:status,midClick:()=>liveState?.midClickEnabled===true,ready:()=>unlocked&&S.on.MapHUD,bot:()=>selected().find(b=>b.connected),
    dimension:()=>val('MapHUD','Dimension'),range:()=>val('MapHUD','Range'),follow:()=>val('MapHUD','Follow Bot')
   });
   continue;
@@ -374,10 +392,12 @@ async function showHelp(anchor){
  try{helpCatalog??=await api('/api/help');}catch{return;}
  if(tipAnchor!==anchor)return;
  const module=anchor.dataset.helpModule,field=anchor.dataset.helpField,entry=helpCatalog[helpAliases[module]||module];
- const lang=S.lang==='en'?'en':'ja',help=field?entry?.fields[field]?.[lang]:entry?.[lang];
+ const lang=S.lang==='en'?'en':'ja',action=helpCatalog.actions?.[anchor.dataset.helpAction];
+ const row=field?entry?.fields[field]:entry;
+ const help=action?.[lang]||action?.ja||row?.[lang]||row?.ja;
  const fallback=anchor.dataset.helpDefault||(!field&&entry?.command?'Command: '+entry.command:'');
- if(!(help||fallback))return;
- tip.textContent=[field||labelOf(module),help,fallback].filter(Boolean).join('\n');
+ if(!help)return;
+ tip.textContent=[field||(module?labelOf(module):anchor.textContent),help,fallback].filter(Boolean).join('\n');
  tip.style.setProperty('--tip-alpha',val('ClickGUI','Tooltip Opacity')/100);
  tip.hidden=false;
  const r=anchor.getBoundingClientRect();
@@ -385,7 +405,7 @@ async function showHelp(anchor){
  tip.style.top=(r.bottom+tip.offsetHeight+8<innerHeight?r.bottom+4:Math.max(4,r.top-tip.offsetHeight-4))+'px';
 }
 space.addEventListener('pointerover',event=>{
- const anchor=event.target.closest('[data-help-module]');
+ const anchor=event.target.closest('[data-help-module],[data-help-action]');
  if(anchor===tipAnchor)return;
  clearTimeout(tipTimer);tip.hidden=true;tipAnchor=anchor;
  if(anchor)tipTimer=setTimeout(()=>showHelp(anchor),380);
@@ -394,7 +414,7 @@ space.addEventListener('pointerleave',()=>{clearTimeout(tipTimer);tip.hidden=tru
 async function exportLumisDebug(){
  try{
   const {report}=await api('/api/control',{action:'debug-export',target:target()});
-  report.browser={width:innerWidth,height:innerHeight,pixelRatio:devicePixelRatio,layout:val('ClickGUI','Layout Mode'),
+  report.browser={width:innerWidth,height:innerHeight,pixelRatio:devicePixelRatio,layout:val('ClickGUI','Layout Mode'),midClickConfigSaveError:midClickSaveError,
    map:hudNodes.get('MapHUD')?.map?.diagnostics()};
   const url=URL.createObjectURL(new Blob([JSON.stringify(report,null,2)],{type:'application/json'}));
   const a=document.createElement('a');

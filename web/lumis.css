@@ -78,3 +78,7 @@
  background:color-mix(in srgb,var(--panel,#24212e) calc(var(--tip-alpha, .92) * 100%),transparent);
  font:12px/1.4 "Segoe UI","Yu Gothic UI",system-ui,sans-serif}
 .lumis-tooltip[hidden]{display:none}
+
+.lumis-scope-check{font-size:12px;line-height:1.5;max-width:58ch;margin:5px 0;color:#d9dfef}
+.lumis-scope-example{font-size:11px;white-space:pre-wrap;overflow-wrap:anywhere;margin:4px 0;padding:6px;background:#171a23}
+.lumis-survey h3{margin:2px 0 5px;font-size:13px}

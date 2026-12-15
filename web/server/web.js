@@ -85,13 +85,13 @@ class WebControl{
    const item=(raw,slot)=>{if(!raw?.count)raw=null;return {slot,name:raw?(b?.name?.(raw)||raw.name||'unknown'):'',count:raw?.count||0,damage:raw?(b?.damage?.(raw)||0):0,token:itemToken(raw),selected:slot===b?.quickBarSlot};};
    return {id,name,miningTotals:{total:safeCount(state.stats?.total),session:safeCount(state.session?.total)},lastExit:state.lastConnectionExit||null,serverForm:require('../../src/bedrock/server-forms').snapshot(b),face:b?.hudFace||'',reconnection:this.manager.connectionKeeper?.snapshot(id)||null,server:realm,connected:!!b?.connected,dead:!!b?.dead,phase:b?.connectionPhase||'未接続',mode:w?.mode||'offline',health:b?.health??null,absorption:Math.max(0,Number(b?.absorption)||0),chatDelivery:b?require('../../model/chat/delivery/chat-delivery').snapshot(b):null,chatQueue:b?.chatQueue?.snapshot?.()||{pending:0,waitMs:0},onlinePlayers:b?[...(b.players?.values()||[])].map(p=>p.name):[],mining:w?.miningStatus?.()||w?.miner?.snapshot()||null,
     endpoint:{host:b?.config?.host||state.customEndpoint?.host||(ign?this.env.IGN_HOST:this.env.MC_HOST)|| (ign?'IGN未設定':'2b2e.org'),port:b?.config?.port||state.customEndpoint?.port||Number((ign?this.env.IGN_PORT:this.env.MC_PORT)||19132)},
-    elytra:require('../../model/world/survey/survey').flightStatus(w),position:p?{x:p.x,y:p.y,z:p.z}:null,dimension:b?.dimensionId??0,config:{...defaults,...state.runtime,...(ign?{anticrystal:false}:{})},
+    elytra:require('../../model/world/survey/survey').flightStatus(w),stashAuthorization:require('../../model/world/survey/scopes').authorization(this.env,b),position:p?{x:p.x,y:p.y,z:p.z}:null,dimension:b?.dimensionId??0,config:{...defaults,...state.runtime,...(ign?{anticrystal:false}:{})},
     messaging:require('../../model/chat/greetings/messaging').snapshot(this.manager,id,b),options:{respawn:state.respawn,autoSupply:state.autoSupply,chat:state.chat,floor:state.floor,ceiling:state.ceiling,area:state.area,scaffold:state.scaffold,miningRange:state.miningRange??5,scaffoldEnabled:state.scaffoldEnabled!==false,maxDrop:state.maxDrop??64,miningFilter:state.miningFilter||[],miningChunks:state.miningChunks||[],gameLogs:require('../../src/diagnostics/game-logs').settings(state),gameLogMessages:this.manager.noticeCatalog?.get(id)||[]},
     inventorySync:{revision:b?.inventoryRevision||0,at:b?.lastInventoryAt||null,pending:b?.pendingStackRequest?{action:b.pendingStackRequest.action,at:b.pendingStackRequest.at}:null,manual:b?.manualInventoryOperation||null,last:b?.lastStackResponse||null},inventory:Array.from({length:36},(_,n)=>item(b?.items?.[n],n)),armor:Array.from({length:4},(_,n)=>item(b?.armor?.[n],n)),offhand:item(b?.offhand?.[0],-1),
     bps:r?.telemetry?.bps||0,verticalBps:r?.telemetry?.verticalBps||0,restock:r?.restock||null,nearby:w?.runtime?.telemetry?require('../../model/combat/targeting/tactics').nearby(w.runtime):[],accounts:state.accountHistory||[name],authentication:this.manager.authentication?.(id)||null,authCacheSaved:this.manager.accounts?.snapshot(id,name).saved||false,ignActions:r?.ignActions||state.ignActions||null,followingPlayer:r?.followingPlayer||{...state.follow,points:0},runtime:r?{loopTiming:w?.runtime?.loopTiming||null,selfDefense:r.selfDefense,autoLog:r.autoLog,rollbackRecovery:r.rollbackRecovery,paused:r.paused,operation:r.operation,movement:r.movement,target:r.target,combatWaiting:r.combatWaiting,attacksSent:r.attacksSent,totemsUsed:r.totemsUsed,meleeState:r.meleeState,autototem:w.runtime.urgentTotem?.state,consumption:r.consumption,lastItemUse:r.lastItemUse,crystalCombat:r.crystalCombat,featureErrors:r.featureErrors,lastError:r.lastError}:null,
     packetsReceived:Object.values(b?.packetCounts||{}).reduce((a,n)=>a+Number(n||0),0),corrections:b?.positionCorrections||0,logs:(this.manager.logs.get(id)||[]).slice(-30).map(redact)};
   });
-  return {miningTeams:(this.manager.store.data.miningTeams||[]).filter(team=>team.members.length),botGroups:this.manager.store.data.botGroups||[],tpJobs:Object.fromEntries(Object.entries(this.manager.tpJobs||{}).map(([k,v])=>[k,v.state])),circles:require('../../model/movement/circle/circle').snapshot(this.manager),version:require('../../package.json').version,at:this.now(),bots,alerts:this.manager.alerts||[],friends:(this.manager.store.data.friends||[]).map(e=>e.name),enemies:(this.manager.store.data.enemies||[]).map(e=>e.name),audit:this.audit.slice(-30)};
+  return {midClickEnabled:require('../../model/social/friend-list').settings(this.manager.store).enabled,miningTeams:(this.manager.store.data.miningTeams||[]).filter(team=>team.members.length),botGroups:this.manager.store.data.botGroups||[],tpJobs:Object.fromEntries(Object.entries(this.manager.tpJobs||{}).map(([k,v])=>[k,v.state])),circles:require('../../model/movement/circle/circle').snapshot(this.manager),version:require('../../package.json').version,at:this.now(),bots,alerts:this.manager.alerts||[],friends:(this.manager.store.data.friends||[]).map(e=>e.name),enemies:(this.manager.store.data.enemies||[]).map(e=>e.name),audit:this.audit.slice(-30)};
  }
  session(req){
   const token=this.token(req);if(!token)return null;const key=digest(token);let session=this.sessions.get(key);if(this.sessionRepository.revoked(key)){this.sessions.delete(key);return null;}
@@ -269,7 +269,7 @@ class WebControl{
     if(route==='catalog'&&req.method==='GET'){this.json(res,200,{catalog:require('../../desktop/bridge/desktop-modules').catalog});return;}
     if(route==='state'&&req.method==='GET'){this.renew(req,res,session);this.json(res,200,{...this.snapshot(),combatCatalogReady:true,desktopModules:require('../../desktop/bridge/desktop-modules').snapshot(this.manager),xboxFriends:Object.fromEntries([...this.manager.names.keys()].map(id=>[id,this.manager.xboxFriends.snapshot(id)])),protocolSelections:Object.fromEntries([...this.manager.names.keys()].map(id=>[id,this.manager.store.bot(id).builderVersion||""])),builderStatus:Object.fromEntries([...this.manager.names.keys()].map(id=>[id,require('../../model/world/autobuilder/builder').status(id)])),csrf:session.csrf,profile:this.publicProfile(session),isOwner:(session.discordId||session.owner)===this.owner});return;}
     if(route==='module'&&req.method==='POST'){this.mutate(req,session);const data=await body(req,65536);const result=await this.once(req,session,()=>require('../../desktop/bridge/desktop-modules').apply(this,session,data),data);this.json(res,200,{...result,desktopModules:require('../../desktop/bridge/desktop-modules').snapshot(this.manager)});this.requestPump();return;}
-    if(!['map','maps','terrain-map','terrain-overview','help','friends','survey','lumis-ai','lumis-knowledge','circle','inventory','equip','command','auth','logout','game-ai','ai-debug','restock','chat','accounts','account'].includes(route))throw fail(404,'デスクトップ操作がありません');
+    if(!['map','maps','terrain-map','terrain-overview','help','friends','survey','stash-hunter','lumis-ai','lumis-knowledge','circle','inventory','equip','command','auth','logout','game-ai','ai-debug','restock','chat','accounts','account'].includes(route))throw fail(404,'デスクトップ操作がありません');
     pathname='/api/'+route;
    }
    if(req.method==='GET'){
@@ -280,15 +280,18 @@ class WebControl{
      this.requireOwner(session);
      this.json(res,200,{settings:require('../../model/social/friend-list').settings(this.manager.store)});return;
     }
-    if(pathname==='/api/terrain-overview'){
-     if(!this.manager.atlas)throw fail(503,'Map is not ready');
-     this.json(res,200,require('./terrain-map').overview(this.manager.atlas,url.searchParams,this.env));return;
+    if(pathname==='/api/terrain-map'||pathname==='/api/terrain-overview'){
+     const atlas=this.manager.atlas;
+     if(!atlas)throw fail(503,'地形は準備中です');
+     try{
+      const terrain=require('./terrain-map');
+      this.json(res,200,(pathname.endsWith('overview')?terrain.overview:terrain.view)(atlas,url.searchParams,this.env));return;
+     }catch(error){
+      if(atlas.mapErrors){atlas.mapErrors.api++;atlas.lastApiError={at:Date.now(),status:error.status||500};}
+      throw error;
+     }
     }
-    if(pathname==='/api/terrain-map'){
-     if(!this.manager.atlas)throw fail(503,'地形は準備中です');
-     this.json(res,200,require('./terrain-map').view(this.manager.atlas,url.searchParams,this.env));return;
-    }
-    if(pathname==='/api/survey'){
+    if(pathname==='/api/survey'||pathname==='/api/stash-hunter'){
      const id=this.targets(url.searchParams.get('target'))[0];
      this.json(res,200,require('../../model/world/survey/survey').status(this.manager,id,this.env));return;
     }
@@ -357,7 +360,7 @@ class WebControl{
     }finally{if(res.headersSent&&!res.destroyed)res.end();}
     return;
    }
-   if(pathname==='/api/survey'){
+   if(pathname==='/api/survey'||pathname==='/api/stash-hunter'){
     this.requireOwner(session);
     const d=await body(req,8192);
     const ids=this.targets(d.target);

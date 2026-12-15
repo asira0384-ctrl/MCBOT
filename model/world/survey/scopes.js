@@ -32,4 +32,30 @@ function allowsColumn(scopes, x, z) {
  return scopes.some(scope => contains(scope,{x1:x*16, x2:x*16+15, z1:z*16, z2:z*16+15}));
 }
 
-module.exports = { worldScopes, contains, allowsColumn };
+function authorization(env,bot){
+ if(!bot?.connected)return {code:'bot_disconnected',reason:'接続済みのBotを1体選択してください。'};
+ const host=String(bot.config?.host||'').trim().toLowerCase();
+ const port=Number(bot.config?.port||19132),dimension=bot.dimensionId;
+ const point=bot.entity?.position;
+ const cfg={host,port,dimension};
+ const example=point&&host&&[0,1,2].includes(dimension)?JSON.stringify([{
+  ...cfg,x1:Math.max(-30000000,Math.floor(point.x)-64),x2:Math.min(30000000,Math.floor(point.x)+64),
+  z1:Math.max(-30000000,Math.floor(point.z)-64),z2:Math.min(30000000,Math.floor(point.z)+64)
+ }]):'';
+ const instructions='管理者が許可した座標だけを Railway → Variables → LUMIS_SURVEY_SCOPES にJSON配列で登録し、再デプロイしてください。';
+ const result={...cfg,example,instructions};
+ const raw=env.LUMIS_SURVEY_SCOPES;
+ if(!raw||!raw.trim())return {...result,code:'scope_missing',reason:'LUMIS_SURVEY_SCOPES が設定されていません。'};
+ let value;
+ try{value=JSON.parse(raw);}catch{return {...result,code:'scope_invalid',reason:'LUMIS_SURVEY_SCOPES のJSONが不正です。'};}
+ if(!Array.isArray(value)||value.length&&!scopes(env).length)
+  return {...result,code:'scope_invalid',reason:'host・port・dimension・X/Z範囲を持つJSON配列を指定してください。'};
+ const endpoint=scopes(env).filter(row=>row.host.trim().toLowerCase()===host&&row.port===port);
+ if(!endpoint.length)return {...result,code:'endpoint_not_allowed',reason:`${host}:${port} と一致する許可設定がありません。`};
+ const matches=endpoint.filter(row=>row.dimension===dimension);
+ if(!matches.length)return {...result,code:'dimension_not_allowed',reason:`ディメンション ${dimension} の許可設定がありません（0=Overworld、1=Nether、2=End）。`};
+ return {...result,code:'authorized',reason:'この接続先とディメンションに許可範囲が登録されています。',
+  ranges:matches.map(({x1,x2,z1,z2})=>({x1,x2,z1,z2})),
+  markerNote:'Mapに表示するプレイヤーは、該当する範囲の players 配列に許可済みのゲーマータグを登録してください。'};
+}
+module.exports = { worldScopes, contains, allowsColumn, authorization };

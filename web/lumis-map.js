@@ -28,14 +28,19 @@ function el(tag, text, props = {}) {
  Object.assign(node,props);
  return node;
 }
+const mapActions={Home:'map-home','World Map':'map-world',Go:'map-go',StashHunter:'map-survey',
+ 'Start StashHunter':'elytra-survey/start',Stop:'elytra-survey/stop','許可設定の例をコピー':'stash-scope'};
 function button(parent,label,run) {
  const b = el('button',label,{type:'button',className:'lumis-chip'});
+ if(mapActions[label])b.dataset.helpAction=mapActions[label];
  b.addEventListener('click',run);
  parent.append(b);
  return b;
 }
 function input(parent,title,type,value,change,options={}) {
  const label = el('label',title), i = el('input',undefined,{type,...options});
+ label.dataset.helpModule=parent.closest('.lumis-survey')?'StashHunter':'HUDMap';
+ label.dataset.helpField=title;
  if (type==='checkbox') i.checked=value;
  else i.value=value;
  label.append(i);
@@ -45,6 +50,7 @@ function input(parent,title,type,value,change,options={}) {
 }
 function select(parent,title,values,value,change) {
  const label = el('label',title), s = el('select');
+ label.dataset.helpModule='HUDMap';label.dataset.helpField=title;
  for (const v of values) s.append(el('option',v,{value:v}));
  s.value=value;
  label.append(s);
@@ -255,7 +261,7 @@ class MapView {
    this.save();this.schedule();
   });
   button(bar,'Fullscreen',()=>document.fullscreenElement ? document.exitFullscreen() : p.requestFullscreen?.());
-  button(bar,'Survey',()=>{this.survey.hidden=!this.survey.hidden;this.refreshSurvey();});
+  button(bar,'StashHunter',()=>this.survey.hidden?this.openStashHunter():this.survey.hidden=true);
   this.message=el('div',undefined,{className:'lumis-map-status',role:'status'});
   const filters=el('details',undefined,{className:'lumis-filters'});
   filters.append(el('summary','Map Settings'));
@@ -329,7 +335,7 @@ class MapView {
   this.overlay.addEventListener('auxclick',async event=>{
    if(event.button!==1)return;
    event.preventDefault();
-   if(this.friendBusy)return;
+   if(this.friendBusy||this.hooks.midClick?.()===false)return;
    const rect=this.viewport.getBoundingClientRect();
    const x=(event.clientX-rect.left)*this.viewport.clientWidth/rect.width,y=(event.clientY-rect.top)*this.viewport.clientHeight/rect.height;
    const marker=this.playerHits.filter(p=>Math.hypot(p.x-x,p.y-y)<12).sort((a,b)=>Math.hypot(a.x-x,a.y-y)-Math.hypot(b.x-x,b.y-y))[0]?.row;
@@ -345,27 +351,27 @@ class MapView {
    finally{this.friendBusy=false;}
   });
   this.canvas3.addEventListener('webglcontextlost',event=>{
-   event.preventDefault();this.gpu=null;this.settings.mode='2D';this.updateMode();
+   event.preventDefault();this.gpu=null;this.renderError='WebGL context lost';this.renderFailures=(this.renderFailures||0)+1;this.schedule();
   });
   this.updateMode();
  }
  updateMode() {
   if(this.settings.mode!=='2D'&&!this.gpu){
    try{this.gpu=new TerrainGPU(this.canvas3);this.gpu.upload(this.cells);}
-   catch(error){this.settings.mode='2D';this.message.textContent=error.message;}
+   catch(error){this.renderError=error.message;this.renderFailures=(this.renderFailures||0)+1;}
   }
   const three=this.settings.mode!=='2D';
   this.canvas2.hidden=three;
-  this.canvas3.hidden=!three;
+  this.canvas3.hidden=!three||!this.gpu;
   this.layer.value=this.settings.mode;
   this.slice.parentElement.hidden=this.settings.mode!=='4D';
   this.schedule();
  }
  angleOf() {
-  return this.settings.heading && Number.isFinite(this.bot?.yaw) ? Math.PI-this.bot.yaw : this.settings.mode!=='2D'&&!this.overview?this.angle:0;
+  return this.settings.heading && Number.isFinite(this.bot?.yaw) ? Math.PI-this.bot.yaw : this.settings.mode!=='2D'&&this.gpu&&!this.overview?this.angle:0;
  }
  panVector(x,z) {
-  if(this.settings.mode!=='2D'&&!this.overview)z/=Math.sin(this.tilt);
+  if(this.settings.mode!=='2D'&&this.gpu&&!this.overview)z/=Math.sin(this.tilt);
   const a=this.angleOf(), c=Math.cos(a), s=Math.sin(a);
   return [x*c+z*s,-x*s+z*c];
  }
@@ -376,16 +382,17 @@ class MapView {
    const preference=this.hooks.follow();
    if(preference!==this.followSetting){this.follow=this.followSetting=preference;}
    const bot=this.hooks.bot(), endpoint=bot?.endpoint;
+   if(!this.survey.hidden&&Date.now()>(this.surveyAt||0)+1800)this.refreshSurvey();
    const endpointKey=endpoint ? endpoint.host+':'+endpoint.port : '';
-   if(!this.worlds||Date.now()-(this.catalogAt||0)>=3000){
+   if(!this.worlds||!this.world||this.endpointKey!==endpointKey||Date.now()-(this.catalogAt||0)>=3000){
     const {worlds}=await this.hooks.api('/api/maps?summary=1');
     this.worlds=worlds;this.catalogAt=Date.now();
     this.worldPicker.replaceChildren(el('option','Selected Bot',{value:''}),...worlds.map(w=>
      el('option',w.host+':'+w.port,{value:w.key})));
    }
    this.world=this.worlds.find(w=>w.key===this.pinnedWorld)||
-    (endpoint?this.worlds.find(w=>w.host===endpoint.host&&Number(w.port)===Number(endpoint.port)):this.worlds[0]);
-   if(!this.world){this.message.textContent='Waiting for terrain';return;}
+    (endpoint?this.worlds.find(w=>w.host.toLowerCase()===endpoint.host.toLowerCase()&&Number(w.port)===Number(endpoint.port)):this.worlds[0]);
+   if(!this.world){this.message.textContent='Mapの接続先を取得できません。Botの接続状態を確認してください。';return;}
    this.worldPicker.value=this.pinnedWorld||'';
    this.endpointKey=endpointKey;
    const dimSetting=this.hooks.dimension();
@@ -399,6 +406,9 @@ class MapView {
    this.center.x=clamp(this.center.x,-29999920,29999920);this.center.z=clamp(this.center.z,-29999920,29999920);
    const cx=Math.floor(this.center.x/16),cz=Math.floor(this.center.z/16);
    const physical=Math.max(this.viewport.clientWidth,this.viewport.clientHeight);
+   const canShowLive=bot?.connected&&this.world.host.toLowerCase()===endpoint?.host?.toLowerCase()&&Number(this.world.port)===Number(endpoint?.port)&&dimension===bot.dimension;
+   const saved=this.world.dimensions?.find(d=>d.id===dimension)?.count||0;
+   if(canShowLive&&!this.fitWorld&&!saved&&physical/this.zoom>120)this.zoom=physical/120;
    const range=physical/this.zoom;
    if(this.fitWorld||range>120){
     const step=2**Math.max(0,Math.min(17,Math.ceil(Math.log2(range/448))));
@@ -418,6 +428,10 @@ class MapView {
       this.center={x:(extent.minX+extent.maxX+1)*8,z:(extent.minZ+extent.maxZ+1)*8};
       this.zoom=clamp(.85*Math.min(this.viewport.clientWidth/((extent.maxX-extent.minX+1)*16),
        this.viewport.clientHeight/((extent.maxZ-extent.minZ+1)*16)),.000008,26);
+     }else if(canShowLive){
+      this.follow=true;this.zoom=Math.max(1,physical/100);
+      this.message.textContent='保存済みチャンクがないため、Bot周辺のライブ地形に戻ります。';
+      this.overview=false;this.schedule();return;
      }
     }
     this.info={...this.info,dimension,players:result.players};
@@ -430,10 +444,12 @@ class MapView {
    for(let z=cz-radius;z<=cz+radius;z++)for(let x=cx-radius;x<=cx+radius;x++)visible.push(`${x},${z}`);
    const qKey=[key,cx,cz,radius].join(':');
    const p=new URLSearchParams({world:this.world.key,dimension,cx,cz,radius});
+   if(canShowLive)p.set('bot',bot.id);
    if(this.epoch){
     p.set('rev',visible.map(k=>this.versions.get(k)||'').join('.'));p.set('epoch',this.epoch);
    }
-   const info=await this.hooks.api('/api/terrain-map?'+p);
+   const info=await this.hooks.api('/api/terrain-map?'+p);this.apiError=null;
+   this.terrainStatus=info.status;
    const previous=this.info,newWindow=this.queryKey!==qKey;
    if(this.epoch!==info.epoch){this.cache.clear();this.versions.clear();}
    this.queryKey=qKey;this.epoch=info.epoch;this.info=info;
@@ -472,12 +488,31 @@ class MapView {
    this.cut.title=this.cut.disabled?'このワールドの探索許可範囲が未設定です':'許可範囲の受信済み地形だけに適用';
    this.markers=info.markers;
    if(wasOverview||newWindow||info.chunks.length||!previous||JSON.stringify(previous.scopes)!==JSON.stringify(info.scopes))this.project();
-   this.message.textContent=!pos?'Botの位置を待機中':this.settings.coordinates?
-    `X ${pos.x.toFixed(1)}　Y ${pos.y.toFixed(1)}　Z ${pos.z.toFixed(1)}　·　${this.chunks.size} chunks`:`${this.chunks.size} chunks`;
+   this.showMapStatus(pos);
    this.schedule();
-   if(!this.survey.hidden&&Date.now()>(this.surveyAt||0)+1800)this.refreshSurvey();
-  }catch(error){this.message.textContent=error.message;}
+  }catch(error){
+   this.apiErrors=(this.apiErrors||0)+1;this.apiError=error.message;
+   this.message.textContent='Map API: '+error.message;
+  }
   finally{this.updateMs=performance.now()-updateStarted;this.busy=false;}
+ }
+ showMapStatus(pos){
+  const data=this.terrainStatus;
+  const coord=pos&&this.settings.coordinates?`X ${pos.x.toFixed(1)}　Y ${pos.y.toFixed(1)}　Z ${pos.z.toFixed(1)} · `:'';
+  if(!data){this.message.textContent=coord+this.chunks.size+' chunks';return;}
+  const details=`表示範囲 · ライブ ${data.liveChunks} / 保存 ${data.archivedChunks} / Player ${data.visiblePlayers}`;
+  let reason='';
+  if(this.renderError)reason='描画: '+this.renderError+'（2D表示）';
+  else if(data.archiveReadFailures)reason='一部の保存チャンクを読み込めません。';
+  else if(data.pending)reason='地形データを読み込み中';
+  else if(!this.chunks.size)reason=data.decodeFailures?'地形のデコードエラーを検出':data.packets?'表示範囲にデコード済みチャンクがありません':'地形パケットの受信待ち';
+  else if(!this.cells.size)reason='現在の高さ・フィルターで表示できるブロックがありません';
+  if(!data.scopeConfigured)reason+=(reason?' · ':'')+'永続保存の許可範囲なし';
+  this.message.textContent=coord+details+(reason?' · '+reason:'');
+ }
+ openStashHunter(){
+  this.survey.hidden=false;
+  this.refreshSurvey();
  }
  project() {
   const info=this.info;
@@ -523,11 +558,18 @@ class MapView {
  }
  schedule() {
   if(this.frame||this.node.p.hidden)return;
-  this.frame=requestAnimationFrame(()=>{this.frame=0;this.draw();});
+  this.frame=requestAnimationFrame(()=>{
+   this.frame=0;
+   try{this.draw();}catch(error){
+    this.renderError=error.message;this.renderFailures=(this.renderFailures||0)+1;
+    this.gpu=null;this.showMapStatus(this.bot?.position);
+   }
+  });
  }
  diagnostics(){
   return {mode:this.settings.mode,overview:!!this.overview,updateMs:this.updateMs??null,cachedChunks:this.cache.size,
-   displayedChunks:this.chunks.size,renderedFramesLastSecond:(this.drawTimes||[]).filter(t=>performance.now()-t<1000).length};
+   displayedChunks:this.chunks.size,terrain:this.terrainStatus??null,playerMarkers:this.playerHits.length,
+   apiErrors:this.apiErrors||0,lastApiError:this.apiError??null,renderErrors:this.renderFailures||0,lastRenderError:this.renderError??null,renderedFramesLastSecond:(this.drawTimes||[]).filter(t=>performance.now()-t<1000).length};
  }
  draw() {
   if(this.node.p.hidden)return;
@@ -535,7 +577,7 @@ class MapView {
   this.drawTimes=(this.drawTimes||[]).filter(t=>now-t<1000).concat(now);
   const w=this.viewport.clientWidth,h=this.viewport.clientHeight;
   if(!w||!h)return;
-  const ratio=Math.min(2,devicePixelRatio||1),zoom=this.zoom,three=this.settings.mode!=='2D'&&!this.overview;
+  const ratio=Math.min(2,devicePixelRatio||1),zoom=this.zoom,three=this.settings.mode!=='2D'&&!!this.gpu&&!this.overview;
   this.canvas2.hidden=three;
   this.canvas3.hidden=!three;
   const scene=three?this.canvas3:this.canvas2;
@@ -625,6 +667,11 @@ class MapView {
  }
  buildSurvey(){
   const s=this.survey;
+  const title=el('h3','StashHunter');s.append(title);
+  this.scopeStatus=el('div',undefined,{className:'lumis-scope-check',role:'status'});s.append(this.scopeStatus);
+  this.scopeExample=el('pre','',{className:'lumis-scope-example',hidden:true});s.append(this.scopeExample);
+  this.scopeCopy=button(s,'許可設定の例をコピー',()=>navigator.clipboard.writeText(this.scopeExample.textContent).catch(error=>this.scopeStatus.textContent=error.message));
+  this.scopeCopy.hidden=true;
   this.surveyStatus=el('div','Loading Survey',{className:'lumis-map-status'});
   s.append(this.surveyStatus);
   const fields=el('div',undefined,{className:'lumis-map-prefs'});
@@ -640,11 +687,11 @@ class MapView {
   s.append(fields);
   const run=async (action,data={})=>{
    try{
-    await this.hooks.api('/api/survey',{target:String(this.hooks.bot()?.id||''),action,...data});
+    await this.hooks.api('/api/stash-hunter',{target:String(this.hooks.bot()?.id||''),action,...data});
     await this.refreshSurvey();this.refresh();
    }catch(error){this.surveyStatus.textContent=error.message;}
   };
-  button(s,'Start Survey',()=>run('start',Object.fromEntries(Object.entries(values).map(([key,i])=>[key,i.type==='checkbox'?i.checked:i.valueAsNumber]))));
+  this.startStashHunter=button(s,'Start StashHunter',()=>run('start',Object.fromEntries(Object.entries(values).map(([key,i])=>[key,i.type==='checkbox'?i.checked:i.valueAsNumber]))));
   button(s,'Stop',()=>run('stop'));
   this.surveyValues=values;
   const section=el('details',undefined,{className:'lumis-filters'});
@@ -663,10 +710,15 @@ class MapView {
  async refreshSurvey(){
   if(this.survey.hidden||this.surveyBusy)return;
   const id=this.hooks.bot()?.id;
-  if(!id)return;
+  if(!id){this.scopeStatus.textContent='接続済みのBotを1体選択してください。';this.startStashHunter.disabled=true;return;}
   this.surveyBusy=true;this.surveyAt=Date.now();
   try{
-   const d=await this.hooks.api('/api/survey?target='+encodeURIComponent(id));
+   const d=await this.hooks.api('/api/stash-hunter?target='+encodeURIComponent(id));
+   const auth=d.authorization;
+   this.scopeStatus.textContent=[auth?.reason,auth?.instructions,auth?.markerNote].filter(Boolean).join(' ');
+   this.scopeExample.textContent=auth?.example||'';
+   this.scopeExample.hidden=this.scopeCopy.hidden=d.allowed||!auth?.example;
+   this.startStashHunter.disabled=!d.allowed;
    const pct=d.total?100*d.count/d.total:0;
    this.surveyStatus.textContent=[
     d.allowed?d.state:'探索許可範囲が未設定',
@@ -689,5 +741,5 @@ class MapView {
 }
 
 if(typeof window!=='undefined')window.LumisMap = { MapView, load, setPreferences(value){localStorage.setItem('lumis-map-preferences',JSON.stringify(preferences(value)));} };
-if(typeof module!=='undefined')module.exports={solidTop, decodeSection};
+if(typeof module!=='undefined')module.exports={MapView,solidTop,decodeSection};
 })();

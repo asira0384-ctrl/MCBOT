@@ -104,7 +104,7 @@ Color color(std::string hex,int alpha=255){unsigned n=0xB39AD9;try{n=std::stoul(
 std::map<std::string,Color> themeCache;
 Color theme(std::string k,int a=255){auto it=themeCache.find(k);if(it==themeCache.end())it=themeCache.emplace(k,color(sv("ClickGUI",k,k=="Text"?"#e5e1ed":"#a78bd2"))).first;auto c=it->second;return Color((BYTE)std::clamp(a,0,255),c.GetRed(),c.GetGreen(),c.GetBlue());}
 struct Panel{std::string title;float x,y,w=152,h=0,scroll=0,available=0;std::vector<std::string>mods;bool hud=false;};std::vector<Panel>panels;std::map<std::string,Panel>huds;
-struct Hit{float x,y,w,h;std::string type,m,k;J data;};std::vector<Hit>hits;Hit activeRange;bool ranging=false;int dragPanel=-1;std::string dragHud,resizeHud;float dragDX=0,dragDY=0;POINT mouse{};Hit editing;std::vector<std::string>editSuggestions;bool edited=false;std::map<std::string,ULONGLONG>dirty;std::map<std::string,float> expansion;ULONGLONG tweenTick=0;bool tweening=false;
+struct Hit{float x,y,w,h;std::string type,m,k;J data;std::string caption;};std::vector<Hit>hits;Hit activeRange;bool ranging=false;int dragPanel=-1;std::string dragHud,resizeHud;float dragDX=0,dragDY=0;POINT mouse{};Hit editing;std::vector<std::string>editSuggestions;bool edited=false;std::map<std::string,ULONGLONG>dirty;std::map<std::string,float> expansion;ULONGLONG tweenTick=0;bool tweening=false;
 struct ColorPicker{bool open=false;std::string m,k;float x=0,y=0,hue=0,sat=0,val=1;}picker;Hit hoverHit;bool hoverValid=false,hoverShown=false;ULONGLONG hoverAt=0;float hoverX=0,hoverY=0;std::string pickerDrag;struct ChoiceMenu{bool open=false;std::string m,k;float x=0,y=0,w=0;int scroll=0;J options=J::array();}choice;
 struct Job{std::string path;J data;std::string kind,module;std::wstring savePath;};std::deque<Job>jobs;std::map<std::string,ULONGLONG>pressedUntil;
 std::wstring resourceFile(int id,std::wstring name){auto h=FindResourceW(instance,MAKEINTRESOURCEW(id),RT_RCDATA);if(!h)return L"";DWORD n=SizeofResource(instance,h);auto p=LockResource(LoadResource(instance,h));auto path=appDir+L"\\"+name;std::ofstream o(fs::path(path),std::ios::binary);o.write((char*)p,n);return path;}
@@ -135,11 +135,13 @@ void enqueue(std::string path,J d,std::string kind="",std::string module=""){std
  if(sameModule&&!preserveLyrics)it=jobs.erase(it);else++it;}}if(kind=="pilot-input")jobs.push_front({path,d,kind,module});else jobs.push_back({path,d,kind,module});}
 void setToastError(std::exception&e){toast(e.what(),true);}
 void migrateSurveySettings(){
- const auto legacy=values.value("ElytraFly",J::object());
- if(!legacy.is_object())return;
- for(const auto& setting:settingsFor("Survey")){
-  const auto name=setting[0].get<std::string>();
-  if(legacy.contains(name)&&!values["Survey"].contains(name))values["Survey"][name]=legacy[name];
+ for(const auto&oldName:{"Survey","ElytraFly"}){
+  const auto legacy=values.value(oldName,J::object());
+  if(!legacy.is_object())continue;
+  for(const auto&setting:settingsFor("StashHunter")){
+   const auto name=setting[0].get<std::string>();
+   if(legacy.contains(name)&&!values["StashHunter"].contains(name))values["StashHunter"][name]=legacy[name];
+  }
  }
 }
 void loadValues(){migrateSurveySettings();themeCache.clear();if(!state.contains("desktopModules"))return;for(auto&r:state["desktopModules"]){int id=r.value("id",0);bool selected=target=="all"||target==std::to_string(id);if(!selected&&state.contains("bots"))for(auto&b:state["bots"])if(b.value("id",0)==id&&b.value("server","")==target)selected=true;if(selected){for(auto it=r["values"].begin();it!=r["values"].end();++it)if(!localDefs.count(it.key()))values[it.key()]=it.value();break;}}}
@@ -149,7 +151,9 @@ bool selectedBot(const J&b){for(const auto&group:arrayMember(state,"botGroups"))
 bool calculateOn(std::string m){if(localDefs.count(m)||m.rfind("HUD",0)==0)return localOn[m];if(optimistic.count(m))return optimistic[m];bool any=false,all=true;for(auto&r:arrayMember(state,"desktopModules"))for(auto&b:arrayMember(state,"bots"))if(r.value("id",0)==b.value("id",0)&&selectedBot(b)){any=true;auto st=r.find("states");all=all&&st!=r.end()&&st->is_object()&&st->value(m,false);}return any&&all;}
 std::map<std::string,bool> frameStates;bool drawingFrame=false;
 void prepareFrameStates(){frameStates.clear();std::set<int>ids;for(const auto&b:arrayMember(state,"bots"))if(selectedBot(b))ids.insert(b.value("id",0));for(const auto&r:arrayMember(state,"desktopModules"))if(ids.count(r.value("id",0))){auto st=r.find("states");if(st==r.end()||!st->is_object())continue;for(auto it=st->begin();it!=st->end();++it){bool enabled=it.value().is_boolean()&&it.value().get<bool>();auto entry=frameStates.emplace(it.key(),enabled);if(!entry.second)entry.first->second=entry.first->second&&enabled;}}}
-bool on(std::string m){if(localDefs.count(m)||m.rfind("HUD",0)==0)return localOn[m];if(optimistic.count(m))return optimistic[m];if(drawingFrame){auto it=frameStates.find(m);return it!=frameStates.end()&&it->second;}return calculateOn(m);}
+bool on(std::string m){
+ if(m=="MidClick")return state.value("midClickEnabled",false);
+ if(localDefs.count(m)||m.rfind("HUD",0)==0)return localOn[m];if(optimistic.count(m))return optimistic[m];if(drawingFrame){auto it=frameStates.find(m);return it!=frameStates.end()&&it->second;}return calculateOn(m);}
 
 void sendModule(std::string m,J enabled){if(!ready){toast("Sign in first",true);return;}if(!catalog.contains(m)||combatCatalogMissing(m)){toast("サーバーに "+m+" がありません。更新後に機能一覧を再取得してください。",true);return;}if(!enabled.is_null()&&!catalog[m].value("action",false)){optimistic[m]=enabled.get<bool>();playToggle(enabled.get<bool>());}J vals=J::object();for(auto&d:settingsFor(m))vals[d[0].get<std::string>()]=value(m,d[0].get<std::string>(),d[2]);enqueue("/api/desktop/module",{{"module",m},{"target",target},{"enabled",enabled},{"values",vals}},"module",catalog[m].value("action",false)?"":m);}
 J R(std::string n,double v,double lo,double hi,double step=1){return J::array({n,"range",v,lo,hi,step});}J T(std::string n,std::string v=""){return J::array({n,"text",v});}J B(std::string n,bool v){return J::array({n,"checkbox",v});}J E(std::string n,std::string v,J opts){return J::array({n,"select",v,opts});}J C(std::string n,std::string v){return J::array({n,"color",v});}
@@ -168,7 +172,7 @@ localDefs["MidClick"]=J::array({B("Enabled",false),B("Message",false),T("Prefix"
 localDefs["GroupCreate"]=J::array({T("Group name")});localDefs["AccountAdd"]=J::array({T("Gamertag"),E("Server","ign",{"ign","2b2e"})});localDefs["AccountEdit"]=J::array({T("Gamertag"),T("Delete confirmation")});
 localDefs["Config"]=J::array({T("Name","Lumis")});localDefs["NameTags"]=J::array({C("Friend","#6ed7e7"),C("Enemy","#ed717b"),C("Neutral","#f0e9f8")});
 for(auto m:{"HUDMap","HUDHealth","HUDBps","HUDHotbar","HUDPlayers"})localDefs[m]=J::array({R("Width",m==std::string("HUDMap")?300:250,160,700),R("Opacity",80,5,100)});
-localDefs["Survey"]=J::array({T("From X","0"),T("From Z","0"),T("To X","127"),T("To Z","127"),
+localDefs["StashHunter"]=J::array({T("From X","0"),T("From Z","0"),T("To X","127"),T("To Z","127"),
  R("Max Distance",2048,16,30000000),R("Clearance",3,1,12),B("AutoElytra",true),
  R("Replace At %",3,1,25),B("Walk Fallback",false),B("Save Progress",true),B("Auto Resume",false)});
 localDefs["HUDIGNGPT"]=J::array({R("Width",490,320,850),R("Height",350,240,700),R("Opacity",95,20,100),B("Web Search",false)});
@@ -206,7 +210,7 @@ for(auto&[name,list]:g)for(auto it=list.begin();it!=list.end();)if(std::set<std:
 g["Combat"].insert(g["Combat"].end(),{"AnchorAura","AutoCity","AutoTrap"});
 g["Control"]={"AdminUser","Connect","Disconnect","Stop","MicrosoftLogin","ServerForms","Xbox Friends","Friendlist","EnemyList","Config","Shortcut","Activity","DebugFile","RecoveryLog","KillLog","GroupCreate"};
 localDefs["Xbox Friends"]=J::array({T("Gamertag"),J::array({"Auto Approve","checkbox",false}),J::array({"Auto Join","checkbox",false})});
-g["Movement"].push_back("Survey");g["Player"].push_back("MidClick");
+g["World"].push_back("StashHunter");g["Player"].push_back("MidClick");
 g["World"].push_back("AutoBuilder");localDefs["AutoBuilder"]=J::array({T("Copy A"),T("Copy B"),T("Paste XYZ"),T("Scaffold ID","3")});
 g["Chat"]={"PublicChat","PrivateChat","Gemini","Greeter","AutoReply","ChatSuffix","Spam","TellSpam","Lyrics","ChatQueue","ChatLog","CustomCommand"};
 g["Misc"].insert(g["Misc"].end(),{"KitNow","WorldNow","BackNow","TPA","AutoTPA","ToggleSound","Notification"});
@@ -241,7 +245,12 @@ void layoutCategories(float width,float height){
   }
  }
 }
-void persist(){try{if(panels.empty())return;prefs["values"]=values;prefs["values"].erase("Login");prefs["values"].erase("Pilot");prefs["values"].erase("Create Account");for(const auto& realm:offRealms)prefs["values"].erase(offCreateName(realm));for(auto& page:offPages)prefs["values"].erase(page);J hp=J::object();for(auto&[k,p]:huds)hp[k]=J::array({p.x,p.y});prefs["hud"]=hp;prefs["localEnabled"]=localOn;prefs["format"]="asira-nocturne-config";prefs["version"]=1;auto dest=fs::path(configDir)/(offlogView?L"Offlog.json":L"Last.json");auto tmp=dest.wstring()+L"."+std::to_wstring(GetCurrentProcessId())+L".tmp";std::ofstream f(fs::path(tmp),std::ios::binary);f<<prefs.dump(2);f.close();if(f)MoveFileExW(tmp.c_str(),dest.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH);}catch(...){}}
+std::string localConfigSaveError;
+void persist(){try{if(panels.empty())return;prefs["values"]=values;prefs["values"].erase("Login");prefs["values"].erase("Pilot");prefs["values"].erase("Create Account");for(const auto& realm:offRealms)prefs["values"].erase(offCreateName(realm));for(auto& page:offPages)prefs["values"].erase(page);J hp=J::object();for(auto&[k,p]:huds)hp[k]=J::array({p.x,p.y});prefs["hud"]=hp;prefs["localEnabled"]=localOn;prefs["format"]="asira-nocturne-config";prefs["version"]=1;auto dest=fs::path(configDir)/(offlogView?L"Offlog.json":L"Last.json");auto tmp=dest.wstring()+L"."+std::to_wstring(GetCurrentProcessId())+L".tmp";std::ofstream f(fs::path(tmp),std::ios::binary);f<<prefs.dump(2);f.close();if(!f)localConfigSaveError="CONFIG_WRITE_FAILED";
+else if(!MoveFileExW(tmp.c_str(),dest.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH))
+ localConfigSaveError="CONFIG_RENAME_FAILED "+std::to_string(GetLastError());
+else localConfigSaveError.clear();
+}catch(...){localConfigSaveError="CONFIG_SERIALIZE_FAILED";}}
 std::string applyAssistantResult(const J&);
 #include "microsoft-browser.h"
 void accessResult(std::string message="",bool error=false){
@@ -380,6 +389,9 @@ void tickLocalLyrics(){
 std::set<std::string>formSent;
 #include "map-feed.h"
 std::deque<ULONGLONG> mapPaintTimes;
+std::string mapApiError,midClickConfigError;
+int mapApiFailures=0,mapRenderFailures=0;
+bool mapRenderError=false,midClickSaving=false;
 
 void pollHudMap(){
  const auto started=GetTickCount64();
@@ -421,7 +433,11 @@ void pollHudMap(){
   if(endpointName==(worldName=="Selected Bot"?selectedEndpoint:worldName)||world.empty()&&worldName=="Selected Bot"&&selected.empty())
    world=server.value("key","");
  }
- if(world.empty())return;
+ if(world.empty()){
+  std::lock_guard<std::recursive_mutex> lock(dataMutex);
+  mapData=J::object();mapApiError="Map world unavailable";
+  return;
+ }
  const int dimension=dimensionName=="Auto"?selected.value("dimension",0):dimensionName=="Nether"?1:dimensionName=="End"?2:0;
  {
   std::lock_guard<std::recursive_mutex> lock(dataMutex);
@@ -432,6 +448,12 @@ void pollHudMap(){
   if(mapCamera.follow&&worldName=="Selected Bot"&&!selected.empty()){mapCamera.x=number(pos,"x");mapCamera.z=number(pos,"z");}
   x=mapCamera.x;z=mapCamera.z;span=mapCamera.worldSpan(range);size=mapCamera.span(range);
   needsImage=mapData.empty()||mapData.value("overview",false);
+  const auto row=std::find_if(worlds.begin(),worlds.end(),[&](const J&entry){return entry.value("key","")==world;});
+  const bool recorded=row!=worlds.end()&&std::any_of(arrayMember(*row,"dimensions").begin(),arrayMember(*row,"dimensions").end(),
+   [&](const J&d){return d.value("id",-1)==dimension&&d.value("count",0)>0;});
+  if(!recorded&&!selected.empty()&&dimension==selected.value("dimension",0)&&span>145&&!mapFit){
+   mapCamera.zoom=range/110;span=mapCamera.worldSpan(range);size=mapCamera.span(range);
+  }
   fit=mapFit;
  }
  const int cx=mapChunk(x),cz=mapChunk(z);
@@ -448,6 +470,7 @@ void pollHudMap(){
   lastOverview=window;
   std::lock_guard<std::recursive_mutex> lock(dataMutex);
   if(target!=requestedTarget||!localOn["HUDMap"])return;
+  mapApiError.clear();
   if(mapFit){
    const auto extent=overview.value("extent",J());
    if(extent.is_object()){
@@ -456,6 +479,9 @@ void pollHudMap(){
     mapCamera.z=(number(extent,"minZ")+number(extent,"maxZ")+1)*8;
     const double scale=std::max(number(extent,"maxX")-number(extent,"minX")+1,number(extent,"maxZ")-number(extent,"minZ")+1)*19;
     mapCamera.zoom=std::clamp(range/scale,.000001,16.);
+   }else if(!selected.empty()&&worldName=="Selected Bot"){
+    mapCamera.follow=true;mapCamera.zoom=range/104;mapFit=false;
+    return;
    }
    mapFit=false;
   }
@@ -464,7 +490,8 @@ void pollHudMap(){
   return;
  }
  const int radius=std::clamp((size+31)/32,1,3);
- const auto data=api(mapFeed.address(world,dimension,cx,cz,radius),{},false);
+ const int observer=worldName=="Selected Bot"&&dimension==selected.value("dimension",0)?selected.value("id",0):0;
+ const auto data=api(mapFeed.address(world,dimension,cx,cz,radius)+"&bot="+std::to_string(observer),{},false);
  mapFeed.absorb(data);
  const std::string frame=world+":"+std::to_string(dimension)+":"+std::to_string((int)std::floor(x-size*.5))+":"+
   std::to_string((int)std::floor(z-size*.5))+":"+std::to_string(size)+":"+std::to_string(filter.low)+":"+std::to_string(filter.high)+
@@ -478,6 +505,8 @@ void pollHudMap(){
   mapData["players"]=arrayMember(data,"players");
   mapData["markers"]=arrayMember(data,"markers");
  }
+ mapApiError.clear();
+ mapData["status"]=data.value("status",J::object());
  mapData["world"]=world;mapData["dimension"]=dimension;mapData["pollMs"]=GetTickCount64()-started;
  lastFrame=frame;
 }
@@ -579,9 +608,12 @@ else if(job.kind=="debug"){auto r=api(job.path,job.data);if(!r.contains("report"
  std::lock_guard<std::recursive_mutex> lock(dataMutex);
  const auto now=GetTickCount64();
  const int frames=std::count_if(mapPaintTimes.begin(),mapPaintTimes.end(),[now](auto t){return now-t<1000;});
- r["report"]["client"]={{"version","0.3.29"},{"apiVersion",2},{"width",cw},{"height",ch},{"dpi",GetDpiForWindow(hwnd)},
+ r["report"]["client"]={{"version","0.3.30"},{"apiVersion",2},{"width",cw},{"height",ch},{"dpi",GetDpiForWindow(hwnd)},
   {"layout",sv("ClickGUI","Layout Mode","Auto")},{"map",{{"mode",sv("HUDMap","View","2D")},{"framesLastSecond",frames},
-  {"updateMs",mapData.value("pollMs",0)},{"overview",mapData.value("overview",false)}}}};
+  {"updateMs",mapData.value("pollMs",0)},{"overview",mapData.value("overview",false)},
+  {"apiFailures",mapApiFailures},{"apiError",mapApiError},{"renderFailures",mapRenderFailures},{"gpuFallback",mapRenderError},
+  {"playerMarkers",mapPlayerHits.size()},{"terrain",mapData.value("status",J::object())}}},
+  {"midClickEnabled",state.value("midClickEnabled",false)},{"midClickConfigSaveError",midClickConfigError},{"localConfigSaveError",localConfigSaveError}};
  }file<<r["report"].dump(2)<<"\n";file.close();if(!file)throw std::runtime_error("Debug file could not be saved completely");toast("Debug file saved");}
 else if(job.kind=="readlog"){
  auto reply=api(job.path,job.data);std::lock_guard<std::recursive_mutex>lock(dataMutex);
@@ -602,7 +634,11 @@ else if(job.kind=="friend-load"||job.kind=="friend-settings"){
  std::lock_guard<std::recursive_mutex> lock(dataMutex);
  values["MidClick"]={{"Enabled",config.value("enabled",false)},{"Message",config.value("message",false)},
   {"Prefix",config.value("prefix","[LumisBot]")},{"Add Message",config.value("addMessage","")},{"Remove Message",config.value("removeMessage","")}};
- if(job.kind=="friend-settings")toast("MidClick settings saved");
+ state["midClickEnabled"]=config.value("enabled",false);
+ if(job.kind=="friend-settings"){
+  midClickSaving=false;midClickConfigError.clear();persist();
+  toast(config.value("enabled",false)?"MidClick ON":"MidClick OFF");
+ }
 }
 else if(job.kind=="friend-marker"){
  const auto result=api(job.path,job.data);
@@ -664,9 +700,20 @@ if(ready&&pilotView&&job.kind!="pilot-input"&&GetTickCount64()-lastMap>500){
  std::lock_guard<std::recursive_mutex> lock(dataMutex);if(pilotView&&target==id){pilotScene=std::move(scene);++pilotRevision;changed=true;}
 }
 if(ready&&!pilotView&&GetTickCount64()-lastMap>=500){
- lastMap=GetTickCount64();pollHudMap();changed=true;
+ lastMap=GetTickCount64();
+ try{pollHudMap();}
+ catch(const std::exception&e){
+  std::lock_guard<std::recursive_mutex> lock(dataMutex);
+  mapApiFailures++;mapApiError=e.what();
+ }
+ changed=true;
 }
  }catch(std::exception&e){
+ if(job.kind=="friend-settings"){
+  std::lock_guard<std::recursive_mutex> lock(dataMutex);
+  midClickSaving=false;midClickConfigError=e.what();
+  values["MidClick"]["Enabled"]=state.value("midClickEnabled",false);
+ }
  if(job.kind=="device-login"||job.kind=="admin"||job.kind=="device-server"||!ready){
   accessResult(deviceError(e.what()),true);
   if((job.kind=="admin"||!has)&&std::string(e.what()).find("管理キーが無効")!=std::string::npos){
@@ -686,34 +733,39 @@ void hit(float x,float y,float w,float h,std::string type,std::string m="",std::
 bool isOpen(std::string m){return std::find(opened.begin(),opened.end(),m)!=opened.end();}
 bool hasSettings(const std::string&m){if(combatCatalogModule(m)||!settingsFor(m).empty())return true;static std::set<std::string>extra={"ServerForms","MicrosoftLogin","AccountAdd","AccountEdit","RecoveryLog","KillLog","Friendlist","EnemyList","Config","Activity","ChatQueue","Inventory","Wallpaper"};return extra.count(m);}
 void toggleOpen(std::string m){if(!hasSettings(m))return;if(!expansion.count(m))expansion[m]=isOpen(m)?1.f:0.f;auto it=std::find(opened.begin(),opened.end(),m);if(it!=opened.end())opened.erase(it);else{if(opened.size()>=2){auto old=opened.front();if(!expansion.count(old))expansion[old]=1;opened.pop_front();}opened.push_back(m);}tweening=true;tweenTick=GetTickCount64();}
-void inlineButton(Graphics&g,std::string text,float x,float y,float w,std::string action,std::string m="",std::string k="",J data=nullptr){if(!ready){bool over=loginPointerX>=x&&loginPointerX<x+w&&loginPointerY>=y&&loginPointerY<y+30;box(g,x,y,w,30,over?Color(255,132,93,167):Color(255,102,73,136),5);Pen edge(Color(over?220:100,192,155,224),1);g.DrawRectangle(&edge,x,y,w,30.f);txt(g,text,x+12,y+7,w-24,22,Color(255,247,240,255),12);hit(x,y,w,30,action,m,k,data);return;}box(g,x,y,w,23,theme("Field",130),3);txt(g,text,x+6,y+4,w-10,19,theme("Text"),11);hit(x,y,w,23,action,m,k,data);}
+void inlineButton(Graphics&g,std::string text,float x,float y,float w,std::string action,std::string m="",std::string k="",J data=nullptr){if(!ready){bool over=loginPointerX>=x&&loginPointerX<x+w&&loginPointerY>=y&&loginPointerY<y+30;box(g,x,y,w,30,over?Color(255,132,93,167):Color(255,102,73,136),5);Pen edge(Color(over?220:100,192,155,224),1);g.DrawRectangle(&edge,x,y,w,30.f);txt(g,text,x+12,y+7,w-24,22,Color(255,247,240,255),12);hit(x,y,w,30,action,m,k,data);if(!hits.empty())hits.back().caption=text;return;}box(g,x,y,w,23,theme("Field",130),3);txt(g,text,x+6,y+4,w-10,19,theme("Text"),11);hit(x,y,w,23,action,m,k,data);if(!hits.empty())hits.back().caption=text;}
 #include "descriptions-ja.h"
+#include "descriptions-detail.h"
 
+std::string hoverDescription(const Hit&h,bool english){
+ const auto find=[&](const std::string&id)->std::string{
+  const auto item=detailedHelp.find(id);
+  if(item==detailedHelp.end())return {};
+  return english&&!item->second[1].empty()?item->second[1]:item->second[0];
+ };
+ if(const auto help=find("@"+h.type+"/"+h.m);!help.empty())return help;
+ if(const auto help=find("@"+h.type+"/"+h.k);!help.empty())return help;
+ if(const auto help=find("@"+h.type);!help.empty())return help;
+ if(const auto help=find(h.m+(h.k.empty()?"":"/"+h.k));!help.empty())return help;
+ if(const auto help=find("*/"+h.k);!help.empty())return help;
+ return description(h.m,h.k);
+}
 void drawDescriptions(Graphics&g){
  if(!ready||!bv("ClickGUI","Description",true)||!hoverValid||GetTickCount64()-hoverAt<380||editWnd||picker.open||choice.open)return;
  const bool english=sv("ClickGUI","Language")=="English";
  const auto&m=hoverHit.m;const auto&key=hoverHit.k;
- std::string detail=english?"":description(m,key);
- if(detail.find("この機能に使う")!=std::string::npos||detail.find("機能の詳細設定を開きます")!=std::string::npos)detail.clear();
- if(!key.empty()){
+ std::string detail=hoverDescription(hoverHit,english);
+ if(detail.empty())return;
+ if(!key.empty()&&hoverHit.caption.empty()){
   for(const auto&f:settingsFor(m)){
    if(f.size()<3||f[0]!=key)continue;
-   if(!detail.empty())detail+="\n";
-   detail+=english?"Default: ":"初期値: ";
+   detail+=english?"\nDefault: ":"\n初期値: ";
    detail+=f[2].is_boolean()?(f[2].get<bool>()?"ON":"OFF"):f[2].is_string()?f[2].get<std::string>():f[2].dump();
    if(f[1]=="range"&&f.size()>=5)detail+=(english?" · Range ":" · 範囲 ")+f[3].dump()+"–"+f[4].dump();
-   if(f[1]=="select"&&f.size()>=4){
-    detail+="\n";
-    for(const auto&item:f[3])detail+=(item.is_string()?item.get<std::string>():item.dump())+"  ";
-   }
    break;
   }
- }else if(detail.empty()&&catalog.contains(m)){
-  const auto&def=catalog[m];
-  if(def.contains("cmd"))detail=(english?"Command: ":"コマンド: ")+def["cmd"].get<std::string>();
  }
- if(detail.empty())return;
- const auto text=wide((key.empty()?label(m):key)+"\n"+detail);
+ const auto text=wide((!hoverHit.caption.empty()?hoverHit.caption:key.empty()?label(m):key)+"\n"+detail);
  const Font font(L"Segoe UI",11,FontStyleRegular,UnitPixel);
  RectF bounds;
  g.MeasureString(text.c_str(),(int)text.size(),&font,RectF(0,0,310,178),&bounds);
@@ -726,7 +778,7 @@ void drawDescriptions(Graphics&g){
  hoverShown=true;
 }
 void drawNotifications(Graphics&g,float W,float H){notificationsVisible=false;if(!ready||!localOn["Notification"])return;float duration=nv("Notification","Duration",3),width=std::min(W-20,(float)nv("Notification","Width",300)),fade=nv("Notification","Fade Out",300)/1000.f;int limit=nv("Notification","Maximum",3);auto now=GetTickCount64();float y=H-14;std::lock_guard<std::mutex>l(toastMutex);while(!noticeQueue.empty()&&now-noticeQueue.front().at>(ULONGLONG)(duration*1000))noticeQueue.pop_front();int count=0;for(auto it=noticeQueue.rbegin();it!=noticeQueue.rend()&&count<limit;++it){if(it->error?!bv("Notification","Errors",true):!bv("Notification","Success",true))continue;float age=(now-it->at)/1000.f;if(age>duration)continue;float alpha=asira::notificationAlpha(age,duration,fade);y-=65;float x=W-width-14;box(g,x,y,width,57,color(sv("Notification","Background","#211d2b"),(int)(nv("Notification","Opacity",95)*2.55*alpha)),3);std::string text=it->text;std::replace(text.begin(),text.end(),'\n',' ');if(text.size()>200)text=text.substr(0,197)+"...";txt(g,text,x+11,y+9,width-22,39,Color((BYTE)(255*alpha),it->error?240:229,it->error?152:224,it->error?157:238),10.5);if(bv("Notification","Progress Bar",true))box(g,x,y+55,width*asira::notificationProgress(age,duration),2,color(sv("Notification","Accent","#ad94d9"),(int)(255*alpha)),0);count++;notificationsVisible=true;}}
-float drawField(Graphics&g,std::string m,const J&d,float x,float y,float w){std::string name=d[0],type=d[1];bool multi=name=="Messages"||name=="Join"||name=="Leave"||name=="Chat"||name=="Allowed Players";float h=type=="text"?(multi?78:43):33;if(y+h<clipTop||y>clipBottom)return y+h+4;auto v=value(m,name,d[2]);hit(x,y,w,h,"setting-info",m,name);if(type!="checkbox")txt(g,(m=="Spam"||m=="TellSpam")&&name=="Interval"?"Interval (s)":name,x,y,type=="range"?w-36:w-6,16,theme("Text"),type=="range"?8.5:10.5);
+float drawField(Graphics&g,std::string m,const J&d,float x,float y,float w){std::string name=d[0],type=d[1];bool multi=name=="Messages"||name=="Join"||name=="Leave"||name=="Chat"||name=="Allowed Players";float h=type=="text"?(multi?78:43):33;if(y+h<clipTop||y>clipBottom)return y+h+4;auto v=m=="MidClick"&&name=="Enabled"?J(state.value("midClickEnabled",false)):value(m,name,d[2]);hit(x,y,w,h,"setting-info",m,name);if(type!="checkbox")txt(g,(m=="Spam"||m=="TellSpam")&&name=="Interval"?"Interval (s)":name,x,y,type=="range"?w-36:w-6,16,theme("Text"),type=="range"?8.5:10.5);
 if(type=="checkbox"){bool enabled=v.is_boolean()&&v.get<bool>();if(enabled)box(g,x-3,y,w+6,h-3,theme("On Fill",135),0);txt(g,name,x+3,y+7,w-9,20,theme(enabled?"Text":"Off Text"),11.5);hit(x-3,y,w+6,h,"check",m,name);}
 
 else if(type=="range"){double lo=d[3],hi=d[4],n=v.is_number()?v.get<double>():lo;std::string ntext=std::to_string(n);while(ntext.size()&&ntext.back()=='0')ntext.pop_back();if(ntext.size()&&ntext.back()=='.')ntext.pop_back();txtRight(g,ntext,x+w-34,y,34,18,theme("Accent"),9);box(g,x,y+22,w,3,theme("Field",180),0);float t=(float)((n-lo)/(hi-lo));box(g,x+std::clamp(t,0.f,1.f)*(w-8),y+18,8,10,theme("Accent"),2);hit(x,y+13,w,20,"range",m,name,d);}
@@ -813,16 +865,18 @@ if(m=="ClickGUI"){inlineButton(g,"Reset Layout",x,y,w,"layout-reset");y+=28;}
 if(m=="HUDMap"){inlineButton(g,"Go to Coordinates",x,y,w,"map-go");y+=28;}
 if(m=="MidClick"){inlineButton(g,"Save MidClick",x,y,w,"midclick-save");y+=28;}
 if(m=="AdminUser"){inlineButton(g,"Save",x,y,w,"save-admin","AdminUser");y+=28;}
-if(m=="Survey"){
+if(m=="StashHunter"){
  const auto selected=bots();
+ const auto auth=selected.size()==1?selected[0]->value("stashAuthorization",J::object()):J::object();
  if(selected.size()==1&&selected[0]->contains("elytra")&&(*selected[0])["elytra"].is_object()){
   const auto&flight=(*selected[0])["elytra"];
   const auto&hp=flight["durability"];
   auto text=str(flight,"state")+"\nElytra "+(hp.is_number()?std::to_string((int)hp.get<double>())+"%":"—")+
    " / Rockets "+std::to_string(flight.value("rockets",0));
   txt(g,text,x,y,w,42,theme("Text"),10);
- }else txt(g,"許可済みの探索範囲とBotを選択",x,y,w,42,theme("Off Text"),10);
- y+=44;
+ }else txt(g,auth.value("reason","接続済みのBotを1体選択"),x,y,w,60,theme("Off Text"),10);
+ y+=62;
+ inlineButton(g,"Railway Setup",x,y,w,"stash-scope");y+=28;
  inlineButton(g,"Start",x,y,w*.49f,"elytra-survey","start");
  inlineButton(g,"Stop",x+w*.51f,y,w*.49f,"elytra-survey","stop");
  y+=28;
@@ -836,7 +890,7 @@ if(m=="Friendlist"||m=="EnemyList")h+=28+arrayMember(state,m=="Friendlist"?"frie
 if(m=="TeamMode")h+=28*(1+arrayMember(state,"miningTeams").size());
 if(m=="RecoveryLog"||m=="KillLog")h+=28*(m=="RecoveryLog"?2:1)+std::max(25.f,55.f*(float)std::min<size_t>(35,arrayMember(logReports.value(m,J::object()),"rows").size()));
 if(m=="AutoBuilder")h+=156;
-if(m=="Survey")h+=72;
+if(m=="StashHunter")h+=118;
 if(m=="AdminUser"||m=="ClickGUI"||m=="HUDMap"||m=="MidClick")h+=28;
 if(m=="Lyrics")h+=56+(localLyricsMode()||localLyrics.active?26:0);
 if(m=="Xbox Friends")h+=150+52*arrayMember(state.value("xboxFriends",J::object()).value(target,J::object()),"worlds").size();
@@ -933,6 +987,7 @@ void drawMap(Graphics&g,float x,float y,float w,float h){
   txt(g,std::to_string(mapData.value("total",0))+" recorded chunks · Overview",x+6,y+3,w-12,18,theme("Text"),10);
   g.Restore(clip);return;
  }
+ if(!mapApiError.empty()){txt(g,"Map API: "+mapApiError,x+8,y+6,w-16,52,theme("Off Text"),10);}
  if(!mapData.contains("cells")){txt(g,"Waiting for terrain",x+10,y+12,w-20,25,theme("Off Text"),11);return;}
  auto&v=mapData;
  const int size=v.value("size",64),mx=v.value("x",0),mz=v.value("z",0);
@@ -943,6 +998,8 @@ void drawMap(Graphics&g,float x,float y,float w,float h){
  const auto mode=sv("HUDMap","View","2D");
  const bool use3D=mode!="2D";
  const bool three=use3D&&mapGPU.draw(g,hwnd,v,x,y,w,h,angle,tilt);
+ if(use3D&&!three&&!mapRenderError)mapRenderFailures++;
+ mapRenderError=use3D&&!three;
  const long long version=(long long)number(v,"at");
  if(!three){
   if(!mapTexture||mapVersion!=version){
@@ -1005,7 +1062,15 @@ void drawMap(Graphics&g,float x,float y,float w,float h){
   txt(g,text,pixel.X+6,pixel.Y-9,118,18,theme("Text"),10);
  }
  txt(g,three?mode:use3D?"2D · GPU unavailable":"2D",x+6,y+3,w-12,18,theme("Text"),10);
- txt(g,std::to_string((int)number(v,"centerX"))+" / "+std::to_string((int)number(v,"centerZ")),x+6,y+h-17,w-12,16,theme("Off Text"),9);
+ const auto diagnostic=v.value("status",J::object());
+ auto terrainStatus="Live "+std::to_string(diagnostic.value("liveChunks",0))+" / Saved "+std::to_string(diagnostic.value("archivedChunks",0));
+ if(diagnostic.value("pending",0)>0)terrainStatus+=" · Loading";
+ else if(diagnostic.value("decodeFailures",0)>0&&diagnostic.value("liveChunks",0)==0)terrainStatus+=" · Decode error";
+ else if(diagnostic.value("archiveReadFailures",0)>0)terrainStatus+=" · Archive read error";
+ else if(std::none_of(v["cells"].begin(),v["cells"].end(),[](const J&id){return id.is_number_integer()&&id.get<int>()>0;}))
+  terrainStatus+=diagnostic.value("liveChunks",0)?" · Check Y and filters":diagnostic.value("packets",0)?" · No decoded terrain here":" · Waiting for terrain packets";
+ if(!diagnostic.value("scopeConfigured",false))terrainStatus+=" · Recording not configured";
+ txt(g,terrainStatus,x+6,y+h-17,w-12,16,theme("Off Text"),9);
  g.Restore(saved);
 }
 
@@ -1080,11 +1145,12 @@ if(m=="HUDMap"){
  const auto mode=sv("HUDMap","View","2D");
  const float sliceHeight=mode=="4D"?37.f:0.f;
  if(sliceHeight)for(const auto&field:settingsFor("HUDMap"))if(field[0]=="Slice Y")drawField(g,"HUDMap",field,p.x+7,y+25,p.w-14);
- drawMap(g,p.x+5,y+22+sliceHeight,p.w-10,p.h-58-sliceHeight);
+ try{drawMap(g,p.x+5,y+22+sliceHeight,p.w-10,p.h-58-sliceHeight);}
+ catch(const std::exception&){mapRenderFailures++;mapRenderError=true;txt(g,"Map renderer error",p.x+7,y+44,p.w-15,23,theme("Off Text"),10);}
  inlineButton(g,sv("HUDMap","View","2D"),p.x+6,y,p.w*.25f,"map-mode");
  inlineButton(g,"Home",p.x+p.w*.27f,y,p.w*.20f,"map-home");
  inlineButton(g,"World Map",p.x+p.w*.49f,y,p.w*.25f,"map-world");
- inlineButton(g,"Survey",p.x+p.w*.76f,y,p.w*.22f,"map-survey");
+ inlineButton(g,"StashHunter",p.x+p.w*.76f,y,p.w*.22f,"map-survey");
  hit(p.x+p.w-12,p.y+p.h-12,12,12,"hud-resize",m);
 }
 else if(m=="HUDHotbar"){float oldTop=clipTop,oldBottom=clipBottom;clipTop=p.y+26;clipBottom=p.y+p.h;drawInventory(g,p.x+7,y,p.w-14,true);clipTop=oldTop;clipBottom=oldBottom;}
@@ -1146,8 +1212,9 @@ drawChoices(g);drawPicker(g);drawDescriptions(g);if(ready&&!pilotView)drawInvent
 
 BitBlt(dc,0,0,cw,ch,mem,0,0,SRCCOPY);uiPhase="idle";}
 std::wstring chooseFile(bool jsonOnly=false){wchar_t f[32768]={};OPENFILENAMEW o{};o.lStructSize=sizeof(o);o.hwndOwner=hwnd;o.lpstrFile=f;o.nMaxFile=32768;o.lpstrFilter=jsonOnly?L"JSON\0*.json\0":L"Images\0*.png;*.jpg;*.jpeg;*.bmp;*.gif;*.webp;*.tif;*.tiff\0";o.Flags=OFN_FILEMUSTEXIST|OFN_PATHMUSTEXIST;if(jsonOnly)o.lpstrInitialDir=configDir.c_str();return GetOpenFileNameW(&o)?f:L"";}
-void readConfig(std::wstring path){if(fs::file_size(path)>1048576)throw std::runtime_error("Config limit 1MB");std::ifstream f{fs::path(path)};J j;f>>j;if(j.value("format","")!="asira-nocturne-config"&&j.value("format","")!="lumis-config")throw std::runtime_error("Invalid config");J next=values,all=j.value("values",J::object());for(auto it=all.begin();it!=all.end();++it){auto m=it.key();if(m=="Login")continue;const J& ds=settingsFor(m);for(auto&d:ds){std::string k=d[0],t=d[1];if(!it.value().contains(k))continue;auto v=it.value()[k];bool ok=t=="range"?(v.is_number()&&v.get<double>()>=d[3].get<double>()&&v.get<double>()<=d[4].get<double>()):t=="checkbox"?v.is_boolean():t=="select"?std::find(d[3].begin(),d[3].end(),v)!=d[3].end():v.is_string()&&v.get<std::string>().size()<4000;if(!ok)throw std::runtime_error("Invalid setting "+m+"/"+k);next[m][k]=v;}}
-values=next;themeCache.clear();for(auto&p:panels)if(j.contains("positions")&&j["positions"].contains(p.title)){auto a=j["positions"][p.title];if(a.is_array()&&a.size()==2&&a[0].is_number()&&a[1].is_number()){p.x=std::clamp(a[0].get<float>(),0.f,2000.f);p.y=std::clamp(a[1].get<float>(),45.f,1800.f);}}if(j.contains("hud")&&j["hud"].is_object()){J clean=J::object();for(auto it=j["hud"].begin();it!=j["hud"].end();++it)if(it.key().rfind("HUD",0)==0&&it.value().is_array()&&it.value().size()==2&&it.value()[0].is_number()&&it.value()[1].is_number())clean[it.key()]=it.value();prefs["hud"]=clean;}huds.clear();values["Config"]["Name"]=utf(fs::path(path).stem().wstring());persist();toast("Config loaded; Bot toggles unchanged");}
+void readConfig(std::wstring path){if(fs::file_size(path)>1048576)throw std::runtime_error("Config limit 1MB");std::ifstream f{fs::path(path)};J j;f>>j;if(j.value("format","")!="asira-nocturne-config"&&j.value("format","")!="lumis-config")throw std::runtime_error("Invalid config");J next=values,all=j.value("values",J::object());for(auto it=all.begin();it!=all.end();++it){auto m=it.key();if(m=="Login")continue;
+if(m=="Survey")m="StashHunter";const J& ds=settingsFor(m);for(auto&d:ds){std::string k=d[0],t=d[1];if(!it.value().contains(k))continue;auto v=it.value()[k];bool ok=t=="range"?(v.is_number()&&v.get<double>()>=d[3].get<double>()&&v.get<double>()<=d[4].get<double>()):t=="checkbox"?v.is_boolean():t=="select"?std::find(d[3].begin(),d[3].end(),v)!=d[3].end():v.is_string()&&v.get<std::string>().size()<4000;if(!ok)throw std::runtime_error("Invalid setting "+m+"/"+k);next[m][k]=v;}}
+values=next;migrateSurveySettings();themeCache.clear();for(auto&p:panels)if(j.contains("positions")&&j["positions"].contains(p.title)){auto a=j["positions"][p.title];if(a.is_array()&&a.size()==2&&a[0].is_number()&&a[1].is_number()){p.x=std::clamp(a[0].get<float>(),0.f,2000.f);p.y=std::clamp(a[1].get<float>(),45.f,1800.f);}}if(j.contains("hud")&&j["hud"].is_object()){J clean=J::object();for(auto it=j["hud"].begin();it!=j["hud"].end();++it)if(it.key().rfind("HUD",0)==0&&it.value().is_array()&&it.value().size()==2&&it.value()[0].is_number()&&it.value()[1].is_number())clean[it.key()]=it.value();prefs["hud"]=clean;}huds.clear();values["Config"]["Name"]=utf(fs::path(path).stem().wstring());persist();toast("Config loaded; Bot toggles unchanged");}
 void exportConfig(){persist();J j=prefs;j["values"].erase("Login");j.erase("server");j["format"]="lumis-config";auto name=sv("Config","Name","Lumis");for(auto&c:name)if(!isalnum((unsigned char)c)&&c!='-'&&c!='_')c='_';if(name.empty())name="Lumis";if(name=="Last"||name=="last")name="Profile-Last";std::ofstream f{fs::path(configDir+L"\\Lumis-Config-"+wide(name)+L".json")};f<<j.dump(2);toast("Saved Lumis-Config-"+name+".json");}
 void shortcut(){IShellLinkW*l=0;if(FAILED(CoCreateInstance(CLSID_ShellLink,0,CLSCTX_INPROC_SERVER,IID_IShellLinkW,(void**)&l)))throw std::runtime_error("Shortcut failed");l->SetPath(exePath.c_str());l->SetIconLocation(exePath.c_str(),0);IPersistFile*p=0;l->QueryInterface(IID_IPersistFile,(void**)&p);wchar_t desk[MAX_PATH];SHGetFolderPathW(0,CSIDL_DESKTOPDIRECTORY,0,SHGFP_TYPE_CURRENT,desk);auto file=std::wstring(desk)+L"\\Asira Native.lnk";auto h=p->Save(file.c_str(),TRUE);p->Release();l->Release();if(FAILED(h))throw std::runtime_error("Shortcut failed");toast("Desktop shortcut created");}
 void change(std::string m,std::string k,J v){if(m=="Xbox Friends"){xboxFriendDrafts[target][k]=v;return;}if(values.contains(m)&&values[m].contains(k)&&values[m][k]==v)return;values[m][k]=v;moduleErrors.erase(m);if(m=="ClickGUI"&&(k=="Panel"||k=="Text"||k=="Accent"||k=="On Fill"||k=="Off Text"||k=="Field"))themeCache.clear();if(!offlogView&&catalog.contains(m)&&(!catalog[m].value("action",false)||m=="ChatQueue"))dirty[m]=GetTickCount64()+120;}
@@ -1237,8 +1304,17 @@ if(h.type=="lyrics"){
  return;
 }
 if(h.type=="layout-reset"){prefs.erase("positions");persist();return;}
+if(h.type=="midclick-toggle"||(h.type=="module"&&m=="MidClick")){
+ if(!midClickSaving){
+  midClickSaving=true;
+  enqueue("/api/desktop/friends",{{"action","settings"},{"enabled",!state.value("midClickEnabled",false)}},"friend-settings");
+ }
+ return;
+}
 if(h.type=="midclick-save"){
- enqueue("/api/desktop/friends",{{"action","settings"},{"enabled",bv("MidClick","Enabled")},{"message",bv("MidClick","Message")},
+ if(midClickSaving)return;
+ midClickSaving=true;
+ enqueue("/api/desktop/friends",{{"action","settings"},{"message",bv("MidClick","Message")},
   {"prefix",sv("MidClick","Prefix")},{"addMessage",sv("MidClick","Add Message")},{"removeMessage",sv("MidClick","Remove Message")}},"friend-settings");
  return;
 }
@@ -1255,25 +1331,38 @@ if(h.type=="map-go"){
  return;
 }
 if(h.type=="map-home"){mapCamera.follow=true;mapCamera.zoom=1;return;}
-if(h.type=="map-survey"){if(!isOpen("Survey"))toggleOpen("Survey");return;}
+if(h.type=="map-survey"){if(!isOpen("StashHunter"))toggleOpen("StashHunter");return;}
+if(h.type=="stash-scope"){
+ const auto selected=bots();
+ const auto auth=selected.size()==1?selected[0]->value("stashAuthorization",J::object()):J::object();
+ const auto reason=auth.value("reason","接続済みのBotを1体選択してください。");
+ const auto instructions=auth.value("instructions","");
+ const auto example=auth.value("example","");
+ const auto info=wide(reason+"\n\n"+instructions+(example.empty()?"":"\n\nJSON例（許可された座標に編集）\n"+example)+
+  "\n\n0=Overworld、1=Nether、2=End。許可されたPlayerは各範囲の players 配列に登録します。");
+ MessageBoxW(hwnd,info.c_str(),L"StashHunter · Railway Setup",MB_OK);
+ return;
+}
 if(h.type=="elytra-survey"){
  const auto chosen=bots();
  if(chosen.size()!=1||!chosen[0]->value("connected",false))throw std::runtime_error("Select a connected bot");
  J data={{"target",std::to_string(chosen[0]->value("id",0))},{"action",m}};
  if(m=="start"){
+  const auto auth=chosen[0]->value("stashAuthorization",J::object());
+  if(auth.contains("code")&&auth.value("code","")!="authorized")throw std::runtime_error(auth.value("reason","Scope is not authorized"));
   auto coordinate=[](const char* key){
-   const auto value=sv("Survey",key);
+   const auto value=sv("StashHunter",key);
    size_t end=0;int result=std::stoi(value,&end);
    if(end!=value.size()||result< -30000000||result>30000000)throw std::runtime_error("Invalid survey coordinate");
    return result;
   };
   data.update(J{{"flight",true},{"x1",coordinate("From X")},{"z1",coordinate("From Z")},
-   {"x2",coordinate("To X")},{"z2",coordinate("To Z")},{"maxDistance",nv("Survey","Max Distance",2048)},
-   {"flightHeight",nv("Survey","Clearance",3)},{"autoElytra",bv("Survey","AutoElytra",true)},
-   {"replaceAt",nv("Survey","Replace At %",3)},{"autoWalk",bv("Survey","Walk Fallback",false)},
-   {"saveProgress",bv("Survey","Save Progress",true)},{"autoResume",bv("Survey","Auto Resume",false)}});
+   {"x2",coordinate("To X")},{"z2",coordinate("To Z")},{"maxDistance",nv("StashHunter","Max Distance",2048)},
+   {"flightHeight",nv("StashHunter","Clearance",3)},{"autoElytra",bv("StashHunter","AutoElytra",true)},
+   {"replaceAt",nv("StashHunter","Replace At %",3)},{"autoWalk",bv("StashHunter","Walk Fallback",false)},
+   {"saveProgress",bv("StashHunter","Save Progress",true)},{"autoResume",bv("StashHunter","Auto Resume",false)}});
  }
- enqueue("/api/desktop/survey",data,"survey");
+ enqueue("/api/desktop/stash-hunter",data,"survey");
  return;
 }
 if(h.type=="builder"){if(bots().size()!=1)throw std::runtime_error("Select one bot");enqueue("/api/desktop/builder",{{"target",target},{"op",m},{"a",sv("AutoBuilder","Copy A")},{"b",sv("AutoBuilder","Copy B")},{"at",sv("AutoBuilder","Paste XYZ")},{"scaffold",sv("AutoBuilder","Scaffold ID")}},"builder");return;}
@@ -1340,7 +1429,10 @@ if(h.type=="ai-copy-message"||h.type=="aicopy"){std::string text;
   size_t idx=h.data.get<size_t>();if(idx<aiMessages.size())text=aiMessages[idx].value("text","");
  }
  if(text.empty())for(auto it=aiMessages.rbegin();it!=aiMessages.rend();++it)if(it->value("role","")=="assistant"){text=it->value("text","");break;}if(!text.empty()&&OpenClipboard(hwnd)){EmptyClipboard();auto w=wide(text);HGLOBAL memory=GlobalAlloc(GMEM_MOVEABLE,(w.size()+1)*sizeof(wchar_t));if(memory){auto p=GlobalLock(memory);if(p){memcpy(p,w.c_str(),(w.size()+1)*sizeof(wchar_t));GlobalUnlock(memory);if(!SetClipboardData(CF_UNICODETEXT,memory))GlobalFree(memory);}else GlobalFree(memory);}CloseClipboard();}return;}
-if(h.type=="text"){if(m=="Login"&&k=="Server URL"&&!values["Login"].contains(k)){std::lock_guard<std::mutex> lock(networkConfigMutex);values["Login"][k]=base;}startEdit(h);return;}if(h.type=="check"){change(m,k,!bv(m,k));return;}
+if(h.type=="text"){if(m=="Login"&&k=="Server URL"&&!values["Login"].contains(k)){std::lock_guard<std::mutex> lock(networkConfigMutex);values["Login"][k]=base;}startEdit(h);return;}if(h.type=="check"){
+ if(m=="MidClick"&&k=="Enabled"){invoke(Hit{0,0,0,0,"midclick-toggle"});return;}
+ change(m,k,!bv(m,k));return;
+}
 if(h.type=="range"){activeRange=h;ranging=true;SetCapture(hwnd);return;}
 if(h.type=="select"){choice={true,m,k,h.x,h.y+h.h,std::max(150.f,h.w),0,h.data};picker.open=false;return;}
 if(h.type=="choice"){choice.open=false;auto next=h.data;if(m=="ClickGUI"&&k=="Font"&&next=="Mojangles"){FontFamily family(L"Mojangles");if(family.GetLastStatus()!=Ok&&!privateFontNames.count(L"Mojangles")){invoke(Hit{0,0,0,0,"module","FontFile"});return;}}change(m,k,next);return;}
@@ -1359,9 +1451,9 @@ if((m=="RecoveryLog"||m=="KillLog")&&h.type=="module"){
  if(!isOpen(m))toggleOpen(m);
  enqueue("/api/desktop/control",{{"action",m=="KillLog"?"kill-log":"recovery-log"},{"target",target}},"readlog",m);return;
 }
-if((m=="GroupCreate"||m=="Survey"||m=="MidClick")&&h.type=="module"){
+if((m=="GroupCreate"||m=="StashHunter")&&h.type=="module"){
  toggleOpen(m);
- if(m=="MidClick"&&isOpen(m))enqueue("/api/desktop/friends",J(),"friend-load");
+
  return;
 }
 if(m=="TeamMode"&&h.type=="module"){localOn[m]=!localOn[m];return;}
@@ -1507,7 +1599,10 @@ case WM_KILLFOCUS:pilotMouse=false;break;
 case WM_LBUTTONDOWN:{if(pilotView&&!pilotInventory&&!pilotMenu&&GET_Y_LPARAM(lp)>100*inputScale&&GET_Y_LPARAM(lp)<ch-55*inputScale){if(pilotMouse)enqueue("/api/desktop/pilot-action",{{"target",target},{"op","dig"},{"yaw",pilotYaw},{"pitch",pilotPitch}});SetFocus(w);pilotMouse=true;POINT c{cw/2,ch/2};ClientToScreen(w,&c);SetCursorPos(c.x,c.y);return 0;}UpdateWindow(w);float x=GET_X_LPARAM(lp)/inputScale,y=GET_Y_LPARAM(lp)/inputScale;commitEdit();std::lock_guard<std::recursive_mutex>l(dataMutex);loginPointerX=x;loginPointerY=y;if(picker.open&&(x<picker.x||x>picker.x+220||y<picker.y||y>picker.y+220))picker.open=false;if(choice.open&&(x<choice.x||x>choice.x+choice.w||y<choice.y||y>choice.y+std::min(8,(int)choice.options.size())*25+4))choice.open=false;for(auto it=hits.rbegin();it!=hits.rend();++it)if(x>=it->x&&x<=it->x+it->w&&y>=it->y&&y<=it->y+it->h){auto h=*it;if(!ready&&(h.type=="discord"||h.type=="saveurl"))loginTap={h.x,h.y,h.w,h.h,x,y,GetTickCount64()};if(h.type=="panel"&&customLayout()){int i=h.data;auto p=panels[i];panels.erase(panels.begin()+i);panels.push_back(p);dragPanel=panels.size()-1;dragDX=x-p.x;dragDY=y-p.y;SetCapture(w);}else if(h.type=="hud-resize"){resizeHud=h.m;SetCapture(w);}
 else if(h.type=="map-pan"){mapPan=true;mapLastX=x;mapLastY=y;mapCamera.follow=false;SetCapture(w);}
 else if(h.type=="hud"){dragHud=h.m;dragDX=x-huds[h.m].x;dragDY=y-huds[h.m].y;SetCapture(w);}else invoke(h);break;}InvalidateRect(w,0,FALSE);return 0;}
-case WM_RBUTTONDOWN:if(pilotView&&pilotMouse){enqueue("/api/desktop/pilot-action",{{"target",target},{"op","use"},{"yaw",pilotYaw},{"pitch",pilotPitch},{"sneak",bool(pilotHeld&64)}},"pilot-use");return 0;}{UpdateWindow(w);picker.open=false;choice.open=false;float x=GET_X_LPARAM(lp)/inputScale,y=GET_Y_LPARAM(lp)/inputScale;commitEdit();std::lock_guard<std::recursive_mutex>l(dataMutex);for(auto it=hits.rbegin();it!=hits.rend();++it)if(x>=it->x&&x<=it->x+it->w&&y>=it->y&&y<=it->y+it->h){if(it->type=="inventory-pick"||it->type=="inventory-page"||(it->type=="module"&&it->m=="Inventory")){invoke(*it);break;}if(it->type=="module"||it->type=="hud")toggleOpen(it->m);if(it->type=="panel"&&it->m=="Control")toggleOpen("GroupCreate");if(it->type=="panel"&&it->m=="Account")toggleOpen("AccountAdd");if(it->type=="account"&&it->data.is_object()){target=it->m;values["AccountEdit"]["Gamertag"]=it->data["name"];toggleOpen("AccountEdit");}break;}InvalidateRect(w,0,FALSE);return 0;}
+case WM_RBUTTONDOWN:if(pilotView&&pilotMouse){enqueue("/api/desktop/pilot-action",{{"target",target},{"op","use"},{"yaw",pilotYaw},{"pitch",pilotPitch},{"sneak",bool(pilotHeld&64)}},"pilot-use");return 0;}{UpdateWindow(w);picker.open=false;choice.open=false;float x=GET_X_LPARAM(lp)/inputScale,y=GET_Y_LPARAM(lp)/inputScale;commitEdit();std::lock_guard<std::recursive_mutex>l(dataMutex);for(auto it=hits.rbegin();it!=hits.rend();++it)if(x>=it->x&&x<=it->x+it->w&&y>=it->y&&y<=it->y+it->h){if(it->type=="inventory-pick"||it->type=="inventory-page"||(it->type=="module"&&it->m=="Inventory")){invoke(*it);break;}if(it->type=="module"||it->type=="hud"){
+ toggleOpen(it->m);
+ if(it->m=="MidClick"&&isOpen(it->m)&&!midClickSaving)enqueue("/api/desktop/friends",J(),"friend-load");
+ }if(it->type=="panel"&&it->m=="Control")toggleOpen("GroupCreate");if(it->type=="panel"&&it->m=="Account")toggleOpen("AccountAdd");if(it->type=="account"&&it->data.is_object()){target=it->m;values["AccountEdit"]["Gamertag"]=it->data["name"];toggleOpen("AccountEdit");}break;}InvalidateRect(w,0,FALSE);return 0;}
 case WM_MOUSEMOVE:{if(pilotView&&pilotMouse&&!editWnd&&GetForegroundWindow()==w){int dx=GET_X_LPARAM(lp)-cw/2,dy=GET_Y_LPARAM(lp)-ch/2;if(dx||dy){pilotYaw+=dx*.0028;pilotPitch=std::clamp(pilotPitch-dy*.0028,-1.52,1.52);POINT c{cw/2,ch/2};ClientToScreen(w,&c);SetCursorPos(c.x,c.y);InvalidateRect(w,0,FALSE);}SetCursor(nullptr);return 0;}float x=GET_X_LPARAM(lp)/inputScale,y=GET_Y_LPARAM(lp)/inputScale;loginPointerX=x;loginPointerY=y;std::lock_guard<std::recursive_mutex>l(dataMutex);
 if(!resizeHud.empty()){
  const auto&p=huds[resizeHud];const double scale=nv("ClickGUI","HUD Scale",100)/100;
@@ -1527,12 +1622,12 @@ if(mapPan){
  mapCamera.z=std::clamp(mapCamera.z-dz*scale,-29999920.,29999920.);
  mapLastX=x;mapLastY=y;InvalidateRect(w,0,FALSE);return 0;
 }
-if(!pickerDrag.empty()){pickerPoint(x,y);InvalidateRect(w,0,FALSE);return 0;}if(dragPanel>=0){auto&p=panels[dragPanel];p.x=std::clamp(x-dragDX,0.f,std::max(0.f,cw/(float)guiScale-p.w));p.y=std::clamp(y-dragDY,45.f,std::max(45.f,ch/(float)guiScale-50));}if(!dragHud.empty()){huds[dragHud].x=x-dragDX;huds[dragHud].y=y-dragDY;}if(ranging){auto&h=activeRange;double lo=h.data[3],hi=h.data[4],step=h.data.size()>5?h.data[5].get<double>():1,v=lo+std::clamp((x-h.x)/h.w,0.f,1.f)*(hi-lo);change(h.m,h.k,std::clamp(std::round(v/step)*step,lo,hi));}if(dragPanel>=0||!dragHud.empty()||ranging){hoverValid=false;InvalidateRect(w,0,FALSE);}else if(bv("ClickGUI","Description",true)){Hit next;bool found=false;for(auto it=hits.rbegin();it!=hits.rend();++it)if(x>=it->x&&x<=it->x+it->w&&y>=it->y&&y<=it->y+it->h){if(it->type=="module"||it->type=="check"||it->type=="range"||it->type=="select"||it->type=="text"||it->type=="color"||it->type=="setting-info"){next=*it;found=true;}break;}if(found!=hoverValid||(found&&(next.m!=hoverHit.m||next.k!=hoverHit.k))){bool old=hoverShown;hoverHit=next;hoverValid=found;hoverAt=GetTickCount64();hoverShown=false;if(old)InvalidateRect(w,0,FALSE);}hoverX=x;hoverY=y;TRACKMOUSEEVENT track{sizeof(track),TME_LEAVE,w,0};TrackMouseEvent(&track);}return 0;}
+if(!pickerDrag.empty()){pickerPoint(x,y);InvalidateRect(w,0,FALSE);return 0;}if(dragPanel>=0){auto&p=panels[dragPanel];p.x=std::clamp(x-dragDX,0.f,std::max(0.f,cw/(float)guiScale-p.w));p.y=std::clamp(y-dragDY,45.f,std::max(45.f,ch/(float)guiScale-50));}if(!dragHud.empty()){huds[dragHud].x=x-dragDX;huds[dragHud].y=y-dragDY;}if(ranging){auto&h=activeRange;double lo=h.data[3],hi=h.data[4],step=h.data.size()>5?h.data[5].get<double>():1,v=lo+std::clamp((x-h.x)/h.w,0.f,1.f)*(hi-lo);change(h.m,h.k,std::clamp(std::round(v/step)*step,lo,hi));}if(dragPanel>=0||!dragHud.empty()||ranging){hoverValid=false;InvalidateRect(w,0,FALSE);}else if(bv("ClickGUI","Description",true)){Hit next;bool found=false;for(auto it=hits.rbegin();it!=hits.rend();++it)if(x>=it->x&&x<=it->x+it->w&&y>=it->y&&y<=it->y+it->h){if(!hoverDescription(*it,false).empty()){next=*it;found=true;}break;}if(found!=hoverValid||(found&&(next.type!=hoverHit.type||next.m!=hoverHit.m||next.k!=hoverHit.k))){bool old=hoverShown;hoverHit=next;hoverValid=found;hoverAt=GetTickCount64();hoverShown=false;if(old)InvalidateRect(w,0,FALSE);}hoverX=x;hoverY=y;TRACKMOUSEEVENT track{sizeof(track),TME_LEAVE,w,0};TrackMouseEvent(&track);}return 0;}
 case WM_MOUSELEAVE:hoverValid=false;if(hoverShown){hoverShown=false;InvalidateRect(w,0,FALSE);}return 0;
 case WM_CAPTURECHANGED:mapPan=false;resizeHud.clear();return 0;
 case WM_MBUTTONDOWN:{
  std::lock_guard<std::recursive_mutex> lock(dataMutex);
- if(!localOn["HUDMap"])return 0;
+ if(!localOn["HUDMap"]||!state.value("midClickEnabled",false)||midClickSaving)return 0;
  const float x=GET_X_LPARAM(lp)/inputScale,y=GET_Y_LPARAM(lp)/inputScale;
  double best=12;J selected;
  for(const auto&hit:mapPlayerHits){
@@ -1590,7 +1685,7 @@ const wchar_t* accessTitle=L"LumisBot · 管理コンソール";
 #else
 const wchar_t* accessTitle=L"LumisBot · ログイン";
 #endif
-http=WinHttpOpen(L"LumisBot/0.3.29",WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,WINHTTP_NO_PROXY_NAME,WINHTTP_NO_PROXY_BYPASS,0);WinHttpSetTimeouts(http,8000,8000,12000,12000);
+http=WinHttpOpen(L"LumisBot/0.3.30",WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,WINHTTP_NO_PROXY_NAME,WINHTTP_NO_PROXY_BYPASS,0);WinHttpSetTimeouts(http,8000,8000,12000,12000);
 WNDCLASSEXW wc{};wc.cbSize=sizeof(wc);wc.hInstance=inst;wc.lpfnWndProc=wndproc;wc.lpszClassName=L"AsiraNative";wc.hCursor=LoadCursor(0,IDC_ARROW);wc.hIcon=wc.hIconSm=LoadIconW(inst,MAKEINTRESOURCEW(1));RegisterClassExW(&wc);hwnd=CreateWindowExW(WS_EX_ACCEPTFILES,wc.lpszClassName,accessTitle,WS_OVERLAPPEDWINDOW|WS_CLIPCHILDREN,CW_USEDEFAULT,CW_USEDEFAULT,1500,930,0,0,inst,0);ShowWindow(hwnd,show);UpdateWindow(hwnd);std::thread network(worker);MSG msg;while(GetMessageW(&msg,0,0,0)>0){if(editWnd&&msg.hwnd==editWnd&&msg.message==WM_KEYDOWN&&(msg.wParam==VK_ESCAPE&&!editComposing||msg.wParam==VK_RETURN&&!imeOwnsEnter(editWnd)&&(!(GetWindowLongPtrW(editWnd,GWL_STYLE)&ES_MULTILINE)||(GetAsyncKeyState(VK_CONTROL)&0x8000)))){bool send=editing.m=="HUDIGNGPT"&&msg.wParam==VK_RETURN;commitEdit();if(send)invoke(Hit{0,0,0,0,"aisend"});InvalidateRect(hwnd,0,FALSE);continue;}TranslateMessage(&msg);DispatchMessageW(&msg);}running=false;WinHttpCloseHandle(http);if(network.joinable())network.join();if(assistantThread.joinable())assistantThread.join();return 0;}
 
 

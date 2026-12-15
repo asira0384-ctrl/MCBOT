@@ -41,7 +41,7 @@ async function search(query, signal) {
   try {
    const response = await fetch(url, {
     redirect:'error',
-    headers:{Accept:'application/json','User-Agent':'LumisBot/0.3.29 (Minecraft help lookup)'},
+    headers:{Accept:'application/json','User-Agent':'LumisBot/0.3.30 (Minecraft help lookup)'},
     signal:AbortSignal.any([signal,AbortSignal.timeout(2600)])
    });
    if(!response.ok){await response.body?.cancel();continue;}
