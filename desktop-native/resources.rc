@@ -34,8 +34,8 @@
 301 RCDATA "assets/pilot-terrain.bin"
 
 1 VERSIONINFO
-FILEVERSION 0,3,30,0
-PRODUCTVERSION 0,3,30,0
+FILEVERSION 0,3,31,0
+PRODUCTVERSION 0,3,31,0
 FILEOS 0x40004
 FILETYPE 1
 BEGIN
@@ -44,10 +44,10 @@ BEGIN
   BLOCK "040904B0"
   BEGIN
    VALUE "FileDescription", "LumisBot Desktop"
-   VALUE "FileVersion", "0.3.30"
+   VALUE "FileVersion", "0.3.31"
    VALUE "OriginalFilename", "LumisBot.exe"
    VALUE "ProductName", "LumisBot"
-   VALUE "ProductVersion", "0.3.30"
+   VALUE "ProductVersion", "0.3.31"
   END
  END
  BLOCK "VarFileInfo"

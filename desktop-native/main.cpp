@@ -174,11 +174,11 @@ localDefs["Config"]=J::array({T("Name","Lumis")});localDefs["NameTags"]=J::array
 for(auto m:{"HUDMap","HUDHealth","HUDBps","HUDHotbar","HUDPlayers"})localDefs[m]=J::array({R("Width",m==std::string("HUDMap")?300:250,160,700),R("Opacity",80,5,100)});
 localDefs["StashHunter"]=J::array({T("From X","0"),T("From Z","0"),T("To X","127"),T("To Z","127"),
  R("Max Distance",2048,16,30000000),R("Clearance",3,1,12),B("AutoElytra",true),
- R("Replace At %",3,1,25),B("Walk Fallback",false),B("Save Progress",true),B("Auto Resume",false)});
+ R("Replace At %",3,1,25),B("Walk Fallback",false),B("Save Progress",true),B("Auto Resume",false),T("Map Players","")});
 localDefs["HUDIGNGPT"]=J::array({R("Width",490,320,850),R("Height",350,240,700),R("Opacity",95,20,100),B("Web Search",false)});
 localDefs["HUDMap"].push_back(R("Range",128,32,256,16));localDefs["HUDMap"].push_back(R("Y",319,-64,319));
 localDefs["HUDMap"].push_back(R("Min Y",-64,-64,319));localDefs["HUDMap"].push_back(R("Height",260,190,700));
-for(auto field:{R("Slice Y",64,-64,319),B("Hide Water",false),B("Hide Lava",false),B("Show Players",true),
+for(auto field:{E("Section","Off",{"Off","X","Y","Z"}),R("Section Pos",0,-256,256),B("Section Flip",false),B("Height Color",true),B("Hide Water",false),B("Hide Lava",false),B("Show Players",true),
  B("Show Player Names",true),R("Line Width",1.5,.5,8,.5),R("Tracer Opacity",90,10,100),
  B("Show Distance",true),B("Show Name",true),T("Go X","0"),T("Go Z","0"),
  E("Dimension","Auto",{"Auto","Overworld","Nether","End"}),E("World","Selected Bot",{"Selected Bot"})})localDefs["HUDMap"].push_back(field);
@@ -189,7 +189,7 @@ localDefs["HUDMap"].push_back(B("Waypoint",true));
 localDefs["HUDMap"].push_back(B("Tracer",false));
 localDefs["HUDMap"].push_back(E("View","2D",{"2D","3D","4D"}));
 localDefs["HUDMap"].push_back(R("Yaw",35,-180,180));
-localDefs["HUDMap"].push_back(R("Tilt",50,20,75));
+localDefs["HUDMap"].push_back(R("Tilt",50,-89,89));
 localOn={{"ClickGUI",true},{"Notification",true},{"Weather",true},{"ToggleSound",true},{"NameTags",true}};
 }
 std::atomic<bool> pilotView{false}; unsigned pilotRevision=0;int pilotHeld=0,pilotRebind=-1;const char* pilotNames[]={"Forward","Back","Left","Right","Jump","Sprint","Sneak"};const int pilotDefaults[]={'W','S','A','D',VK_SPACE,VK_CONTROL,VK_SHIFT};
@@ -388,10 +388,55 @@ void tickLocalLyrics(){
 }
 std::set<std::string>formSent;
 #include "map-feed.h"
+#include "map-render.h"
 std::deque<ULONGLONG> mapPaintTimes;
 std::string mapApiError,midClickConfigError;
 int mapApiFailures=0,mapRenderFailures=0;
 bool mapRenderError=false,midClickSaving=false;
+// 3D / 4D map state (UI thread, guarded by dataMutex).
+MapMeshStore mapMeshes;
+MapMesher mapMesher(&mapMeshes);
+MapRenderer mapRenderer;
+lumismap::OrbitCamera mapOrbit;
+double mapOrbitDistance=0,mapOrbitLift=0,mapGroundY=NAN;
+bool mapRotate=false,mapMoved=false,mapLifting=false;
+float mapDownX=0,mapDownY=0;
+J mapSelectedPlayer=J();ULONGLONG mapSelectedAt=0;
+int mapSectionAxis=0,mapRecordedChunks=-1,mapRequestRadius=0;
+bool mapSectionCameraAbove=false; // camera side when the section was enabled: that half is cut away
+double mapSectionAnchor[3]={0,64,0};
+std::string mapRenderedWorld;
+int mapModeNumber(){const auto m=sv("HUDMap","View","2D");return m=="3D"?3:m=="4D"?4:2;}
+lumismap::OrbitCamera mapCurrentOrbit(){
+ lumismap::OrbitCamera c;
+ const int mode=mapModeNumber();
+ c.yaw=nv("HUDMap","Yaw",35);
+ c.pitch=std::clamp(nv("HUDMap","Tilt",50),mode==4?-89.:6.,89.);
+ c.distance=mapOrbitDistance>0?mapOrbitDistance:std::max(48.,nv("HUDMap","Range",128)*1.15);
+ c.tx=mapCamera.x;c.tz=mapCamera.z;
+ bool ok=false;const float ground=mapMeshes.groundAt(c.tx,c.tz,ok);
+ if(ok)mapGroundY=std::isnan(mapGroundY)||std::abs(mapGroundY-ground)>48?ground:mapGroundY+(ground-mapGroundY)*.35;
+ if(std::isnan(mapGroundY))for(const auto&p:arrayMember(mapData,"players"))if(p.value("own",false)&&p.contains("position")){mapGroundY=number(p["position"],"y",64);break;}
+ c.ty=(std::isnan(mapGroundY)?64:mapGroundY)+mapOrbitLift;
+ return c;
+}
+lumismap::Params mapMeshParams(){
+ lumismap::Params p;
+ p.mode=mapModeNumber()==4?4:3;
+ p.hideBedrock=bv("HUDMap","Hide Bedrock",true);p.hideCeiling=bv("HUDMap","Hide Ceiling",false);
+ p.hideWater=bv("HUDMap","Hide Water",false);p.hideLava=bv("HUDMap","Hide Lava",false);
+ p.yLow=(int)nv("HUDMap","Min Y",-64);p.yHigh=(int)nv("HUDMap","Y",319);
+ const auto axis=sv("HUDMap","Section","Off");
+ p.cutAxis=axis=="X"?1:axis=="Y"?2:axis=="Z"?3:0;
+ if(p.cutAxis){
+  const double anchor=p.cutAxis==mapSectionAxis?mapSectionAnchor[p.cutAxis-1]:(p.cutAxis==1?mapCamera.x:p.cutAxis==3?mapCamera.z:(std::isnan(mapGroundY)?64:mapGroundY));
+  p.cutPos=(int)std::floor(anchor+nv("HUDMap","Section Pos",0));
+  // Remove the half facing the camera so the cut face is visible; Section Flip shows the other half.
+  p.cutKeepAbove=(p.cutAxis==mapSectionAxis?!mapSectionCameraAbove:false)!=bv("HUDMap","Section Flip",false);
+ }
+ p.heightColor=bv("HUDMap","Height Color",true);
+ return p;
+}
 
 void pollHudMap(){
  const auto started=GetTickCount64();
@@ -401,7 +446,9 @@ void pollHudMap(){
  J selected=J::object();
  std::string requestedTarget,worldName,dimensionName;
  double range=128,x=0,z=0,span=128;
- int size=64;bool needsImage=false,fit=false;
+ int size=64,mode=2;bool needsImage=false,fit=false;
+ double orbitDistance=128;
+ lumismap::Params meshParams;
  MapFilter filter{};
  {
   std::lock_guard<std::recursive_mutex> lock(dataMutex);
@@ -414,7 +461,8 @@ void pollHudMap(){
   filter={(int)nv("HUDMap","Min Y",-64),(int)nv("HUDMap","Y",319),
    bv("HUDMap","Hide Bedrock",true),bv("HUDMap","Hide Ceiling",false),
    bv("HUDMap","Hide Water",false),bv("HUDMap","Hide Lava",false)};
-  if(sv("HUDMap","View","2D")=="4D")filter.high=std::min(filter.high,(int)nv("HUDMap","Slice Y",64));
+  mode=mapModeNumber();
+  if(mode!=2){meshParams=mapMeshParams();orbitDistance=mapCurrentOrbit().distance;}
  }
  const auto now=GetTickCount64();
  if(worlds.empty()||now-lastLookup>=4000){
@@ -447,17 +495,19 @@ void pollHudMap(){
   if(!mapCamera.initialized||mapCamera.key!=key)mapCamera.reset(key,number(pos,"x"),number(pos,"z"));
   if(mapCamera.follow&&worldName=="Selected Bot"&&!selected.empty()){mapCamera.x=number(pos,"x");mapCamera.z=number(pos,"z");}
   x=mapCamera.x;z=mapCamera.z;span=mapCamera.worldSpan(range);size=mapCamera.span(range);
-  needsImage=mapData.empty()||mapData.value("overview",false);
+  needsImage=mapData.empty()||mapData.value("overview",false)||!mapData.contains("cells");
   const auto row=std::find_if(worlds.begin(),worlds.end(),[&](const J&entry){return entry.value("key","")==world;});
   const bool recorded=row!=worlds.end()&&std::any_of(arrayMember(*row,"dimensions").begin(),arrayMember(*row,"dimensions").end(),
    [&](const J&d){return d.value("id",-1)==dimension&&d.value("count",0)>0;});
+  mapRecordedChunks=0;
+  if(row!=worlds.end())for(const auto&d:arrayMember(*row,"dimensions"))if(d.value("id",-1)==dimension)mapRecordedChunks=d.value("count",0);
   if(!recorded&&!selected.empty()&&dimension==selected.value("dimension",0)&&span>145&&!mapFit){
    mapCamera.zoom=range/110;span=mapCamera.worldSpan(range);size=mapCamera.span(range);
   }
   fit=mapFit;
  }
  const int cx=mapChunk(x),cz=mapChunk(z);
- if(fit||span>145){
+ if(fit||(mode==2&&span>145)){
   const int step=1<<std::clamp((int)std::ceil(std::log2(span/416)),0,17);
   const int radius=std::clamp((int)std::ceil(span/(32*step))+2,1,24);
   auto route="/api/desktop/terrain-overview?world="+world+"&dimension="+std::to_string(dimension)+
@@ -489,17 +539,25 @@ void pollHudMap(){
   mapData["overview"]=true;mapData["world"]=world;mapData["dimension"]=dimension;mapData["pollMs"]=GetTickCount64()-started;
   return;
  }
- const int radius=std::clamp((size+31)/32,1,3);
+ // 3D requests up to 6 chunks around the camera target (LOD beyond 3), 4D up to 3 (full detail).
+ const int radius=mode==2?std::clamp((size+31)/32,1,3):mode==3?std::clamp((int)std::ceil(orbitDistance*1.4/16),2,6):
+  std::clamp((int)std::ceil(orbitDistance*.9/16),1,3);
  const int observer=worldName=="Selected Bot"&&dimension==selected.value("dimension",0)?selected.value("id",0):0;
  const auto data=api(mapFeed.address(world,dimension,cx,cz,radius)+"&bot="+std::to_string(observer),{},false);
  mapFeed.absorb(data);
+ if(mode!=2){
+  mapMesher.start(hwnd);
+  mapMesher.submit(mapFeed.area(cx,cz,radius),meshParams,cx,cz,radius);
+ }
  const std::string frame=world+":"+std::to_string(dimension)+":"+std::to_string((int)std::floor(x-size*.5))+":"+
   std::to_string((int)std::floor(z-size*.5))+":"+std::to_string(size)+":"+std::to_string(filter.low)+":"+std::to_string(filter.high)+
   (filter.bedrock?"B":"")+(filter.ceiling?"C":"")+(filter.water?"W":"")+(filter.lava?"L":"")+arrayMember(data,"scopes").dump();
- const bool rebuild=needsImage||lastFrame!=frame||!arrayMember(data,"chunks").empty();
+ const bool rebuild=mode==2&&(needsImage||lastFrame!=frame||!arrayMember(data,"chunks").empty());
  auto image=rebuild?mapFeed.image(x,z,size,filter):J();
  std::lock_guard<std::recursive_mutex> lock(dataMutex);
  if(target!=requestedTarget||!localOn["HUDMap"]){lastFrame.clear();return;}
+ mapRequestRadius=radius;
+ if(mode!=2&&mapData.value("overview",false))mapData=J::object();
  if(!image.is_null())mapData=std::move(image);
  else{
   mapData["players"]=arrayMember(data,"players");
@@ -608,11 +666,26 @@ else if(job.kind=="debug"){auto r=api(job.path,job.data);if(!r.contains("report"
  std::lock_guard<std::recursive_mutex> lock(dataMutex);
  const auto now=GetTickCount64();
  const int frames=std::count_if(mapPaintTimes.begin(),mapPaintTimes.end(),[now](auto t){return now-t<1000;});
- r["report"]["client"]={{"version","0.3.30"},{"apiVersion",2},{"width",cw},{"height",ch},{"dpi",GetDpiForWindow(hwnd)},
-  {"layout",sv("ClickGUI","Layout Mode","Auto")},{"map",{{"mode",sv("HUDMap","View","2D")},{"framesLastSecond",frames},
-  {"updateMs",mapData.value("pollMs",0)},{"overview",mapData.value("overview",false)},
-  {"apiFailures",mapApiFailures},{"apiError",mapApiError},{"renderFailures",mapRenderFailures},{"gpuFallback",mapRenderError},
-  {"playerMarkers",mapPlayerHits.size()},{"terrain",mapData.value("status",J::object())}}},
+ r["report"]["client"]={{"version","0.3.31"},{"apiVersion",2},{"width",cw},{"height",ch},{"dpi",GetDpiForWindow(hwnd)},
+  {"layout",sv("ClickGUI","Layout Mode","Auto")},{"map",[&]{
+   const auto&st=mapRenderer.stats;
+   int pending=0,meshes=0;double buildMs=0;std::string meshError;size_t meshQuads=0;
+   {std::lock_guard<std::mutex> l(mapMeshes.lock);pending=mapMeshes.pending;meshes=(int)mapMeshes.meshes.size();buildMs=mapMeshes.lastBuildMs;meshError=mapMeshes.error;
+    for(const auto&[k,e]:mapMeshes.meshes)if(e.mesh)meshQuads+=e.mesh->quads();}
+   const bool gpuMode=sv("HUDMap","View","2D")!="2D";
+   return J{{"mode",sv("HUDMap","View","2D")},{"framesLastSecond",frames},{"renderFps",st.fps()},
+    {"recordedChunks",mapRecordedChunks},{"renderedChunks",gpuMode?st.renderedChunks:0},{"meshedChunks",meshes},{"meshPending",pending},
+    {"meshQuads",meshQuads},{"lastChunkMeshMs",buildMs},{"meshError",meshError},{"cachedColumns",mapFeed.cachedColumns()},
+    {"requestRadiusChunks",mapRequestRadius},
+    {"playerMarkerCount",mapPlayerHits.size()},{"playersFromApi",arrayMember(mapData,"players").size()},
+    {"gpuRenderer",st.renderer},{"gpuCacheBytes",st.cacheBytes},{"gpuCachedChunks",st.cachedChunks},{"gpuQuads",st.quads},
+    {"renderMs",st.renderMs},{"uploadMs",st.uploadMs},{"renderErrors",st.errors},{"lastRenderError",st.error},
+    {"camera",{{"x",mapOrbit.tx},{"y",mapOrbit.ty},{"z",mapOrbit.tz},{"yaw",mapOrbit.yaw},{"pitch",mapOrbit.pitch},{"distance",mapOrbit.distance}}},
+    {"section",sv("HUDMap","Section","Off")},
+    {"updateMs",mapData.value("pollMs",0)},{"overview",mapData.value("overview",false)},
+    {"apiFailures",mapApiFailures},{"apiError",mapApiError},{"renderFailures",mapRenderFailures},{"gpuFallback",mapRenderError},
+    {"terrain",mapData.value("status",J::object())}};
+  }()},
   {"midClickEnabled",state.value("midClickEnabled",false)},{"midClickConfigSaveError",midClickConfigError},{"localConfigSaveError",localConfigSaveError}};
  }file<<r["report"].dump(2)<<"\n";file.close();if(!file)throw std::runtime_error("Debug file could not be saved completely");toast("Debug file saved");}
 else if(job.kind=="readlog"){
@@ -645,6 +718,12 @@ else if(job.kind=="friend-marker"){
  std::lock_guard<std::recursive_mutex> lock(dataMutex);
  for(auto&row:mapData["players"])if(row.value("name","")==job.data.value("name",""))row["relation"]=result.value("added",false)?"friend":"neutral";
  toast(result.value("result","Friend List updated")+(result.value("notification","")=="queued"?" · Message queued":""));
+ lastPoll=0;
+}
+else if(job.kind=="scope"){
+ auto r=api(job.path,job.data);
+ if(r.value("removed",false))toast("Scope deleted");
+ else toast(std::string(r.value("updated",false)?"Scope updated":"Scope saved")+" · "+std::to_string(r.value("scopes",0))+" saved");
  lastPoll=0;
 }
 else if(job.kind=="survey"){
@@ -778,7 +857,7 @@ void drawDescriptions(Graphics&g){
  hoverShown=true;
 }
 void drawNotifications(Graphics&g,float W,float H){notificationsVisible=false;if(!ready||!localOn["Notification"])return;float duration=nv("Notification","Duration",3),width=std::min(W-20,(float)nv("Notification","Width",300)),fade=nv("Notification","Fade Out",300)/1000.f;int limit=nv("Notification","Maximum",3);auto now=GetTickCount64();float y=H-14;std::lock_guard<std::mutex>l(toastMutex);while(!noticeQueue.empty()&&now-noticeQueue.front().at>(ULONGLONG)(duration*1000))noticeQueue.pop_front();int count=0;for(auto it=noticeQueue.rbegin();it!=noticeQueue.rend()&&count<limit;++it){if(it->error?!bv("Notification","Errors",true):!bv("Notification","Success",true))continue;float age=(now-it->at)/1000.f;if(age>duration)continue;float alpha=asira::notificationAlpha(age,duration,fade);y-=65;float x=W-width-14;box(g,x,y,width,57,color(sv("Notification","Background","#211d2b"),(int)(nv("Notification","Opacity",95)*2.55*alpha)),3);std::string text=it->text;std::replace(text.begin(),text.end(),'\n',' ');if(text.size()>200)text=text.substr(0,197)+"...";txt(g,text,x+11,y+9,width-22,39,Color((BYTE)(255*alpha),it->error?240:229,it->error?152:224,it->error?157:238),10.5);if(bv("Notification","Progress Bar",true))box(g,x,y+55,width*asira::notificationProgress(age,duration),2,color(sv("Notification","Accent","#ad94d9"),(int)(255*alpha)),0);count++;notificationsVisible=true;}}
-float drawField(Graphics&g,std::string m,const J&d,float x,float y,float w){std::string name=d[0],type=d[1];bool multi=name=="Messages"||name=="Join"||name=="Leave"||name=="Chat"||name=="Allowed Players";float h=type=="text"?(multi?78:43):33;if(y+h<clipTop||y>clipBottom)return y+h+4;auto v=m=="MidClick"&&name=="Enabled"?J(state.value("midClickEnabled",false)):value(m,name,d[2]);hit(x,y,w,h,"setting-info",m,name);if(type!="checkbox")txt(g,(m=="Spam"||m=="TellSpam")&&name=="Interval"?"Interval (s)":name,x,y,type=="range"?w-36:w-6,16,theme("Text"),type=="range"?8.5:10.5);
+float drawField(Graphics&g,std::string m,const J&d,float x,float y,float w){std::string name=d[0],type=d[1];bool multi=name=="Messages"||name=="Join"||name=="Leave"||name=="Chat"||name=="Allowed Players"||name=="Map Players";float h=type=="text"?(multi?78:43):33;if(y+h<clipTop||y>clipBottom)return y+h+4;auto v=m=="MidClick"&&name=="Enabled"?J(state.value("midClickEnabled",false)):value(m,name,d[2]);hit(x,y,w,h,"setting-info",m,name);if(type!="checkbox")txt(g,(m=="Spam"||m=="TellSpam")&&name=="Interval"?"Interval (s)":name,x,y,type=="range"?w-36:w-6,16,theme("Text"),type=="range"?8.5:10.5);
 if(type=="checkbox"){bool enabled=v.is_boolean()&&v.get<bool>();if(enabled)box(g,x-3,y,w+6,h-3,theme("On Fill",135),0);txt(g,name,x+3,y+7,w-9,20,theme(enabled?"Text":"Off Text"),11.5);hit(x-3,y,w+6,h,"check",m,name);}
 
 else if(type=="range"){double lo=d[3],hi=d[4],n=v.is_number()?v.get<double>():lo;std::string ntext=std::to_string(n);while(ntext.size()&&ntext.back()=='0')ntext.pop_back();if(ntext.size()&&ntext.back()=='.')ntext.pop_back();txtRight(g,ntext,x+w-34,y,34,18,theme("Accent"),9);box(g,x,y+22,w,3,theme("Field",180),0);float t=(float)((n-lo)/(hi-lo));box(g,x+std::clamp(t,0.f,1.f)*(w-8),y+18,8,10,theme("Accent"),2);hit(x,y+13,w,20,"range",m,name,d);}
@@ -874,9 +953,10 @@ if(m=="StashHunter"){
   auto text=str(flight,"state")+"\nElytra "+(hp.is_number()?std::to_string((int)hp.get<double>())+"%":"—")+
    " / Rockets "+std::to_string(flight.value("rockets",0));
   txt(g,text,x,y,w,42,theme("Text"),10);
- }else txt(g,auth.value("reason","接続済みのBotを1体選択"),x,y,w,60,theme("Off Text"),10);
+ }else txt(g,auth.value("reason","Select one connected bot.")+(auth.contains("warning")?"\n"+auth.value("warning",""):""),x,y,w,60,theme("Off Text"),10);
  y+=62;
- inlineButton(g,"Railway Setup",x,y,w,"stash-scope");y+=28;
+ inlineButton(g,"Save Scope",x,y,w*.49f,"scope-edit","save");
+ inlineButton(g,"Delete Scope",x+w*.51f,y,w*.49f,"scope-edit","delete");y+=28;
  inlineButton(g,"Start",x,y,w*.49f,"elytra-survey","start");
  inlineButton(g,"Stop",x+w*.51f,y,w*.49f,"elytra-survey","stop");
  y+=28;
@@ -885,7 +965,7 @@ if(m=="AutoBuilder"){if(state.contains("builderStatus")){txt(g,str(state["builde
 if(m=="Inventory"){inlineButton(g,"Open Inventory",x,y,w,"inventory-page");y+=29;y=drawInventory(g,x,y,w);}
 if(m=="Wallpaper")btn("Choose image","wallpaper");if(moduleErrors.count(m)){txt(g,moduleErrors[m],x,y,w,58,Color(255,236,150,156),10);y+=62;}
 return y;}
-float settingsHeight(std::string m,float w){if(m!="Lyrics"&&combatCatalogMissing(m))return 100;if(m=="ServerForms")return drawServerForms(nullptr,0,0,w)+6;float h=!offCreateRealm(m).empty()?108:(m=="Nuke"||m=="NukerPlus"||m=="StairsNuker")?(m=="Nuke"?0:84)+56+drawNukeStatus(nullptr,0,0,w)+(localOn["TeamMode"]?settingsHeight("TeamMode",w):0):0;const J& ds=settingsFor(m);for(auto&d:ds){std::string k=d[0];if(m=="ClickGUI"&&hiddenShaderSetting(k))continue;h+=(d[1]=="text"?(d[0]=="Messages"||d[0]=="Join"||d[0]=="Leave"||d[0]=="Chat"||d[0]=="Allowed Players"?78:43):33)+4;}
+float settingsHeight(std::string m,float w){if(m!="Lyrics"&&combatCatalogMissing(m))return 100;if(m=="ServerForms")return drawServerForms(nullptr,0,0,w)+6;float h=!offCreateRealm(m).empty()?108:(m=="Nuke"||m=="NukerPlus"||m=="StairsNuker")?(m=="Nuke"?0:84)+56+drawNukeStatus(nullptr,0,0,w)+(localOn["TeamMode"]?settingsHeight("TeamMode",w):0):0;const J& ds=settingsFor(m);for(auto&d:ds){std::string k=d[0];if(m=="ClickGUI"&&hiddenShaderSetting(k))continue;h+=(d[1]=="text"?(d[0]=="Messages"||d[0]=="Join"||d[0]=="Leave"||d[0]=="Chat"||d[0]=="Allowed Players"||d[0]=="Map Players"?78:43):33)+4;}
 if(m=="Friendlist"||m=="EnemyList")h+=28+arrayMember(state,m=="Friendlist"?"friends":"enemies").size()*26;
 if(m=="TeamMode")h+=28*(1+arrayMember(state,"miningTeams").size());
 if(m=="RecoveryLog"||m=="KillLog")h+=28*(m=="RecoveryLog"?2:1)+std::max(25.f,55.f*(float)std::min<size_t>(35,arrayMember(logReports.value(m,J::object()),"rows").size()));
@@ -940,20 +1020,139 @@ if(offlogView && p.title=="Account"){
 else for(auto&m:p.mods)if(moduleVisible(m))mod(m);
 g.Restore(save);clipTop=-10000;clipBottom=10000;if(total>p.h-cap){float track=p.h-cap-6,thumb=std::max(18.f,track*(p.h-cap)/total),offset=p.scroll/std::max(1.f,total-p.h+cap+6)*(track-thumb);box(g,p.x+p.w-3,p.y+cap+3+offset,2,thumb,theme("Accent",140),0);}}
 Color terrain(std::string n){
- auto has=[&](const char* name){return n.find(name)!=std::string::npos;};
- if(has("water"))return Color(255,64,64,255);
- if(has("lava"))return Color(255,255,72,35);
- if(has("grass")||has("leaves")||has("moss"))return Color(255,127,178,56);
- if(has("sand")||has("end_stone"))return Color(255,247,233,163);
- if(has("snow")||has("quartz"))return Color(255,255,255,255);
- if(has("netherrack"))return Color(255,112,2,0);
- if(has("wood")||has("planks")||has("log"))return Color(255,143,119,72);
- if(has("dirt")||has("mud"))return Color(255,151,109,77);
- if(has("obsidian"))return Color(255,25,25,25);
- return Color(255,112,112,112);
+ // Vanilla-like average block colours shared with the 3D/4D mesher.
+ const auto& info=lumismap::registry().info(lumismap::registry().id(n));
+ return Color(255,(BYTE)((info.rgb>>16)&255),(BYTE)((info.rgb>>8)&255),(BYTE)(info.rgb&255));
 }
-#include "map-gpu.h"
-MapGPU mapGPU;
+Color mapRelationColor(const J&player){
+ if(player.value("own",false))return Color(255,109,228,231);
+ const auto relation=player.value("relation","");
+ return relation=="friend"?Color(255,118,231,189):relation=="enemy"?Color(255,237,113,123):theme("Accent");
+}
+bool mapPlayerVisible(const J&player){
+ // Never draw a player reported for another dimension than the one shown.
+ return !player.contains("dimension")||!player["dimension"].is_number()||player["dimension"].get<int>()==mapData.value("dimension",0);
+}
+void drawMapSelection(Graphics&g,float x,float y,float w,float h){
+ if(!mapSelectedPlayer.is_object()||GetTickCount64()-mapSelectedAt>15000)return;
+ const auto name=mapSelectedPlayer.value("name","");
+ J live=J();
+ for(const auto&p:arrayMember(mapData,"players"))if(p.value("name","")==name){live=p;break;}
+ if(!live.is_object()){txt(g,name+" · not visible now",x+6,y+h-36,w-12,16,theme("Off Text"),9);return;}
+ const auto pos=live.value("position",J::object());
+ std::string text=name+"  X "+std::to_string((int)std::floor(number(pos,"x")))+"  Y "+std::to_string((int)std::floor(number(pos,"y")))+
+  "  Z "+std::to_string((int)std::floor(number(pos,"z")));
+ text+=live.value("own",false)?"  · Bot":live.value("relation","")=="friend"?"  · Friend":live.value("relation","")=="enemy"?"  · Enemy":"  · Neutral";
+ for(const auto&p:arrayMember(mapData,"players"))if(p.value("own",false)&&!live.value("own",false)&&p.contains("position")){
+  const auto&o=p["position"];
+  text+="  · "+std::to_string((int)std::hypot(number(pos,"x")-number(o,"x"),number(pos,"y")-number(o,"y"),number(pos,"z")-number(o,"z")))+" m";break;
+ }
+ if(live.contains("seen")&&live["seen"].is_number()){
+  const double age=std::max(0.,(double)std::time(nullptr)*1000-live["seen"].get<double>())/1000;
+  if(age<3600)text+="  · seen "+std::to_string((int)age)+" s ago";
+ }
+ box(g,x+4,y+h-40,w-8,20,Color(215,14,16,22),4);
+ txt(g,text,x+9,y+h-38,w-18,17,theme("Text"),9);
+}
+void drawMap2D(Graphics&g,float x,float y,float w,float h,const std::string&note);
+void drawMap3D(Graphics&g,float x,float y,float w,float h,int mode){
+ auto cam=mapCurrentOrbit();
+ const auto axisName=sv("HUDMap","Section","Off");
+ const int axis=axisName=="X"?1:axisName=="Y"?2:axisName=="Z"?3:0;
+ if(axis!=mapSectionAxis){
+  // Anchor a newly enabled section plane at the current view centre.
+  mapSectionAnchor[0]=cam.tx;mapSectionAnchor[1]=cam.ty;mapSectionAnchor[2]=cam.tz;mapSectionAxis=axis;
+  const auto eye=cam.eye();
+  mapSectionCameraAbove=axis==1?eye.x>cam.tx:axis==2?eye.y>cam.ty:axis==3?eye.z>cam.tz:false;
+ }
+ auto params=mapMeshParams();
+ mapMesher.reparam(params);
+ mapOrbit=cam;
+ MapRenderer::Section section;
+ int pending=0;std::string mesherError;size_t meshes=0;
+ {
+  std::lock_guard<std::mutex> l(mapMeshes.lock);
+  pending=mapMeshes.pending;mesherError=mapMeshes.error;meshes=mapMeshes.meshes.size();
+  bool first=true;
+  for(const auto&[k,e]:mapMeshes.meshes){
+   const double x0=k.first*16.,z0=k.second*16.;
+   if(first){section.x0=x0;section.z0=z0;section.x1=x0+16;section.z1=z0+16;first=false;}
+   section.x0=std::min(section.x0,x0);section.z0=std::min(section.z0,z0);
+   section.x1=std::max(section.x1,x0+16);section.z1=std::max(section.z1,z0+16);
+  }
+ }
+ section.axis=params.cutAxis;section.pos=params.cutPos;section.keepAbove=params.cutKeepAbove;
+ section.minY=std::max(-64,std::min(params.yLow,params.yHigh));section.maxY=std::min(319,std::max(params.yLow,params.yHigh));
+ auto saved=g.Save();
+ g.SetClip(RectF(x,y,w,h));
+ bool ok=false;
+ try{ok=mapRenderer.draw(g,hwnd,x,y,w,h,(float)guiScale,cam,mapMeshes,mode,section);}
+ catch(const std::exception&e){mapRenderer.stats.errors++;mapRenderer.stats.error=e.what();}
+ if(!ok){
+  if(!mapRenderError)mapRenderFailures++;
+  mapRenderError=true;
+  g.Restore(saved);
+  drawMap2D(g,x,y,w,h,"GPU unavailable: "+mapRenderer.stats.error+" · showing 2D");
+  return;
+ }
+ mapRenderError=false;
+ auto project=[&](double wx,double wy,double wz,PointF&out){return mapRenderer.project(wx,wy,wz,x,y,w,h,out);};
+ PointF origin;J originPos=J::object();bool hasOrigin=false;
+ for(const auto&p:arrayMember(mapData,"players"))if(p.value("own",false)&&p.contains("position")&&mapPlayerVisible(p)){
+  const auto&q=p["position"];hasOrigin=project(number(q,"x"),number(q,"y"),number(q,"z"),origin);originPos=q;break;
+ }
+ // Markers and tracers.
+ static const std::map<std::string,std::string> markerColors={{"Chest","#f5a24c"},{"Trapped Chest","#ffde59"},
+ {"Ender Chest","#bf91ef"},{"Shulker Box","#f39ccf"},{"Barrel","#ae7958"},{"Hopper","#aeb8c6"},{"Waypoint","#68e4ff"}};
+ for(const auto&m:arrayMember(mapData,"markers")){
+  const auto type=m.value("type","Waypoint");
+  if(type=="Waypoint"&&!bv("HUDMap","Waypoint",true))continue;
+  PointF pixel;
+  if(!project(number(m,"x")+.5,number(m,"y")+.5,number(m,"z")+.5,pixel))continue;
+  const auto it=markerColors.find(type);
+  const Color shade=it==markerColors.end()?theme("Accent"):color(it->second,(int)(nv("HUDMap","Tracer Opacity",90)*2.55));
+  if(bv("HUDMap","Tracer",false)&&hasOrigin){Pen pen(shade,(float)nv("HUDMap","Line Width",1.5));g.DrawLine(&pen,origin,pixel);}
+  SolidBrush icon(shade);g.FillRectangle(&icon,pixel.X-3,pixel.Y-3,6.f,6.f);
+  std::string text=bv("HUDMap","Show Name",true)?str(m,"name"):"";
+  if(hasOrigin&&bv("HUDMap","Show Distance",true))
+   text+=" "+std::to_string((int)std::hypot(number(m,"x")-number(originPos,"x"),number(m,"y")-number(originPos,"y"),number(m,"z")-number(originPos,"z")))+" m";
+  if(!text.empty())txt(g,text,pixel.X+6,pixel.Y-9,118,18,theme("Text"),10);
+ }
+ // Player markers: a pin from the feet to head height, coloured by relation.
+ int drawn=0;
+ for(const auto&p:arrayMember(mapData,"players")){
+  if(!bv("HUDMap","Show Players",true)||!p.contains("position")||!mapPlayerVisible(p))continue;
+  const auto&q=p["position"];
+  PointF feet,head;
+  if(!project(number(q,"x"),number(q,"y"),number(q,"z"),feet)||!project(number(q,"x"),number(q,"y")+2.2,number(q,"z"),head))continue;
+  if(head.X<x-20||head.X>x+w+20||head.Y<y-20||head.Y>y+h+20)continue;
+  const Color c=mapRelationColor(p);
+  Pen stem(Color(230,c.GetR(),c.GetG(),c.GetB()),2.f);g.DrawLine(&stem,feet,head);
+  SolidBrush dot(c);g.FillEllipse(&dot,head.X-4,head.Y-4,8.f,8.f);
+  Pen ring(Color(200,10,12,18),1.f);g.DrawEllipse(&ring,head.X-4,head.Y-4,8.f,8.f);
+  if(mapSelectedPlayer.is_object()&&mapSelectedPlayer.value("name","")==p.value("name","")){Pen sel(Color(255,255,255,255),1.5f);g.DrawEllipse(&sel,head.X-7,head.Y-7,14.f,14.f);}
+  if(bv("HUDMap","Show Player Names",true))txt(g,str(p,"name"),head.X+7,head.Y-15,140,17,theme("Text"),10);
+  mapPlayerHits.push_back({{"x",head.X},{"y",head.Y},{"player",p},{"own",p.value("own",false)}});
+  drawn++;
+ }
+ const auto&st=mapRenderer.stats;
+ std::string header=mode==4?"4D":"3D";
+ if(mode==4&&params.cutAxis)header+=std::string(" · Section ")+"XYZ"[params.cutAxis-1]+" "+std::to_string(params.cutPos);
+ if(mode==4)header+=" · Y "+std::to_string((int)section.minY)+"…"+std::to_string((int)section.maxY);
+ txt(g,header,x+6,y+3,w-12,18,Color(235,240,244,250),10);
+ const auto diagnostic=mapData.value("status",J::object());
+ std::string line="Chunks "+std::to_string(st.renderedChunks)+"/"+std::to_string(meshes)+
+  " · Live "+std::to_string(diagnostic.value("liveChunks",0))+" / Saved "+std::to_string(diagnostic.value("archivedChunks",0));
+ if(pending>0)line+=" · Building "+std::to_string(pending);
+ else if(meshes==0)line+=diagnostic.value("packets",0)?" · No decoded terrain here":" · Waiting for terrain";
+ if(!diagnostic.value("scopeConfigured",false))line+=" · Recording not configured";
+ if(!mesherError.empty())line+=" · Mesh error";
+ box(g,x+3,y+h-19,w-6,17,Color(150,10,12,18),3);
+ txt(g,line,x+7,y+h-18,w-14,16,Color(230,225,230,240),9);
+ drawMapSelection(g,x,y,w,h-2);
+ (void)drawn;
+ g.Restore(saved);
+}
 void drawMap(Graphics&g,float x,float y,float w,float h){
  box(g,x,y,w,h,Color(225,19,23,28),2);
  mapLeft=x;mapTop=y;mapWidth=w;mapHeight=h;
@@ -962,17 +1161,22 @@ void drawMap(Graphics&g,float x,float y,float w,float h){
  mapPaintTimes.push_back(now);
  mapPlayerHits=J::array();
  hit(x,y,w,h,"map-pan");
+ const int mode=mapModeNumber();
+ if(mode!=2&&!mapData.value("overview",false)){drawMap3D(g,x,y,w,h,mode);return;}
+ drawMap2D(g,x,y,w,h,"");
+}
+void drawMap2D(Graphics&g,float x,float y,float w,float h,const std::string&note){
  const float shown=mapCamera.worldSpan(nv("HUDMap","Range",128)),sc0=std::min(w,h)/shown;
  auto flat=[&](double wx,double wz){
   return PointF(x+w/2+(wx-mapCamera.x)*sc0,y+h/2+(wz-mapCamera.z)*sc0);
  };
  auto paintPlayer=[&](const J& player,PointF pixel){
-  if(!bv("HUDMap","Show Players",true)||pixel.X<x||pixel.X>x+w||pixel.Y<y||pixel.Y>y+h)return;
-  const auto relation=player.value("relation","");
-  SolidBrush brush(relation=="friend"?Color(255,118,231,189):theme("Accent"));
+  if(!bv("HUDMap","Show Players",true)||!mapPlayerVisible(player)||pixel.X<x||pixel.X>x+w||pixel.Y<y||pixel.Y>y+h)return;
+  SolidBrush brush(mapRelationColor(player));
   g.FillEllipse(&brush,pixel.X-3,pixel.Y-3,6.f,6.f);
+  if(mapSelectedPlayer.is_object()&&mapSelectedPlayer.value("name","")==player.value("name","")){Pen sel(Color(255,255,255,255),1.5f);g.DrawEllipse(&sel,pixel.X-6,pixel.Y-6,12.f,12.f);}
   if(bv("HUDMap","Show Player Names",true))txt(g,str(player,"name"),pixel.X+5,pixel.Y-13,130,17,theme("Text"),10);
-  if(!player.value("own",false))mapPlayerHits.push_back({{"x",pixel.X},{"y",pixel.Y},{"player",player}});
+  mapPlayerHits.push_back({{"x",pixel.X},{"y",pixel.Y},{"player",player},{"own",player.value("own",false)}});
  };
  if(mapData.value("overview",false)){
   auto clip=g.Save();g.SetClip(RectF(x,y,w,h));
@@ -985,63 +1189,49 @@ void drawMap(Graphics&g,float x,float y,float w,float h){
    const auto&pos=player["position"];paintPlayer(player,flat(number(pos,"x"),number(pos,"z")));
   }
   txt(g,std::to_string(mapData.value("total",0))+" recorded chunks · Overview",x+6,y+3,w-12,18,theme("Text"),10);
+  drawMapSelection(g,x,y,w,h);
   g.Restore(clip);return;
  }
  if(!mapApiError.empty()){txt(g,"Map API: "+mapApiError,x+8,y+6,w-16,52,theme("Off Text"),10);}
- if(!mapData.contains("cells")){txt(g,"Waiting for terrain",x+10,y+12,w-20,25,theme("Off Text"),11);return;}
+ if(!mapData.contains("cells")){txt(g,note.empty()?"Waiting for terrain":note,x+10,y+12,w-20,40,theme("Off Text"),11);return;}
  auto&v=mapData;
  const int size=v.value("size",64),mx=v.value("x",0),mz=v.value("z",0);
  const float sc=sc0;const auto top=flat(mx,mz);const float ox=top.X,oy=top.Y;
  auto saved=g.Save();
  g.SetClip(RectF(x,y,w,h));
- const int angle=(int)nv("HUDMap","Yaw",35),tilt=(int)nv("HUDMap","Tilt",50);
- const auto mode=sv("HUDMap","View","2D");
- const bool use3D=mode!="2D";
- const bool three=use3D&&mapGPU.draw(g,hwnd,v,x,y,w,h,angle,tilt);
- if(use3D&&!three&&!mapRenderError)mapRenderFailures++;
- mapRenderError=use3D&&!three;
  const long long version=(long long)number(v,"at");
- if(!three){
-  if(!mapTexture||mapVersion!=version){
-   mapTexture=std::make_unique<Bitmap>(size,size,PixelFormat32bppARGB);
-   Graphics mg(mapTexture.get());mg.Clear(Color(255,19,23,28));
-   const auto&cells=v["cells"];const auto&heights=v["heights"];
-   for(int dz=0;dz<size;dz++)for(int dx=0;dx<size;dx++){
-    int idx=dz*size+dx,id=cells[idx].get<int>();
-    if(id<1||id>=(int)v["palette"].size())continue;
-    Color c=terrain(v["palette"][id]);
-    float shade=1;
-    if(dz>0&&heights[idx-size].is_number()&&heights[idx].is_number())
-     shade=heights[idx]<heights[idx-size]?.71f:heights[idx]>heights[idx-size]?1.f:.86f;
-    SolidBrush brush(Color(255,(int)(shade*c.GetR()),(int)(shade*c.GetG()),(int)(shade*c.GetB())));
-    mg.FillRectangle(&brush,dx,dz,1,1);
-   }
-   mapVersion=version;
+ if(!mapTexture||mapVersion!=version){
+  mapTexture=std::make_unique<Bitmap>(size,size,PixelFormat32bppARGB);
+  Graphics mg(mapTexture.get());mg.Clear(Color(255,19,23,28));
+  const auto&cells=v["cells"];const auto&heights=v["heights"];
+  for(int dz=0;dz<size;dz++)for(int dx=0;dx<size;dx++){
+   int idx=dz*size+dx,id=cells[idx].get<int>();
+   if(id<1||id>=(int)v["palette"].size())continue;
+   Color c=terrain(v["palette"][id]);
+   // Vanilla map shading: brighter when higher than the block to the north, darker when lower.
+   float shade=.86f;
+   if(dz>0&&heights[idx-size].is_number()&&heights[idx].is_number())
+    shade=heights[idx]<heights[idx-size]?.71f:heights[idx]>heights[idx-size]?1.f:.86f;
+   SolidBrush brush(Color(255,(int)(shade*c.GetR()),(int)(shade*c.GetG()),(int)(shade*c.GetB())));
+   mg.FillRectangle(&brush,dx,dz,1,1);
   }
-  g.SetInterpolationMode(InterpolationModeNearestNeighbor);
-  g.DrawImage(mapTexture.get(),RectF(ox,oy,size*sc,size*sc));
+  mapVersion=version;
  }
- float base=0;int samples=0;
- if(three){for(const auto&cell:v["heights"])if(cell.is_number()){base+=cell.get<float>();samples++;}if(samples)base/=samples;}
- const float cs=std::cos(angle*.0174532925f),sn=std::sin(angle*.0174532925f),
-  rise=std::cos(tilt*.0174532925f),inc=std::sin(tilt*.0174532925f),scale=.86f*std::min(w,h)/size;
- auto point=[&](double wx,double wy,double wz){
-  if(!three)return PointF(ox+(wx-mx)*sc,oy+(wz-mz)*sc);
-  float u=wx-mx-size*.5f,z0=wz-mz-size*.5f;
-  return PointF(x+w*.5f+(u*cs-z0*sn)*scale,y+h*.53f+((u*sn+z0*cs)*inc-(wy-base)*rise)*scale);
- };
+ g.SetInterpolationMode(InterpolationModeNearestNeighbor);
+ g.DrawImage(mapTexture.get(),RectF(ox,oy,size*sc,size*sc));
+ auto point=[&](double wx,double,double wz){return PointF(ox+(wx-mx)*sc,oy+(wz-mz)*sc);};
  if(bv("HUDMap","Chunk Borders",true)){
   Pen grid(Color(45,225,225,235),.5);
   for(int i=0;i<=size;i++){
-   if((mx+i)%16==0)g.DrawLine(&grid,point(mx+i,base,mz),point(mx+i,base,mz+size));
-   if((mz+i)%16==0)g.DrawLine(&grid,point(mx,base,mz+i),point(mx+size,base,mz+i));
+   if((mx+i)%16==0)g.DrawLine(&grid,point(mx+i,0,mz),point(mx+i,0,mz+size));
+   if((mz+i)%16==0)g.DrawLine(&grid,point(mx,0,mz+i),point(mx+size,0,mz+i));
   }
  }
  PointF origin;J originPos=J::object();bool hasOrigin=false;
  for(const auto&p:arrayMember(v,"players")){
   const auto q=p.value("position",J::object());
   auto pixel=point(number(q,"x"),number(q,"y"),number(q,"z"));
-  if(p.value("own",false)&&!hasOrigin){origin=pixel;originPos=q;hasOrigin=true;}
+  if(p.value("own",false)&&!hasOrigin&&mapPlayerVisible(p)){origin=pixel;originPos=q;hasOrigin=true;}
   paintPlayer(p,pixel);
  }
  static const std::map<std::string,std::string> markerColors={{"Chest","#f5a24c"},{"Trapped Chest","#ffde59"},
@@ -1061,7 +1251,7 @@ void drawMap(Graphics&g,float x,float y,float w,float h){
   }
   txt(g,text,pixel.X+6,pixel.Y-9,118,18,theme("Text"),10);
  }
- txt(g,three?mode:use3D?"2D · GPU unavailable":"2D",x+6,y+3,w-12,18,theme("Text"),10);
+ txt(g,note.empty()?"2D":note,x+6,y+3,w-12,32,note.empty()?theme("Text"):theme("Off Text"),10);
  const auto diagnostic=v.value("status",J::object());
  auto terrainStatus="Live "+std::to_string(diagnostic.value("liveChunks",0))+" / Saved "+std::to_string(diagnostic.value("archivedChunks",0));
  if(diagnostic.value("pending",0)>0)terrainStatus+=" · Loading";
@@ -1071,6 +1261,7 @@ void drawMap(Graphics&g,float x,float y,float w,float h){
   terrainStatus+=diagnostic.value("liveChunks",0)?" · Check Y and filters":diagnostic.value("packets",0)?" · No decoded terrain here":" · Waiting for terrain packets";
  if(!diagnostic.value("scopeConfigured",false))terrainStatus+=" · Recording not configured";
  txt(g,terrainStatus,x+6,y+h-17,w-12,16,theme("Off Text"),9);
+ drawMapSelection(g,x,y,w,h-18);
  g.Restore(saved);
 }
 
@@ -1143,8 +1334,10 @@ void drawHUD(Graphics&g,std::string m){if(!localOn[m])return;if(!huds.count(m)){
 }panelBackground(g,p);txt(g,label(m),p.x+7,p.y+5,p.w-14,22,theme("Text"),11);hit(p.x,p.y,p.w,p.h,"block");hit(p.x,p.y,p.w,26,"hud",m);auto saved=g.Save();g.SetClip(RectF(p.x+2,p.y+26,p.w-4,p.h-28));float y=p.y+29-p.scroll;
 if(m=="HUDMap"){
  const auto mode=sv("HUDMap","View","2D");
- const float sliceHeight=mode=="4D"?37.f:0.f;
- if(sliceHeight)for(const auto&field:settingsFor("HUDMap"))if(field[0]=="Slice Y")drawField(g,"HUDMap",field,p.x+7,y+25,p.w-14);
+ // 4D shows the section position slider directly above the view.
+ const bool sectionOn=mode=="4D"&&sv("HUDMap","Section","Off")!="Off";
+ const float sliceHeight=sectionOn?37.f:0.f;
+ if(sliceHeight)for(const auto&field:settingsFor("HUDMap"))if(field[0]=="Section Pos")drawField(g,"HUDMap",field,p.x+7,y+25,p.w-14);
  try{drawMap(g,p.x+5,y+22+sliceHeight,p.w-10,p.h-58-sliceHeight);}
  catch(const std::exception&){mapRenderFailures++;mapRenderError=true;txt(g,"Map renderer error",p.x+7,y+44,p.w-15,23,theme("Off Text"),10);}
  inlineButton(g,sv("HUDMap","View","2D"),p.x+6,y,p.w*.25f,"map-mode");
@@ -1330,17 +1523,27 @@ if(h.type=="map-go"){
  mapCamera.z=std::clamp(nv("HUDMap","Go Z"),-29999920.,29999920.);
  return;
 }
-if(h.type=="map-home"){mapCamera.follow=true;mapCamera.zoom=1;return;}
+if(h.type=="map-home"){
+ // Restore the original terrain view: follow the bot, default zoom/angle, no section plane.
+ mapCamera.follow=true;mapCamera.zoom=1;mapOrbitDistance=0;mapOrbitLift=0;mapGroundY=NAN;
+ change("HUDMap","Yaw",35);change("HUDMap","Tilt",50);change("HUDMap","Section","Off");change("HUDMap","Section Pos",0);
+ mapSelectedPlayer=J();persist();return;
+}
 if(h.type=="map-survey"){if(!isOpen("StashHunter"))toggleOpen("StashHunter");return;}
-if(h.type=="stash-scope"){
- const auto selected=bots();
- const auto auth=selected.size()==1?selected[0]->value("stashAuthorization",J::object()):J::object();
- const auto reason=auth.value("reason","接続済みのBotを1体選択してください。");
- const auto instructions=auth.value("instructions","");
- const auto example=auth.value("example","");
- const auto info=wide(reason+"\n\n"+instructions+(example.empty()?"":"\n\nJSON例（許可された座標に編集）\n"+example)+
-  "\n\n0=Overworld、1=Nether、2=End。許可されたPlayerは各範囲の players 配列に登録します。");
- MessageBoxW(hwnd,info.c_str(),L"StashHunter · Railway Setup",MB_OK);
+if(h.type=="scope-edit"){
+ // Owner-only: save/delete an approved area for the server+dimension the selected bot is in.
+ const auto chosen=bots();
+ if(chosen.size()!=1||!chosen[0]->value("connected",false))throw std::runtime_error("Select one connected bot (the scope uses its server and dimension)");
+ auto coordinate=[](const char* key){
+  const auto value=sv("StashHunter",key);
+  size_t end=0;int result=0;
+  try{result=std::stoi(value,&end);}catch(...){throw std::runtime_error(std::string(key)+" must be a whole number");}
+  if(end!=value.size()||result< -30000000||result>30000000)throw std::runtime_error(std::string(key)+" must be a whole number within ±30000000");
+  return result;
+ };
+ J data={{"target",std::to_string(chosen[0]->value("id",0))},{"action",m},{"x1",coordinate("From X")},{"z1",coordinate("From Z")},
+  {"x2",coordinate("To X")},{"z2",coordinate("To Z")},{"players",sv("StashHunter","Map Players","")}};
+ enqueue("/api/desktop/scopes",data,"scope");
  return;
 }
 if(h.type=="elytra-survey"){
@@ -1597,9 +1800,19 @@ case WM_CTLCOLOREDIT:{HDC d=(HDC)wp;auto tc=theme("Text"),fc=theme("Field");SetT
 case WM_COMMAND:if(HIWORD(wp)==EN_CHANGE&&editWnd){std::lock_guard<std::recursive_mutex>lk(dataMutex);editSuggestions.clear();if(editing.k=="Target"||editing.k=="Player"||editing.k=="MCID"||editing.k=="Gamertag"){int n=GetWindowTextLengthW(editWnd);std::wstring t(n+1,0);GetWindowTextW(editWnd,t.data(),n+1);t.resize(n);std::string q=utf(t);std::transform(q.begin(),q.end(),q.begin(),[](unsigned char c){return (char)std::tolower(c);});std::set<std::string>names;for(auto&b:arrayMember(state,"bots")){names.insert(str(b,"name"));for(auto&s:b.value("onlinePlayers",J::array()))names.insert(s.get<std::string>());}for(auto name:names){auto match=name;std::transform(match.begin(),match.end(),match.begin(),[](unsigned char c){return (char)std::tolower(c);});if(!q.empty()&&match.find(q)!=std::string::npos&&editSuggestions.size()<6)editSuggestions.push_back(name);}RECT area={(LONG)(editing.x*guiScale),(LONG)((editing.y+editing.h)*guiScale),(LONG)((editing.x+std::max(180.f,editing.w))*guiScale),(LONG)((editing.y+editing.h+150)*guiScale)};InvalidateRect(w,&area,FALSE);}}if(HIWORD(wp)==EN_KILLFOCUS&&editWnd)PostMessage(w,WM_APP+3,(WPARAM)editWnd,0);return 0;
 case WM_KILLFOCUS:pilotMouse=false;break;
 case WM_LBUTTONDOWN:{if(pilotView&&!pilotInventory&&!pilotMenu&&GET_Y_LPARAM(lp)>100*inputScale&&GET_Y_LPARAM(lp)<ch-55*inputScale){if(pilotMouse)enqueue("/api/desktop/pilot-action",{{"target",target},{"op","dig"},{"yaw",pilotYaw},{"pitch",pilotPitch}});SetFocus(w);pilotMouse=true;POINT c{cw/2,ch/2};ClientToScreen(w,&c);SetCursorPos(c.x,c.y);return 0;}UpdateWindow(w);float x=GET_X_LPARAM(lp)/inputScale,y=GET_Y_LPARAM(lp)/inputScale;commitEdit();std::lock_guard<std::recursive_mutex>l(dataMutex);loginPointerX=x;loginPointerY=y;if(picker.open&&(x<picker.x||x>picker.x+220||y<picker.y||y>picker.y+220))picker.open=false;if(choice.open&&(x<choice.x||x>choice.x+choice.w||y<choice.y||y>choice.y+std::min(8,(int)choice.options.size())*25+4))choice.open=false;for(auto it=hits.rbegin();it!=hits.rend();++it)if(x>=it->x&&x<=it->x+it->w&&y>=it->y&&y<=it->y+it->h){auto h=*it;if(!ready&&(h.type=="discord"||h.type=="saveurl"))loginTap={h.x,h.y,h.w,h.h,x,y,GetTickCount64()};if(h.type=="panel"&&customLayout()){int i=h.data;auto p=panels[i];panels.erase(panels.begin()+i);panels.push_back(p);dragPanel=panels.size()-1;dragDX=x-p.x;dragDY=y-p.y;SetCapture(w);}else if(h.type=="hud-resize"){resizeHud=h.m;SetCapture(w);}
-else if(h.type=="map-pan"){mapPan=true;mapLastX=x;mapLastY=y;mapCamera.follow=false;SetCapture(w);}
+else if(h.type=="map-pan"){mapPan=true;mapLastX=x;mapLastY=y;mapDownX=x;mapDownY=y;mapMoved=false;mapLifting=GetKeyState(VK_SHIFT)<0;SetCapture(w);}
 else if(h.type=="hud"){dragHud=h.m;dragDX=x-huds[h.m].x;dragDY=y-huds[h.m].y;SetCapture(w);}else invoke(h);break;}InvalidateRect(w,0,FALSE);return 0;}
-case WM_RBUTTONDOWN:if(pilotView&&pilotMouse){enqueue("/api/desktop/pilot-action",{{"target",target},{"op","use"},{"yaw",pilotYaw},{"pitch",pilotPitch},{"sneak",bool(pilotHeld&64)}},"pilot-use");return 0;}{UpdateWindow(w);picker.open=false;choice.open=false;float x=GET_X_LPARAM(lp)/inputScale,y=GET_Y_LPARAM(lp)/inputScale;commitEdit();std::lock_guard<std::recursive_mutex>l(dataMutex);for(auto it=hits.rbegin();it!=hits.rend();++it)if(x>=it->x&&x<=it->x+it->w&&y>=it->y&&y<=it->y+it->h){if(it->type=="inventory-pick"||it->type=="inventory-page"||(it->type=="module"&&it->m=="Inventory")){invoke(*it);break;}if(it->type=="module"||it->type=="hud"){
+case WM_RBUTTONDOWN:if(pilotView&&pilotMouse){enqueue("/api/desktop/pilot-action",{{"target",target},{"op","use"},{"yaw",pilotYaw},{"pitch",pilotPitch},{"sneak",bool(pilotHeld&64)}},"pilot-use");return 0;}{
+ {
+  const float x=GET_X_LPARAM(lp)/inputScale,y=GET_Y_LPARAM(lp)/inputScale;
+  std::lock_guard<std::recursive_mutex> lock(dataMutex);
+  if(!pilotView&&localOn["HUDMap"]&&mapModeNumber()!=2&&!mapData.value("overview",false)&&mapWidth>0&&
+   x>=mapLeft&&x<=mapLeft+mapWidth&&y>=mapTop&&y<=mapTop+mapHeight){
+   bool covered=false; // only when no other control (e.g. a settings panel) is drawn over the map
+   for(auto it=hits.rbegin();it!=hits.rend();++it)if(x>=it->x&&x<=it->x+it->w&&y>=it->y&&y<=it->y+it->h){covered=it->type!="map-pan";break;}
+   if(!covered){mapRotate=true;mapMoved=false;mapLastX=mapDownX=x;mapLastY=mapDownY=y;SetCapture(w);return 0;}
+  }
+ }UpdateWindow(w);picker.open=false;choice.open=false;float x=GET_X_LPARAM(lp)/inputScale,y=GET_Y_LPARAM(lp)/inputScale;commitEdit();std::lock_guard<std::recursive_mutex>l(dataMutex);for(auto it=hits.rbegin();it!=hits.rend();++it)if(x>=it->x&&x<=it->x+it->w&&y>=it->y&&y<=it->y+it->h){if(it->type=="inventory-pick"||it->type=="inventory-page"||(it->type=="module"&&it->m=="Inventory")){invoke(*it);break;}if(it->type=="module"||it->type=="hud"){
  toggleOpen(it->m);
  if(it->m=="MidClick"&&isOpen(it->m)&&!midClickSaving)enqueue("/api/desktop/friends",J(),"friend-load");
  }if(it->type=="panel"&&it->m=="Control")toggleOpen("GroupCreate");if(it->type=="panel"&&it->m=="Account")toggleOpen("AccountAdd");if(it->type=="account"&&it->data.is_object()){target=it->m;values["AccountEdit"]["Gamertag"]=it->data["name"];toggleOpen("AccountEdit");}break;}InvalidateRect(w,0,FALSE);return 0;}
@@ -1610,27 +1823,49 @@ if(!resizeHud.empty()){
  change(resizeHud,"Height",std::clamp((y-p.y)/scale,resizeHud=="HUDMap"?190.:240.,700.));
  InvalidateRect(w,0,FALSE);return 0;
 }
+if(mapRotate){
+ // Right-drag: free camera rotation (3D keeps the camera above the ground, 4D can look from below).
+ const double dx=x-mapLastX,dy=y-mapLastY;
+ if(std::abs(x-mapDownX)+std::abs(y-mapDownY)>2)mapMoved=true;
+ double yaw=nv("HUDMap","Yaw",35)+dx*.45;yaw=std::fmod(yaw+540.,360.)-180.;
+ const double low=mapModeNumber()==4?-89.:6.;
+ values["HUDMap"]["Yaw"]=std::round(yaw*10)/10;
+ values["HUDMap"]["Tilt"]=std::round(std::clamp(nv("HUDMap","Tilt",50)+dy*.35,low,89.)*10)/10;
+ mapLastX=x;mapLastY=y;InvalidateRect(w,0,FALSE);return 0;
+}
 if(mapPan){
- const double scale=mapCamera.worldSpan(nv("HUDMap","Range",128))/std::max(1.f,std::min(mapWidth,mapHeight));
  double dx=x-mapLastX,dz=y-mapLastY;
- if(sv("HUDMap","View","2D")!="2D"&&!mapData.value("overview",false)){
-  const double radians=.0174532925199433,yaw=nv("HUDMap","Yaw",35)*radians,tilt=nv("HUDMap","Tilt",50)*radians;
-  dz/=std::max(.25,std::sin(tilt));
-  const double rx=dx*std::cos(yaw)+dz*std::sin(yaw);dz=-dx*std::sin(yaw)+dz*std::cos(yaw);dx=rx;
+ if(!mapMoved&&std::abs(x-mapDownX)+std::abs(y-mapDownY)<=3)return 0; // a click, not a drag yet
+ if(!mapMoved){mapMoved=true;mapCamera.follow=false;dx=x-mapDownX;dz=y-mapDownY;}
+ if(mapModeNumber()!=2&&!mapData.value("overview",false)){
+  // Left-drag pans on the ground plane; Shift+drag moves the camera up and down.
+  const auto cam=mapCurrentOrbit();
+  const double perPixel=2*cam.distance*std::tan(cam.fov*.5*.0174532925199433)/std::max(1.f,mapHeight);
+  if(mapLifting)mapOrbitLift=std::clamp(mapOrbitLift+dz*perPixel,-400.,400.);
+  else{
+   const double yaw=cam.yaw*.0174532925199433,fx=std::sin(yaw),fz=std::cos(yaw),rx=std::cos(yaw),rz=-std::sin(yaw);
+   const double ahead=dz*perPixel/std::max(.3,std::sin(std::abs(cam.pitch)*.0174532925199433));
+   mapCamera.x=std::clamp(mapCamera.x-rx*dx*perPixel+fx*ahead,-29999920.,29999920.);
+   mapCamera.z=std::clamp(mapCamera.z-rz*dx*perPixel+fz*ahead,-29999920.,29999920.);
+  }
+ }else{
+  const double scale=mapCamera.worldSpan(nv("HUDMap","Range",128))/std::max(1.f,std::min(mapWidth,mapHeight));
+  mapCamera.x=std::clamp(mapCamera.x-dx*scale,-29999920.,29999920.);
+  mapCamera.z=std::clamp(mapCamera.z-dz*scale,-29999920.,29999920.);
  }
- mapCamera.x=std::clamp(mapCamera.x-dx*scale,-29999920.,29999920.);
- mapCamera.z=std::clamp(mapCamera.z-dz*scale,-29999920.,29999920.);
  mapLastX=x;mapLastY=y;InvalidateRect(w,0,FALSE);return 0;
 }
 if(!pickerDrag.empty()){pickerPoint(x,y);InvalidateRect(w,0,FALSE);return 0;}if(dragPanel>=0){auto&p=panels[dragPanel];p.x=std::clamp(x-dragDX,0.f,std::max(0.f,cw/(float)guiScale-p.w));p.y=std::clamp(y-dragDY,45.f,std::max(45.f,ch/(float)guiScale-50));}if(!dragHud.empty()){huds[dragHud].x=x-dragDX;huds[dragHud].y=y-dragDY;}if(ranging){auto&h=activeRange;double lo=h.data[3],hi=h.data[4],step=h.data.size()>5?h.data[5].get<double>():1,v=lo+std::clamp((x-h.x)/h.w,0.f,1.f)*(hi-lo);change(h.m,h.k,std::clamp(std::round(v/step)*step,lo,hi));}if(dragPanel>=0||!dragHud.empty()||ranging){hoverValid=false;InvalidateRect(w,0,FALSE);}else if(bv("ClickGUI","Description",true)){Hit next;bool found=false;for(auto it=hits.rbegin();it!=hits.rend();++it)if(x>=it->x&&x<=it->x+it->w&&y>=it->y&&y<=it->y+it->h){if(!hoverDescription(*it,false).empty()){next=*it;found=true;}break;}if(found!=hoverValid||(found&&(next.type!=hoverHit.type||next.m!=hoverHit.m||next.k!=hoverHit.k))){bool old=hoverShown;hoverHit=next;hoverValid=found;hoverAt=GetTickCount64();hoverShown=false;if(old)InvalidateRect(w,0,FALSE);}hoverX=x;hoverY=y;TRACKMOUSEEVENT track{sizeof(track),TME_LEAVE,w,0};TrackMouseEvent(&track);}return 0;}
 case WM_MOUSELEAVE:hoverValid=false;if(hoverShown){hoverShown=false;InvalidateRect(w,0,FALSE);}return 0;
-case WM_CAPTURECHANGED:mapPan=false;resizeHud.clear();return 0;
+case WM_CAPTURECHANGED:if(mapRotate){std::lock_guard<std::recursive_mutex>l(dataMutex);persist();}mapPan=false;mapRotate=false;resizeHud.clear();return 0;
+case WM_RBUTTONUP:if(mapRotate){mapRotate=false;ReleaseCapture();std::lock_guard<std::recursive_mutex>l(dataMutex);persist();return 0;}break;
 case WM_MBUTTONDOWN:{
  std::lock_guard<std::recursive_mutex> lock(dataMutex);
  if(!localOn["HUDMap"]||!state.value("midClickEnabled",false)||midClickSaving)return 0;
  const float x=GET_X_LPARAM(lp)/inputScale,y=GET_Y_LPARAM(lp)/inputScale;
  double best=12;J selected;
  for(const auto&hit:mapPlayerHits){
+  if(hit.value("own",false))continue; // Friend List edits apply to other players only
   const double d=std::hypot(number(hit,"x")-x,number(hit,"y")-y);
   if(d<best){best=d;selected=hit["player"];}
  }
@@ -1639,9 +1874,40 @@ case WM_MBUTTONDOWN:{
   {"add",selected.value("relation","")!="friend"}},"friend-marker");
  return 0;
 }
-case WM_LBUTTONUP:if(!resizeHud.empty()){resizeHud.clear();ReleaseCapture();persist();return 0;}if(mapPan){mapPan=false;ReleaseCapture();return 0;}if(!pickerDrag.empty()){pickerDrag.clear();ReleaseCapture();persist();}if(dragPanel>=0||!dragHud.empty()||ranging){if(dragPanel>=0){const auto&p=panels[dragPanel];prefs["positions"][p.title]=J::array({p.x,p.y});}dragPanel=-1;dragHud.clear();ranging=false;ReleaseCapture();persist();InvalidateRect(w,0,FALSE);}return 0;
+case WM_LBUTTONUP:if(!resizeHud.empty()){resizeHud.clear();ReleaseCapture();persist();return 0;}if(mapPan){
+ mapPan=false;ReleaseCapture();
+ if(!mapMoved){
+  // Click without dragging: show position info for the nearest player marker (or clear it).
+  std::lock_guard<std::recursive_mutex> lock(dataMutex);
+  const float x=GET_X_LPARAM(lp)/inputScale,y=GET_Y_LPARAM(lp)/inputScale;
+  double best=11;J chosen;
+  for(const auto&hit:mapPlayerHits){const double d=std::hypot(number(hit,"x")-x,number(hit,"y")-y);if(d<best){best=d;chosen=hit["player"];}}
+  mapSelectedPlayer=chosen.is_object()?J{{"name",chosen.value("name","")}}:J();mapSelectedAt=GetTickCount64();
+  InvalidateRect(w,0,FALSE);
+ }
+ return 0;
+}if(!pickerDrag.empty()){pickerDrag.clear();ReleaseCapture();persist();}if(dragPanel>=0||!dragHud.empty()||ranging){if(dragPanel>=0){const auto&p=panels[dragPanel];prefs["positions"][p.title]=J::array({p.x,p.y});}dragPanel=-1;dragHud.clear();ranging=false;ReleaseCapture();persist();InvalidateRect(w,0,FALSE);}return 0;
 case WM_MOUSEWHEEL:{if(pilotView&&!pilotMenu&&!pilotInventory&&!editWnd){std::lock_guard<std::recursive_mutex> lock(dataMutex);static int ticks=0;ticks+=GET_WHEEL_DELTA_WPARAM(wp);int steps=ticks/WHEEL_DELTA;ticks%=WHEEL_DELTA;if(steps){if(pilotSlot<0){pilotSlot=0;auto b=bots();if(b.size()==1){int i=0;for(auto&item:arrayMember(*b[0],"inventory")){if(i<9&&item.value("selected",false))pilotSlot=i;++i;}}}pilotSlot=((pilotSlot-steps)%9+9)%9;enqueue("/api/desktop/pilot-action",{{"target",target},{"op","slot"},{"slot",pilotSlot}});}return 0;}POINT p={GET_X_LPARAM(lp),GET_Y_LPARAM(lp)};ScreenToClient(w,&p);float x=p.x/inputScale,y=p.y/inputScale,d=GET_WHEEL_DELTA_WPARAM(wp)>0?-45:45;std::lock_guard<std::recursive_mutex>l(dataMutex);if(choice.open){choice.scroll+=d>0?1:-1;InvalidateRect(w,0,FALSE);return 0;}if(localOn["HUDMap"]&&mapCamera.initialized&&mapWidth>0&&mapHeight>0&&
  x>=mapLeft&&x<=mapLeft+mapWidth&&y>=mapTop&&y<=mapTop+mapHeight){
+ if(mapModeNumber()!=2&&!mapData.value("overview",false)){
+  // Zoom toward the terrain under the cursor (CPU ray march against the mesh heightmap).
+  const double steps=GET_WHEEL_DELTA_WPARAM(wp)/(double)WHEEL_DELTA,factor=std::pow(.84,steps);
+  auto cam=mapCurrentOrbit();
+  lumismap::Vec3d ro,rd;
+  lumismap::pixelRay(cam,mapWidth/std::max(1.f,mapHeight),(x-mapLeft)/mapWidth,(y-mapTop)/mapHeight,ro,rd);
+  lumismap::Vec3d hitPoint{cam.tx,cam.ty,cam.tz};bool found=false;
+  for(double t=1;t<cam.distance*4+400&&!found;t+=std::max(.5,t*.01)){
+   const double px=ro.x+rd.x*t,py=ro.y+rd.y*t,pz=ro.z+rd.z*t;bool ok=false;
+   const float ground=mapMeshes.groundAt(px,pz,ok);
+   if(ok&&py<=ground){hitPoint={px,ground,pz};found=true;}
+  }
+  if(!found&&std::abs(rd.y)>1e-6){const double t=(cam.ty-ro.y)/rd.y;if(t>0)hitPoint={ro.x+rd.x*t,cam.ty,ro.z+rd.z*t};}
+  const double next=std::clamp(cam.distance*factor,6.,1400.),moved=1-next/cam.distance;
+  mapOrbitDistance=next;mapCamera.follow=false;
+  mapCamera.x=std::clamp(mapCamera.x+(hitPoint.x-cam.tx)*moved,-29999920.,29999920.);
+  mapCamera.z=std::clamp(mapCamera.z+(hitPoint.z-cam.tz)*moved,-29999920.,29999920.);
+  InvalidateRect(w,0,FALSE);return 0;
+ }
  const double dx=x-mapLeft-mapWidth*.5,dy=y-mapTop-mapHeight*.5;
  const double side=std::max(1.f,std::min(mapWidth,mapHeight));
  double u=dx/side,v=dy/side;
@@ -1685,7 +1951,7 @@ const wchar_t* accessTitle=L"LumisBot · 管理コンソール";
 #else
 const wchar_t* accessTitle=L"LumisBot · ログイン";
 #endif
-http=WinHttpOpen(L"LumisBot/0.3.30",WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,WINHTTP_NO_PROXY_NAME,WINHTTP_NO_PROXY_BYPASS,0);WinHttpSetTimeouts(http,8000,8000,12000,12000);
+http=WinHttpOpen(L"LumisBot/0.3.31",WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,WINHTTP_NO_PROXY_NAME,WINHTTP_NO_PROXY_BYPASS,0);WinHttpSetTimeouts(http,8000,8000,12000,12000);
 WNDCLASSEXW wc{};wc.cbSize=sizeof(wc);wc.hInstance=inst;wc.lpfnWndProc=wndproc;wc.lpszClassName=L"AsiraNative";wc.hCursor=LoadCursor(0,IDC_ARROW);wc.hIcon=wc.hIconSm=LoadIconW(inst,MAKEINTRESOURCEW(1));RegisterClassExW(&wc);hwnd=CreateWindowExW(WS_EX_ACCEPTFILES,wc.lpszClassName,accessTitle,WS_OVERLAPPEDWINDOW|WS_CLIPCHILDREN,CW_USEDEFAULT,CW_USEDEFAULT,1500,930,0,0,inst,0);ShowWindow(hwnd,show);UpdateWindow(hwnd);std::thread network(worker);MSG msg;while(GetMessageW(&msg,0,0,0)>0){if(editWnd&&msg.hwnd==editWnd&&msg.message==WM_KEYDOWN&&(msg.wParam==VK_ESCAPE&&!editComposing||msg.wParam==VK_RETURN&&!imeOwnsEnter(editWnd)&&(!(GetWindowLongPtrW(editWnd,GWL_STYLE)&ES_MULTILINE)||(GetAsyncKeyState(VK_CONTROL)&0x8000)))){bool send=editing.m=="HUDIGNGPT"&&msg.wParam==VK_RETURN;commitEdit();if(send)invoke(Hit{0,0,0,0,"aisend"});InvalidateRect(hwnd,0,FALSE);continue;}TranslateMessage(&msg);DispatchMessageW(&msg);}running=false;WinHttpCloseHandle(http);if(network.joinable())network.join();if(assistantThread.joinable())assistantThread.join();return 0;}
 
 

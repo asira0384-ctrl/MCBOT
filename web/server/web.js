@@ -269,7 +269,7 @@ class WebControl{
     if(route==='catalog'&&req.method==='GET'){this.json(res,200,{catalog:require('../../desktop/bridge/desktop-modules').catalog});return;}
     if(route==='state'&&req.method==='GET'){this.renew(req,res,session);this.json(res,200,{...this.snapshot(),combatCatalogReady:true,desktopModules:require('../../desktop/bridge/desktop-modules').snapshot(this.manager),xboxFriends:Object.fromEntries([...this.manager.names.keys()].map(id=>[id,this.manager.xboxFriends.snapshot(id)])),protocolSelections:Object.fromEntries([...this.manager.names.keys()].map(id=>[id,this.manager.store.bot(id).builderVersion||""])),builderStatus:Object.fromEntries([...this.manager.names.keys()].map(id=>[id,require('../../model/world/autobuilder/builder').status(id)])),csrf:session.csrf,profile:this.publicProfile(session),isOwner:(session.discordId||session.owner)===this.owner});return;}
     if(route==='module'&&req.method==='POST'){this.mutate(req,session);const data=await body(req,65536);const result=await this.once(req,session,()=>require('../../desktop/bridge/desktop-modules').apply(this,session,data),data);this.json(res,200,{...result,desktopModules:require('../../desktop/bridge/desktop-modules').snapshot(this.manager)});this.requestPump();return;}
-    if(!['map','maps','terrain-map','terrain-overview','help','friends','survey','stash-hunter','lumis-ai','lumis-knowledge','circle','inventory','equip','command','auth','logout','game-ai','ai-debug','restock','chat','accounts','account'].includes(route))throw fail(404,'デスクトップ操作がありません');
+    if(!['map','maps','terrain-map','terrain-overview','help','friends','survey','stash-hunter','scopes','lumis-ai','lumis-knowledge','circle','inventory','equip','command','auth','logout','game-ai','ai-debug','restock','chat','accounts','account'].includes(route))throw fail(404,'デスクトップ操作がありません');
     pathname='/api/'+route;
    }
    if(req.method==='GET'){
@@ -290,6 +290,10 @@ class WebControl{
       if(atlas.mapErrors){atlas.mapErrors.api++;atlas.lastApiError={at:Date.now(),status:error.status||500};}
       throw error;
      }
+    }
+    if(pathname==='/api/scopes'){
+     this.requireOwner(session);
+     this.json(res,200,require('../../model/world/survey/scopes').edit(this.manager.store,null,{action:'list'}));return;
     }
     if(pathname==='/api/survey'||pathname==='/api/stash-hunter'){
      const id=this.targets(url.searchParams.get('target'))[0];
@@ -359,6 +363,15 @@ class WebControl{
      emit('error','LumisAIの回答が中断されました');
     }finally{if(res.headersSent&&!res.destroyed)res.end();}
     return;
+   }
+   if(pathname==='/api/scopes'){
+    this.requireOwner(session);
+    const d=await body(req,8192);
+    const ids=this.targets(d.target);
+    if(ids.length!==1)throw fail(400,'Select one bot');
+    const bot=this.manager.worker(ids[0])?.bot;
+    const result=await this.once(req,session,()=>require('../../model/world/survey/scopes').edit(this.manager.store,bot,d),d);
+    this.json(res,200,result);this.requestPump();return;
    }
    if(pathname==='/api/survey'||pathname==='/api/stash-hunter'){
     this.requireOwner(session);

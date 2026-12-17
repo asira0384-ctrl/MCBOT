@@ -1,12 +1,12 @@
 'use strict';
 const fs=require('node:fs'),path=require('node:path'),zlib=require('node:zlib'),crypto=require('node:crypto');
 const {Vec3}=require('vec3');
-const {worldScopes,allowsColumn}=require('../../model/world/survey/scopes');
+const {worldScopes,allowsColumn,useStore}=require('../../model/world/survey/scopes');
 const keyName=s=>String(s??'').normalize('NFKC').trim().toLowerCase();
 const invisible=name=>!name||/^(air|cave_air|void_air|bedrock|unknown)$/.test(name);
 const worldKey=bot=>crypto.createHash('sha256').update(String(bot.config?.host||'').toLowerCase()+':'+(bot.config?.port||19132)).digest('hex').slice(0,20);
 class MapAtlas{
- constructor(manager){this.manager=manager;this.live=new WeakMap();this.mapErrors={decode:0,storedRead:0,save:0,api:0};this.dir=path.join(manager.store.dir,'maps');this.tiles=new Map();this.jobs=new Map();this.listeners=new Set();this.index={worlds:{}};this.indexDirty=false;this.revision=0;this.epoch=crypto.randomBytes(6).toString('hex');try{this.index=JSON.parse(fs.readFileSync(path.join(this.dir,'index.json')));}catch{}this.timer=setInterval(()=>this.process(),25);this.timer.unref?.();this.saveTimer=setInterval(()=>this.flushAsync(),2000);this.saveTimer.unref?.();}
+ constructor(manager){this.manager=manager;useStore(manager.store);this.live=new WeakMap();this.mapErrors={decode:0,storedRead:0,save:0,api:0};this.dir=path.join(manager.store.dir,'maps');this.tiles=new Map();this.jobs=new Map();this.listeners=new Set();this.index={worlds:{}};this.indexDirty=false;this.revision=0;this.epoch=crypto.randomBytes(6).toString('hex');try{this.index=JSON.parse(fs.readFileSync(path.join(this.dir,'index.json')));}catch{}this.timer=setInterval(()=>this.process(),25);this.timer.unref?.();this.saveTimer=setInterval(()=>this.flushAsync(),2000);this.saveTimer.unref?.();}
  configureRecording(env){
   this.recordingEnv=env;
   this.maxChunks=Math.max(1,Math.min(200000,Math.trunc(Number(env.LUMIS_MAP_MAX_CHUNKS)||10000)));
@@ -181,25 +181,33 @@ class MapAtlas{
  players(world,dimension,{ownOnly=false}={}){const names=new Map(),friendly=new Set([...(this.manager.names?.values()||[]),...(this.manager.store.data.friends||[]).map(p=>p.name||p)].map(n=>String(n).toLowerCase())),enemies=new Set((this.manager.store.data.enemies||[]).map(p=>String(p.name||p).toLowerCase()));
   const add=(b,a,own)=>{const n=String(a.name||''),key=n.toLowerCase();if(!n||!a.position||!own&&(names.get(key)?.own||(names.get(key)?.seen||0)>(a.seen||0)))return;const item=raw=>raw?{name:b.name(raw)||'',count:raw.count||0}:null;names.set(key,{name:n,seen:a.seen||Date.now(),position:{...a.position},id:own?a.id:undefined,yaw:own?Number(b.entity.yaw)||0:undefined,own,relation:friendly.has(key)?'friend':enemies.has(key)?'enemy':'neutral',mainhand:item(a.mainhand),offhand:item(a.offhand),armor:(a.armor||[null,null,null,null]).map(item)});};
   for(const w of this.manager.workers.values()){const b=w.bot;if(!b.connected||!b.entity?.position||worldKey(b)!==world||b.dimensionId!==dimension)continue;if(!ownOnly)for(const a of b.actors?.values()||[])if(a.player&&a.dimension===dimension)add(b,a,false);add(b,{name:b.username||b.config.name,id:w.id,position:b.entity.position,mainhand:b.items?.[b.quickBarSlot],offhand:b.offhand?.[0],armor:b.armor},true);}return [...names.values()];}
+ // Player markers: own bots always; other players only when they are inside an
+ // approved scope whose Map Players list names them.  Everything else is only
+ // counted (no names or positions) so Debug can explain why a marker is absent.
  visiblePlayers(world,dimension,scopes,now=Date.now()){
-  const result=this.players(world,dimension,{ownOnly:true});
+  const result=this.players(world,dimension,{ownOnly:true}).map(row=>({...row,dimension}));
   const seen=new Set(result.map(p=>keyName(p.name)));
   const friends=new Set((this.manager.store.data.friends||[]).map(p=>keyName(p.name||p)));
+  const hidden={notListed:0,outsideScope:0,stale:0,otherDimension:0,noPosition:0};
   for(const worker of this.manager.workers.values()){
    const bot=worker.bot;
    if(!bot.connected||bot.ended||bot.dimensionId!==dimension||worldKey(bot)!==world)continue;
    for(const actor of bot.actors?.values()||[]){
     const name=actor.name, id=keyName(name),p=actor.position;
-    if(!actor.player||actor.dimension!==dimension||!p||!name||seen.has(id)||
-     ![p.x,p.y,p.z].every(Number.isFinite)||!Number.isFinite(actor.seen)||now-actor.seen>15000||
-     !bot.players?.has(id)&&!(actor.uuid&&now-actor.seen<=5000))continue;
-    const scope=scopes.find(r=>p.x>=r.x1&&p.x<r.x2+1&&p.z>=r.z1&&p.z<r.z2+1&&
-     Array.isArray(r.players)&&r.players.some(value=>keyName(value)===id));
-    if(!scope)continue;
+    if(!actor.player||!name||seen.has(id))continue;
+    if(actor.dimension!==dimension){hidden.otherDimension++;continue;}
+    if(!p||![p.x,p.y,p.z].every(Number.isFinite)){hidden.noPosition++;continue;}
+    if(!Number.isFinite(actor.seen)||now-actor.seen>15000||
+     !bot.players?.has(id)&&!(actor.uuid&&now-actor.seen<=5000)){hidden.stale++;continue;}
+    const inside=scopes.filter(r=>p.x>=r.x1&&p.x<r.x2+1&&p.z>=r.z1&&p.z<r.z2+1);
+    if(!inside.length){hidden.outsideScope++;continue;}
+    if(!inside.some(r=>Array.isArray(r.players)&&r.players.some(value=>keyName(value)===id))){hidden.notListed++;continue;}
     seen.add(id);
-    result.push({name,position:{x:p.x,y:p.y,z:p.z},seen:actor.seen,botId:worker.id,own:false,relation:friends.has(id)?'friend':'neutral'});
+    result.push({name,position:{x:p.x,y:p.y,z:p.z},seen:actor.seen,botId:worker.id,own:false,dimension,
+     relation:friends.has(id)?'friend':'neutral'});
    }
   }
+  this.lastPlayerFilter={at:now,world,dimension,shown:result.length,own:result.filter(r=>r.own).length,hidden};
   return result;
  }
  project(t,y,slice){const cachekey=y+':'+slice;t.projections??={};if(t.projections[cachekey])return t.projections[cachekey];const cells=Array(256).fill(''),heights=Array(256).fill(null);for(const sy of Object.keys(t.sections).map(Number).sort((a,b)=>b-a)){if(sy*16>y||slice&&(y>>4)!==sy)continue;const values=this.decode(t.sections[sy]);for(let ly=Math.min(15,y-sy*16);ly>=0;ly--){if(slice&&sy*16+ly!==y)continue;for(let i=0;i<256;i++)if(!cells[i]&&!invisible(values[ly*256+i])){cells[i]=values[ly*256+i];heights[i]=sy*16+ly;}}}if(Object.keys(t.projections).length>=4)t.projections={};return t.projections[cachekey]={cells,heights};}

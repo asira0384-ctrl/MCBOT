@@ -93,8 +93,8 @@ const guides = [
   ja:'ゲーム内は「!ai 質問」、GUIはLumisAI HUDから質問します。操作の説明ができます。ゲーム内で使える利用者の範囲は管理者のAccess設定で決まります。',
   en:'Use !ai followed by a question in Minecraft, or open the LumisAI HUD. It explains controls. The owner’s Access setting controls which in-game users can ask questions.'},
  {keys:['許可範囲','許可されていません','survey_scopes','approval scope'],
-  ja:'探索先が管理者の許可範囲に含まれているか確認してください。RailwayのLUMIS_SURVEY_SCOPESにホスト、ポート、ディメンション、X/Zの範囲を設定します。',
-  en:'Verify that the destination is in an approved area. The administrator sets the host, port, dimension, and X/Z bounds in LUMIS_SURVEY_SCOPES on Railway.'},
+  ja:'探索先が管理者の許可範囲に含まれているか確認してください。所有者がWorld→StashHunterでFrom X/From Z/To X/To Zを入力し、Save Scopeで登録します（Botが接続中のサーバーとディメンションに保存）。従来のLUMIS_SURVEY_SCOPESも引き続き有効です。',
+  en:'Verify that the destination is in an approved area. The owner enters From X/From Z/To X/To Z in World > StashHunter and presses Save Scope (saved for the server and dimension the bot is in). The legacy LUMIS_SURVEY_SCOPES variable still works.'},
  {keys:['csrf','認証状態','401','ログインエラー'],
   ja:'認証エラーの場合は、現在のサーバーURLを確認し、GUIを開き直して認証してください。アカウント情報やトークンをチャットに貼らず、失敗した操作とエラー文を確認してください。',
   en:'For an authentication error, verify the server URL and sign in again in the GUI. Keep account credentials and tokens out of chat.'}

@@ -15,9 +15,9 @@ function view(atlas, query, env) {
  const radius = Number(query.get('radius') || 1);
  const worldInfo = atlas.index.worlds[world];
  if (!/^[a-f0-9]{20}$/.test(world) || !worldInfo || ![0, 1, 2].includes(dimension) ||
-  ![cx, cz, radius].every(Number.isInteger) || Math.abs(cx) > 1875000 || Math.abs(cz) > 1875000 || radius < 0 || radius > 3)
+  ![cx, cz, radius].every(Number.isInteger) || Math.abs(cx) > 1875000 || Math.abs(cz) > 1875000 || radius < 0 || radius > 6)
   throw invalid();
- const revisions = (query.get('rev') || '').split('.').slice(0, 49);
+ const revisions = (query.get('rev') || '').split('.').slice(0, (2 * radius + 1) ** 2);
  const same = query.get('epoch') === atlas.epoch;
  const dimensionBounds = bounds(dimension);
  const scopes = worldScopes(env, worldInfo, dimension);
@@ -31,7 +31,8 @@ function view(atlas, query, env) {
  const observer=atlas.liveObserver?.(world,dimension,Number(query.get('bot')));
  result.status={liveChunks:0,archivedChunks:0,visiblePlayers:result.players.filter(row=>!row.own).length,
   scopeConfigured:scopes.length>0,packets:observer?.terrainPackets||0,decodeFailures:observer?.terrainDecodeErrors||0,
-  lastTerrainUpdateAt:observer?.lastTerrainUpdateAt??null,archiveReadFailures:0,pending:0,liveBot:!!observer};
+  lastTerrainUpdateAt:observer?.lastTerrainUpdateAt??null,archiveReadFailures:0,pending:0,liveBot:!!observer,
+  playerFilter:atlas.lastPlayerFilter?.world===world&&atlas.lastPlayerFilter?.dimension===dimension?atlas.lastPlayerFilter.hidden:null};
  const work=[];
  for(let z=cz-radius;z<=cz+radius;z++)for(let x=cx-radius;x<=cx+radius;x++){
   const index=result.revisions.length;
@@ -48,7 +49,7 @@ function view(atlas, query, env) {
  work.sort((a,b)=>(Math.abs(a.x-cx)+Math.abs(a.z-cz))-(Math.abs(b.x-cx)+Math.abs(b.z-cz)));
  let changedTiles=0,encodedLive=0;
  for(const {x,z,index,eligible,allowed,live,version} of work){
-  if((live||eligible)&&changedTiles>=8||live&&encodedLive>=2){
+  if((live||eligible)&&changedTiles>=(radius>3?12:8)||live&&encodedLive>=2){
    result.status.pending++;result.revisions[index]=same?revisions[index]||'':'';
    continue;
   }
