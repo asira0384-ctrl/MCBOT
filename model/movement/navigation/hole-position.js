@@ -74,8 +74,15 @@ class HolePosition{
   this.lastImpulse=impulse;
   const threatened=(tacticalTrigger(s.TacticalStep,'DamageTrigger')&&now-(this.hitAt||0)<1200)||
       (tacticalTrigger(s.TacticalStep,'KnockbackTrigger')&&now-(this.knockbackAt||0)<1200);
-  const unavailable=b.settling||now<(r.travel.blockFlightUntil||0)||r.paused||r.travel.route||r.travel.flight||r.travel.embed||r.pendingMove||b.pilotApply||b.handUse||b.actionHandBusy||b.urgentOffhandPending||!b.entity.onGround&&!this.plan||b.collisionState?.held;
-  if(unavailable){this.plan=null;this.release();this.status={phase:'waiting',reason:'movement_or_hand_busy'};return false;}
+  const unavailable=b.settling||now<(r.travel.blockFlightUntil||0)||r.paused||r.travel.route||r.travel.flight||r.travel.embed||r.pendingMove||b.pilotApply||!b.entity.onGround&&!this.plan||b.collisionState?.held;
+  if(unavailable){this.plan=null;this.release();this.status={phase:'waiting',reason:'movement_busy'};return false;}
+  // v0.3.33: a busy hand (CA/KA lease, item use, offhand swap) used to release
+  // positioning every time CrystalAura held its lease (~10 times a second), so
+  // chase and WallHold/AutoHole took turns driving: forward/back oscillation.
+  // Movement is world-space and driveStep does not turn while the hand is busy,
+  // so ownership now stays with whoever had it; only new plans wait.
+  const handBusy=!!(b.handUse||b.actionHandBusy||b.urgentOffhandPending);
+  if(handBusy&&!this.ownsInput&&!this.plan){this.status={phase:'waiting',reason:'hand_busy'};return false;}
   if(pursue&&!threatened){
    this.cancel();
    this.status={phase:'released',reason:'combat_pursuit'};
@@ -85,7 +92,7 @@ class HolePosition{
       !s[this.plan.feature]?.enabled||from.distanceTo(this.plan.goal)>this.plan.range||
       !hardHole(b,this.plan.goal.floored()))){this.plan=null;this.release();}
   const inHole=hardHole(b,cell), tactical=s.TacticalStep, autoHole=s.AutoHole;
-  if(!this.plan&&now>=this.nextPlanAt&&(tactical?.enabled&&enemy||autoHole?.enabled&&!inHole)){
+  if(!this.plan&&!handBusy&&now>=this.nextPlanAt&&(tactical?.enabled&&enemy||autoHole?.enabled&&!inHole)){
    this.nextPlanAt=now+Math.max(350,tactical?.Cooldown??500);
    const escape=tactical?.Mode==='Escape'||tactical?.Mode==='Smart'&&threatened;
    const allowed=enemy&&tactical?.enabled&&(escape||!inHole||!r.chainHold?.(enemy))&&(tactical.Mode!=='Escape'||threatened||!inHole);

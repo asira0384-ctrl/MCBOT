@@ -32,7 +32,10 @@ test('per-actor terrain proof can recognize an eye-offset fork without changing 
  c.emit('add_player',{runtime_id:31n,username:'Feet',position:{x:5.5,y:63.45,z:.5}});assert.equal(b.actors.get('31').position.y,63.45);
 });
 test('KA selects and settles a sword before attacking while CA continues its place/break cycle',async t=>{
- const {b,c,r,item,enemy}=fixture(t,{killaura:true,crystalaura:true,crystalPredict:0});b.items[0]=item('netherite_sword');b.items[6]={...item('end_crystal'),count:64};
+ // Exact legacy order is asserted; Instant Replace (v0.3.32) is covered in v032-crystalaura.test.js.
+ // This mock never sends hurt notifications and melees every 80 ms, so the v0.3.33
+ // invulnerability gate is disabled here; the gate is covered in v033-movement-ka.test.js.
+ const {b,c,r,item,enemy}=fixture(t,{killaura:true,crystalaura:true,crystalPredict:0,crystalInstantReplace:false,kaIgnoreIframes:true});b.items[0]=item('netherite_sword');b.items[6]={...item('end_crystal'),count:64};
  const trace=[],queue=c.queue;let selected=-1,selectedAt=0,nextId=100n;
  c.queue=(name,p)=>{queue(name,p);if(name==='mob_equipment'){selected=p.selected_slot;selectedAt=Date.now();}if(name!=='inventory_transaction')return;const tx=p.transaction,d=tx.transaction_data;
   if(tx.transaction_type==='item_use_on_entity'){

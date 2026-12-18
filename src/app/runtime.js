@@ -44,6 +44,7 @@ const defaults = {
   flightClearance: 1,
   straightTimer: .24,
   crystalPredict: 10,
+  crystalInstantReplace: true,
   crystalPlaceRange: 8,
   crystalSwap: 'Silent',
   crystalSync: 'Off',
@@ -71,6 +72,8 @@ class Runtime {
     this.manager = worker.manager;
     this.config = worker.state.runtime = Object.assign({}, defaults, worker.state.runtime);
     this.travel = new Travel(this);
+    // Movement counters for Export Debug (why it stopped, goal, replans, stuck).
+    this.movementDebug = {collisions:0,standoff:null};
     this.safety = new(require('../../model/movement/navigation/safety').WaterSafety)(this);
     this.busy = false;
     this.paused = !!worker.state.runtimePaused;
@@ -188,6 +191,10 @@ class Runtime {
         this.noticeOnce('戦闘中のAntiを維持し、受信した足場と追尾経路を再確認中', false);
       } else {
         this.burrowBlockedUntil = Date.now() + 3000;
+        // v0.3.33: `b` was undefined here. The ReferenceError reached the bot
+        // 'error' handler, which stops the worker ("b is not defined").
+        const b=this.bot;
+        (this.movementDebug??={collisions:0,standoff:null}).collisions++;
         if(!b.connected||b.dead||b.ended||!b.entity)return;
     if(b.settling&&!this.travel.embed&&!this.travel.floorEscape){if(require('../bedrock/positions').grounding(b,'motion').support)b.settling=false;else{this.holePosition?.cancel();return;}}
     this.travel.recoverAnti?.(!this.paused);
@@ -527,6 +534,7 @@ class Runtime {
     if (positionEnabled&&!healing&&!this.followingOwnsMovement()&&!this.paOwnsHand(enemy)) {
       const pursue=!!enemy&&this.canFight()&&!this.meleeMayReach(enemy)&&!this.holdCombatHole(enemy);
       if(this.holePosition.motion(enemy,{pursue})){
+        this.noteMovementOwner('position');
         if(enemy&&!this.combatBusy&&this.canFight()&&!this.holePosition.plan&&!this.postPlaceMode())this.meleeTick(enemy);
         return;
       }
@@ -575,14 +583,42 @@ class Runtime {
     else if (this.travel.following) this.travel.stopFollowing();
   }
 
+  // Export Debug: who drives movement, and how often ownership flips (a flip
+  // every few ticks is the forward/back oscillation signature).
+  noteMovementOwner(owner){
+    const md=this.movementDebug??={collisions:0,standoff:null};
+    const now=Date.now();
+    if(md.owner!==owner){
+      if(md.owner){md.ownerSwitches=(md.ownerSwitches||0)+1;(md.recentSwitches??=[]).push(now);}
+      md.owner=owner;md.ownerSince=now;
+    }
+    if(md.recentSwitches)md.recentSwitches=md.recentSwitches.filter(t=>now-t<5000);
+  }
   updateCombatChase(enemy){
+    this.noteMovementOwner('chase');
     if(this.holdCombatHole(enemy)){
       this.travel.stopFollowing();
       this.travel.recordMovement?.('hold', 'reachable_from_hole',enemy.position);
       return;
     }
-    const stopRadius=this.meleeMayReach(enemy)?this.config.range*.8:.7;
-    this.travel.follow(enemy.position,this.config.chaseSpeed,'chase',stopRadius);
+    // Standoff distance. Previously 0.7 blocks whenever melee could not reach,
+    // which walked the bot into CrystalAura's 3-block self-safety zone (no base
+    // could be used) and, when sight/reach toggled, made it walk in and out.
+    const ka=this.meleeMayReach(enemy),ca=!!this.config.crystalaura&&!!this.bot.find?.('end_crystal');
+    const caStandoff=Math.min(4,Math.max(3.4,(this.config.crystalPlaceRange??6)-2));
+    const desired=ka?this.config.range*.8:ca?caStandoff:.7;
+    const distance=this.bot.entity.position.distanceTo(enemy.position);
+    const md=this.movementDebug??={collisions:0,standoff:null};
+    const held=md.standoff?.holding&&this.movementDebug.standoff.target===String(enemy.id);
+    // Hysteresis: once in position, resume only after the target moves 1 block further away.
+    const resume=desired+(desired>.7?1:.3);
+    md.standoff={target:String(enemy.id),desired:+desired.toFixed(2),distance:+distance.toFixed(2),holding:distance<=(held?resume:desired),by:ka?'killaura':ca?'crystalaura':'none'};
+    if(held&&distance<=resume){
+      this.travel.stopFollowing();
+      this.travel.recordMovement?.('hold','standoff_hysteresis',enemy.position);
+      return;
+    }
+    this.travel.follow(enemy.position,this.config.chaseSpeed,'chase',desired);
   }
 
   wakeEquipment() {

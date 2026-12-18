@@ -137,7 +137,7 @@ class Chain {
     if(trigger.friendly.some(n=>n>4))return reject('friendly_damage');
     const missing=Number(!trigger.actor)+Number(!!payload&&!payload.actor);
     if(missing>stock)return reject('stock');
-    const metrics=estimate(trigger.damage+(payload?.damage||0),trigger.self+(payload?.self||0),
+    let metrics=estimate(trigger.damage+(payload?.damage||0),trigger.self+(payload?.self||0),
       ctx.protection,hole,enemy);
     if(!metrics.damage)return reject('blast_occluded');
     if(raisedPayload(enemy,(payload||trigger).point,ctx.targetHole))return reject('above_exposed_target');
@@ -157,8 +157,44 @@ class Chain {
         return reject('crystal_overlap');
       if(!linked(b,c,u,v))return reject('link_occluded');
     } else if(u.distanceTo(enemy.position)>4)return reject('direct_distance');
-    if(actors.some(a=>crystal(a)&&a!==trigger.actor&&a!==payload?.actor&&
-      (linked(b,c,u,a.position)||v&&linked(b,c,v,a.position))))return reject('other_linked_crystal');
+    // Other live crystals linked to this detonation explode with it. v0.3.33:
+    // these used to reject every candidate, so crystals left over from an
+    // aborted pair (enemy moved) blocked both Chain and normal CA until the
+    // enemy moved again (2.5 s stalls). Now the whole linked group is
+    // evaluated: every member must be a scored live crystal, and the summed
+    // self/friendly damage must stay inside the limits.
+    let group=null;
+    if(!(ctx.allowGroups&&!payload&&trigger.actor)){
+      if(actors.some(a=>crystal(a)&&a!==trigger.actor&&a!==payload?.actor&&
+        (linked(b,c,u,a.position)||v&&linked(b,c,v,a.position))))return reject('other_linked_crystal');
+    }else{
+      const lc=ctx.linkCache??=new Map(),link2=(s,a)=>{const k=`${s.x},${s.y},${s.z}|${a.id}`;if(!lc.has(k))lc.set(k,linked(b,c,s,a.position));return lc.get(k);};
+      const members=[],seeds=[u];
+      let grew=true;
+      while(grew){
+        grew=false;
+        for(const a of actors){
+          if(!crystal(a)||a===trigger.actor||a===payload?.actor||members.includes(a))continue;
+          if(seeds.some(s=>link2(s,a))){members.push(a);seeds.push(a.position);grew=true;}
+        }
+      }
+      if(members.length){
+        // A linked group is a chain detonation: the Chain trigger range applies.
+        if(u.distanceTo(b.entity.position)>c.chainTriggerRange)return reject('trigger_range');
+        // Members are scored like any node (refresh() has no node list).
+        const nodes=members.map(a=>ctx.nodes?.find(n=>n.actor===a)||
+          (a.position.distanceTo(enemy.position)<=12?this.score({point:a.position,actor:a,hit:false},enemy,ctx.future,ctx.allies):null));
+        if(nodes.some(n=>!n||!Array.isArray(n.friendly)))return reject('other_linked_crystal');
+        const damage=trigger.damage+nodes.reduce((s,n)=>s+(n.damage||0),0);
+        const self=trigger.self+nodes.reduce((s,n)=>s+(n.self||0),0);
+        const friendly=trigger.friendly.map((f,i)=>f+nodes.reduce((s,n)=>s+(n.friendly[i]||0),0));
+        metrics=estimate(damage,self,ctx.protection,hole,enemy);
+        if(metrics.self>c.maxMyChainDamage)return reject('linked_self_limit');
+        if(friendly.some(n=>n>4))return reject('linked_friendly');
+        if(metrics.self>=metrics.damage)return reject('linked_not_worth');
+        group=members.map(a=>String(a.id));
+      }
+    }
     // Time and distance costs must use the same scale as mitigated damage.
     const cost=(missing*(1+(b.rttMs||50)/100)+(missing===2&&!c.chainFastPlace?
       (c.crystalPlaceDelay??50)/25+2:0)+link*.45)*ctx.protection.target.multiplier;
@@ -179,7 +215,7 @@ class Chain {
           (missing+1)*(c.rotateDelayCA||0)+(missing===2&&!c.chainFastPlace?(c.crystalPlaceDelay||0):0)};
       else trigger.direct={score};
     }
-    return {remote,kind:payload?'chain':'direct',...metrics,protection:ctx.protection,cost,score,trigger,payload,missing,link,hole};
+    return {remote,kind:payload?'chain':'direct',...metrics,protection:ctx.protection,cost,score,trigger,payload,missing,link,hole,linkedGroup:group};
   }
   actors(){
     const actors=inWorld(this.b);
@@ -191,7 +227,7 @@ class Chain {
     const {stack,count}=availableStock(b);
     return {enemy,c,actors,stack,protection:profiles(b,enemy,now),stock:Math.max(0,count-this.ca.pipeline.stockHeld(this)),
       allies:actors.filter(a=>a.player&&friend(this.r,a.name)),future:this.forecast(enemy,now),
-      hole:hardHole(b,b.entity.position.floored()),targetHole:hardHole(b,enemy.position.floored())};
+      hole:hardHole(b,b.entity.position.floored()),targetHole:hardHole(b,enemy.position.floored()),allowGroups:!!this.groupMode};
   }
   choose(enemy,now=Date.now()) {
     const ctx=this.context(enemy,now),{actors,c,stock,allies,future}=ctx,b=this.b;
@@ -252,6 +288,7 @@ class Chain {
     for(const n of nodes){
       n.range=n.point.distanceTo(me);n.pairs={};this.score(n,enemy,future,allies);
     }
+    ctx.nodes=nodes;
     let best=null,direct=null,pair=null;
     for(const a of nodes){
       const solo=this.evaluate(a,null,ctx);
@@ -283,6 +320,7 @@ class Chain {
     if(!plan||plan.target!==String(enemy.id)||plan.generation!==b.worldGeneration||
       plan.dimension!==b.dimensionId||plan.origin.distanceTo(enemy.position)>.45)return;
     const ctx=this.context(enemy,now);
+    if(plan.linkedGroup?.length)ctx.allowGroups=true;
     const update=node=>{
       const actor=match(ctx.actors,node.point);
       if(!actor&&(node.actor||!node.q||!vacant(b,ctx.c,node.q,ctx.actors)))return;
@@ -394,7 +432,7 @@ class Chain {
         if(c.chain===false&&plan.payload)break;
         if(this.ca.pipeline.pauseRemote>Date.now()&&node.point.distanceTo(b.entity.position)>(c.crystalBreakRange??c.blockReach??5))break;
         if(!this.live(enemy,signal))break;
-        await ca.rotate(b,node.point,false,false,signal);
+        await ca.rotate(b,node.point,false,false,signal,require('./combat').blockBox(node.q));
         const current=this.live(enemy,signal),base=b.blockAt(node.q);
         if(!current||!this.refresh(plan,current,Date.now())||!baseName(base)||
           !valid(b,lease)||
@@ -458,7 +496,7 @@ class Chain {
     const lease=hand.claim(b,'crystal-break');
     try{
       restoreSword(this.r,enemy);
-      await ca.rotate(b,aim(plan.trigger.point),false,false,signal);
+      await ca.rotate(b,aim(plan.trigger.point),false,false,signal,require('./combat').crystalBox(plan.trigger.point));
       const current=this.live(enemy,signal);
       if(!current||!this.refresh(plan,current,Date.now())||plan.missing)return false;
       const a=plan.trigger.actor;
@@ -485,9 +523,30 @@ class Chain {
       if(this.strike||this.sent.size)return false;
       // Only delegate support creation when there is no live crystal or
       // evaluated alternative that could bypass the pair safety check.
+      // No Chain/direct plan and no live crystal nearby: return to normal CA
+      // (null). With live crystals present, normal CA must not detonate one
+      // half of a pair or a crystal kept back by a failed-link cooldown.
+      // Stranded crystals (an aborted pair, or a link the server did not
+      // relay) used to block Chain and normal CA until the enemy moved. Try
+      // once per 150 ms to detonate a live crystal together with everything
+      // linked to it, with the summed self/friendly damage checked.
+      if(Date.now()>=(this.groupTryAt||0)&&inWorld(this.b).some(a=>crystal(a)&&a.position.distanceTo(current.position)<=8)){
+        this.groupTryAt=Date.now()+150;
+        const reasons=this.debug.reasons;
+        this.groupMode=true;
+        let groupPlan=null;
+        try{groupPlan=this.choose(current);}finally{this.groupMode=false;}
+        if(groupPlan&&!groupPlan.missing&&groupPlan.kind==='direct'&&groupPlan.linkedGroup?.length){
+          this.debug.fallback='linked_group';this.groupDetonations=(this.groupDetonations||0)+1;
+          this.plan=groupPlan;
+          return this.detonate(groupPlan,current,signal);
+        }
+        if(this.debug.reasons&&reasons&&this.debug.phase==='no_viable_plan')this.debug.groupReasons=this.debug.reasons;
+      }
       if(!inWorld(this.b).some(a=>crystal(a)&&a.position.distanceTo(current.position)<=8)&&
          current.position.distanceTo(this.b.entity.position)<=(this.r.config.crystalPlaceRange??6)+4 &&
-         !this.debug.reasons?.self_limit&&!this.debug.reasons?.friendly_damage)return null;
+         !this.debug.reasons?.self_limit&&!this.debug.reasons?.friendly_damage){this.debug.fallback='normal_ca';return null;}
+      this.debug.fallback=this.debug.reasons?.self_limit||this.debug.reasons?.friendly_damage?'blocked_safety_limit':'blocked_live_crystals';
       this.ca.state='CA: 攻撃候補なし（Debugのreasonsを参照）';
       return false;
     }

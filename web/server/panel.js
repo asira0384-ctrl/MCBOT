@@ -66,7 +66,7 @@ class ControlPanel{
   speed:['飛行速度（ブロック/秒）',[['horizontal','横の速度',c.flyHorizontal*20],['vertical','上下の速度',c.flyVertical*20]]],
   'enemy-add':['敵を登録',[['name','敵のゲーマータグ','']]],'enemy-remove':['敵を解除',[['name','敵のゲーマータグ','']]],
   'admin-add':['ゲーム内管理者を登録',[['name','ゲーマータグ',''],['xuid','XUID（一覧から取得できる時は空欄）','',false]]],'admin-remove':['管理者を解除',[['name','ゲーマータグ','']]],
-  timer:['直進Timer',[['value','追加倍率（0.24=24%加速、0でOFF）',c.straightTimer??.24]]],predict:['Crystal ID予測',[['value','送る候補数（0〜10、0でOFF）',c.crystalPredict??10]]],
+  timer:['直進Timer',[['value','追加倍率（0.24=24%加速、0でOFF）',c.straightTimer??.24]]],predict:['Crystal ID予測',[['value','予測するIDの幅（0〜10、0でOFF。未確認IDへは送信しません）',c.crystalPredict??10]]],
   autolog:['切断する体力',[['hearts','何ハート以下で切断するか',c.logHearts]]],heal:['回復する体力',[['hearts','何ハート未満で食べるか',c.healHearts]]],depth:['AntiCrystal',[['depth','埋まる深さ（ブロック）',c.burrowDepth]]],
   chunks:['採掘チャンクと床',[['x1','始点チャンクX','0'],['z1','始点チャンクZ','0'],['x2','終点チャンクX','0'],['z2','終点チャンクZ','0'],['floor','残す床Y','64']]],
   area:['整地の範囲と床',[['x1','始点X',''],['z1','始点Z',''],['x2','終点X',''],['z2','終点Z',''],['floor','残す床のY','64']]],falllimit:['落下して降りる上限',[['limit','ブロック数（0〜384、初期64）',this.manager.store.bot(this.ids(s)[0]).maxDrop??64]]],scaffold:['足場を指定',[['block','ブロック名（例: cobblestone）','cobblestone']]]};

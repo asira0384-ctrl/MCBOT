@@ -76,7 +76,7 @@ test('Cover between actors prevents Chain; no remote ID attack',async t=>{
   await tick();assert(!events().includes('hit5'));
 });
 test('Chain off keeps legacy CA and returns to sword',async t=>{
-  const {tick,events,b,spawn}=scene(t,{chain:false});
+  const {tick,events,b,spawn}=scene(t,{chain:false,crystalInstantReplace:false});
   await tick();assert.equal(b.quickBarSlot,0);assert.equal(events().length,1);
   spawn(3);await tick();assert.equal(events().at(-1),'hit3');
 });
@@ -236,7 +236,9 @@ test('PostDelay defers KA without holding the hand; ChainKAFirst waits for the d
   assert.deepEqual(events(),['place5','place3','hit10','hit3']);
 });
 test('KA continues while two crystal spawns are delayed, and cancels on target loss',async t=>{
-  const {r,enemy,events,b,signal}=scene(t,{crystalSync:'PostPlace',crystalPostDelay:0});
+  // Back-to-back melee without any hurt notification: the v0.3.33 invulnerability
+  // gate is disabled so this keeps testing KA/CA coexistence only.
+  const {r,enemy,events,b,signal}=scene(t,{crystalSync:'PostPlace',crystalPostDelay:0,kaIgnoreIframes:true});
   await r.combat(enemy,signal);await r.combat(enemy,signal);
   assert.deepEqual(events(),['place5','place3','hit10','hit10']);
   b.actors.delete('10');await r.combat(enemy,signal);
@@ -284,7 +286,7 @@ test('Observed armor, active resistance and absorption affect damage; unknowns a
   assert.equal(ca.chain.choose(enemy),null);
 });
 test('Normal CA rechecks break range after rotate, then deduplicates the same live actor',async t=>{
-  const {ca,b,tick,spawn,events}=scene(t,{chain:false});
+  const {ca,b,tick,spawn,events}=scene(t,{chain:false,crystalInstantReplace:false});
   spawn(3);ca.rotate=async()=>{b.actors.get('3').position.x=15;};
   await tick();assert.deepEqual(events(),[]);
   ca.rotate=async()=>{};spawn(3);
@@ -383,4 +385,17 @@ test('Real Runtime receives reversed Bedrock spawn notices, attacks the trigger 
   assert.deepEqual(events(),['hit3']);
   c.emit('remove_entity',{entity_id_self:3n});
   r.config.crystalaura=false;
+});
+test('v0.3.33: stranded linked crystals are detonated as one checked group instead of blocking Chain and CA',async t=>{
+  // Three live crystals that are all linked: every pair and every direct
+  // detonation has another linked crystal, which used to reject everything
+  // (no plan, no fallback to normal CA) until the enemy moved.
+  const {b,ca,tick,spawn,events,block}=scene(t,{killaura:false});
+  block(5,63,2);spawn(3,931);spawn(5,932);
+  b.actors.set('933',{id:933n,name:'minecraft:end_crystal',dimension:b.dimensionId,position:new Vec3(5.5,64,2.5)});
+  b.items[6]={...b.items[6],count:0};b.items[6]=null; // no stock: only live crystals can be used
+  await tick();await tick();
+  assert(events().includes('hit931'),JSON.stringify({events:events(),debug:ca.chain.debug?.fallback,reasons:ca.chain.debug?.reasons}));
+  assert.equal(ca.chain.groupDetonations,1);
+  assert.equal(ca.chain.debug.fallback,'linked_group');
 });

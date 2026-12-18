@@ -53,6 +53,38 @@ module.exports = {
       return false;
     }
     if (Date.now() - this.lastAttack < (this.config.attackDelay ?? 100)) return false;
+    // Invulnerability window: after a server-confirmed hit the target ignores
+    // equal-damage hits for 10 ticks (500 ms). Sending into that window was
+    // ~87% of KA traffic in the field Debug (expired / no_matching_notification)
+    // and kept the hand lease busy, delaying CrystalAura. Earliest useful send:
+    // hurt received + 500 ms - round trip.
+    // combatResponseMs over-estimates the wire RTT (it includes server tick
+    // processing), so the margin self-calibrates from the outcome of the
+    // previous gated send: ignored -> wait longer, confirmed -> a little shorter.
+    if (this.config.kaIgnoreIframes !== true) {
+      const id = String(enemy.id), hurt = this.crystals?.obs?.lastHurt?.get(id), now = Date.now();
+      const rtt = Math.min(400, b.combatResponseMs || b.rttMs || 150);
+      const st = this.kaIframe ??= { margin: 40, skips: 0, ignored: 0, confirmed: 0, last: null };
+      const last = st.last;
+      if (last && last.id === id && last.sinceHurt < 650) {
+        if (hurt && hurt > last.at) { st.confirmed++; st.margin = Math.max(0, st.margin - 5); st.last = null; }
+        else if (now - last.at > rtt * 2 + 150) { st.ignored++; st.margin = Math.min(250, st.margin + 30); st.last = null; }
+      }
+      const wait = Math.max(0, 500 - rtt + st.margin);
+      // A hit still in flight: a second send before its hurt notification lands
+      // inside the same invulnerability window on the server.
+      if (st.sentAt && st.sentId === id && !(hurt > st.sentAt) && now - st.sentAt < rtt + 80) {
+        st.inflight = (st.inflight || 0) + 1;
+        this.meleeState = '攻撃の確認待ち（無敵時間対策）';
+        return false;
+      }
+      if (hurt && now - hurt < wait) {
+        st.skips++;
+        this.meleeState = '無敵時間中（被弾確認の直後）';
+        return false;
+      }
+      st.pending = { id, sinceHurt: hurt ? now - hurt : Infinity };
+    }
     const sword = this.combatSword();
     if (!sword || require('../../inventory/items/inventory').touches(b, sword.slot) || require('../../inventory/items/inventory').touches(b, b.quickBarSlot) || sword.slot >= 9 && b.pendingStackRequest) {
       this.meleeState = '剣の装填・サーバー確認待ち';
@@ -90,6 +122,7 @@ module.exports = {
       }
       if (b.attack(current) === false) return false;
       this.crystals?.obs?.send('ka',{id:String(current.id),slot:b.quickBarSlot});
+      if (this.kaIframe?.pending?.id === String(current.id)) { this.kaIframe.last = { ...this.kaIframe.pending, at: Date.now() }; this.kaIframe.sentAt = Date.now(); this.kaIframe.sentId = String(current.id); this.kaIframe.pending = null; }
       this.lastAttack = Date.now();
       this.attacks++;
       this.meleeState = '剣の選択後に攻撃要求を送信';

@@ -40,6 +40,21 @@ class Travel{
  glide(on){if(this.bot.gliding===on)return;this.bot.gliding=on;require('../../../src/bedrock/session').action(this.bot,on?'start_glide':'stop_glide');}
  cancel(land=true,{preserveAnti=false}={}){if(this.elytra)require('../../world/survey/elytra').requestLanding(this,'移動操作による停止');if(this.surveyFlight)require('../../world/survey/flight').finish(this,'別の移動操作で停止');this.groundPlan=null;this.floorEscape=null;this.bot.straightTimerActive=false;this.stopFollowing();this.bot.clearControlStates?.();this.bot.controlState.forward=false;this.route=null;if(!preserveAnti)this.unbury();this.waiting='';if(this.flight&&land){const floor=landingFloor(this.bot,this.bot.entity.position,16);if(floor){this.flight={goal:floor,landing:true};this.waiting='着地中';return;}this.flight={goal:this.bot.entity.position.clone(),paused:true};this.waiting='着地点が未受信・飛行待機';return;}this.flight=null;if(this.bot.gliding)this.glide(false);}
  rollback(){
+  const stats=this.stats??={replans:0,emptyPlans:0,backoffSkips:0,stuck:0,corrections:0,correctionAvoided:0,lastReplanAt:0,lastEmptyAt:0};
+  stats.corrections++;
+  // Forward/back loop: the server keeps correcting the same step, and the
+  // planner chose that step again. After two corrections near the same place
+  // within 8 s, avoid the last attempted step for 15 s.
+  {
+   const now=Date.now(),here=this.bot.entity?.position;
+   this.correctionSpots=(this.correctionSpots||[]).filter(c=>now-c.at<8000);
+   if(here){
+    const near=this.correctionSpots.filter(c=>c.position.distanceTo(here)<=1.5).length;
+    this.correctionSpots.push({at:now,position:here.clone()});
+    const step=this.lastStep;
+    if(near>=1&&step&&now-step.at<3000&&step.dimension===this.bot.dimensionId){this.failedStep(step.from,step.to,'同じ区間で位置補正が繰り返されたため回避',15000);stats.correctionAvoided++;this.lastStep=null;}
+   }
+  }
   if(this.elytra)require('../../world/survey/elytra').finish(this,'位置補正を受信');
   if(this.surveyFlight)require('../../world/survey/flight').finish(this,'位置補正を受信');
   this.bot.desiredMoveWorld=null;
@@ -125,6 +140,16 @@ class Travel{
   const goalMoved=!!f.plannedGoal&&f.plannedGoal.distanceTo(destination)>.65;
   const routeChanged=!f.path?.length&&(goalMoved||f.plannedWorld!==world);
   if(routeChanged&&Date.now()-(f.plannedAt||0)>=100)f.plannedAt=0;
+  const stats=this.stats??={replans:0,emptyPlans:0,backoffSkips:0,stuck:0,corrections:0,correctionAvoided:0,lastReplanAt:0,lastEmptyAt:0};
+  // A target that keeps moving re-triggers planning every 100 ms; when no route
+  // exists that used to run A* continuously. Back off after empty results
+  // (150 ms doubling to 2 s) unless the goal moved more than 2 blocks.
+  if((!f.plannedAt||Date.now()-f.plannedAt>1000&&b.entity.onGround!==false)&&f.emptyPlans&&Date.now()<(f.nextPlanAt||0)&&
+     !(f.emptyGoal&&f.emptyGoal.distanceTo(destination)>2)){
+   stats.backoffSkips++;
+   b.clearControlStates();b.desiredMoveSpeed=undefined;b.desiredMoveWorld=null;
+   this.waiting='経路なし・再計算を待機中';this.recordMovement('wait','replan_backoff',destination);return false;
+  }
   if(!f.plannedAt||Date.now()-f.plannedAt>1000&&b.entity.onGround!==false){
    const nav=require('./navigation'),options={stopRadius:Math.max(.7,stopRadius-.6),jumpGaps:false,limit:260,radius:32,maxDrop:this.dropLimit(),blocked:(a,c)=>this.edgeBlocked(a,c)};
    if(kind==='circle'){
@@ -138,15 +163,19 @@ class Travel{
      }).catch(error=>{if(!controller.signal.aborted)this.waiting=error.message;}).finally(()=>{if(this.circleSearch===controller)this.circleSearch=null;});
     }
    }else{f.path=nav.groundPath(b,pose,destination,options);
-     f.plannedAt=Date.now();f.plannedWorld=world;f.plannedGoal=destination.clone();}
+     f.plannedAt=Date.now();f.plannedWorld=world;f.plannedGoal=destination.clone();
+     stats.replans++;stats.lastReplanAt=f.plannedAt;
+     if(!f.path?.length){f.emptyPlans=(f.emptyPlans||0)+1;f.nextPlanAt=f.plannedAt+Math.min(2000,150*2**Math.min(4,f.emptyPlans-1));f.emptyGoal=destination.clone();stats.emptyPlans++;stats.lastEmptyAt=f.plannedAt;}
+     else f.emptyPlans=0;}
   }
   while(f.path?.length&&(f.path[0].action==='swim'?Math.hypot(pose.x-f.path[0].position.x-.5,pose.z-f.path[0].position.z-.5)<.35:pose.distanceTo(f.path[0].position.offset(.5,0,.5))<.3))f.path.shift();
   const gap=kind==='chase'&&Date.now()>=(this.blockFlightUntil||0)?this.gapGoal(destination):null;if(gap&&(!f.path?.length||f.path.length>pose.distanceTo(gap)*1.8)){this.flight={goal:gap,gap:true,combat:true,landing:true,expires:Date.now()+4000};this.waiting='約4ブロック以内の隙間を低速GLIDEで追尾';return true;}
-  const next=f.path?.[0];if(next){const point=next.position.offset(.5,0,.5),remaining=pose.distanceTo(point);if(!f.progress||f.progress.key!==require('../../../src/shared/util').key(next.position)||remaining<f.progress.remaining-.06){f.progress={key:require('../../../src/shared/util').key(next.position),remaining,at:Date.now(),origin:pose.floored()};}else if(b.entity.onGround!==false&&Date.now()-f.progress.at>1600){this.failedStep(f.progress.origin,next.position,'追従中の段差・障害物で進めないため迂回');f.path=null;f.plannedAt=0;f.progress=null;this.bot.clearControlStates();this.recordMovement('replan','waypoint_stalled',point);return false;}}if(!next||next.action==='scaffold'){b.clearControlStates();b.desiredMoveSpeed=undefined;b.desiredMoveWorld=null;this.waiting='移動経路を再確認中';
+  const next=f.path?.[0];if(next){const point=next.position.offset(.5,0,.5),remaining=pose.distanceTo(point);if(!f.progress||f.progress.key!==require('../../../src/shared/util').key(next.position)||remaining<f.progress.remaining-.06){f.progress={key:require('../../../src/shared/util').key(next.position),remaining,at:Date.now(),origin:pose.floored()};}else if(b.entity.onGround!==false&&Date.now()-f.progress.at>1600){this.failedStep(f.progress.origin,next.position,'追従中の段差・障害物で進めないため迂回');(this.stats||{}).stuck++;f.path=null;f.plannedAt=0;f.progress=null;this.bot.clearControlStates();this.recordMovement('replan','waypoint_stalled',point);return false;}}if(!next||next.action==='scaffold'){b.clearControlStates();b.desiredMoveSpeed=undefined;b.desiredMoveWorld=null;this.waiting='移動経路を再確認中';
    const floor=b.blockAt(pose.offset(0,-.1,0));
    const reason=!floor||floor.name==='unknown'?'missing_terrain':next?.action==='scaffold'?'requires_scaffold':'no_safe_route';
    this.recordMovement('wait',reason,destination);return false;}
   // Turning or changing hands does not cancel a world-space walking direction.
+  this.lastStep={from:pose.floored(),to:next.position.clone(),at:Date.now(),dimension:b.dimensionId};
   const point=next.position.offset(.5,0,.5),direction=point.minus(pose),length=Math.hypot(direction.x,direction.z)||1;b.desiredMoveWorld={x:direction.x/length,z:direction.z/length};if(!b.actionHandBusy&&!this.runtime.paOwnsHand?.())b.lookAt(point.offset(0,1.62,0),false);b.setControlState('forward',true);b.setControlState('jump',require('./navigation').water(b.blockAt(pose.offset(0,1.62,0)))||(['jump','shore'].includes(next.action)&&point.y-pose.y>.1&&point.y-pose.y<=1.05));b.setControlState('sprint',false);b.desiredMoveSpeed=this.movementSpeed(speed)>0?Math.min(this.movementSpeed(speed),Math.hypot(point.x-pose.x,point.z-pose.z)):undefined;
   this.recordMovement('moving',next.action,point);
   this.waiting=kind==='chase'?`敵を追尾中${speed?' / 速度'+speed:''}`:'徒歩移動中';return true;

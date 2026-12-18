@@ -155,7 +155,7 @@ test('Mitigated scores do not let raw placement cost dominate the second endpoin
  assert(ca.chain.debug.pair.score>ca.chain.debug.direct.score);
 });
 test('CA can acquire crystals from the main inventory, without a sword or KA, and restore selected slot',async t=>{
- const {b,stats,pulse}=duel(t,{crystalaura:true,crystalSwap:'Silent'},{strict:true});
+ const {b,stats,pulse}=duel(t,{crystalaura:true,crystalSwap:'Silent',crystalInstantReplace:false},{strict:true});
  b.items[16]=b.items[6];b.items[6]=null;b.inventoryMode='stack';
  await pulse();await pulse(300);
  assert.equal(stats.placed,1);assert.equal(stats.removed,1);assert.equal(stats.ka,0);

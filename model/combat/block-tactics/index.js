@@ -4,6 +4,7 @@ const {air,solid,key}=require('../../../src/shared/util');
 const {placementSupport,rayClear,facePoint}=require('../../../src/shared/geometry');
 const {useItem}=require('../../../src/bedrock/protocol');
 const {eligible,blastScore,sameRealm}=require('../targeting/tactics');
+const {lineOfSight}=require('../../../src/bedrock/actors');
 const hand=require('../../inventory/items/hand');
 const sides=[[1,0],[-1,0],[0,1],[0,-1]];
 const modules=['AutoTrap','AnchorAura','AutoCity','SelfAnvil','AutoFill','HoleFill'];
@@ -265,25 +266,71 @@ async function tick(r,enemy,signal){
  }
  if(enabled(r,'SelfAnvil')&&await selfAnvil(r,signal))return true;
  if(enabled(r,'AutoCity')&&b.entity.position.distanceTo(enemy.position)<=range('AutoCity')&&b.tool()){
+  const ca=r.crystals,state=ca.autoCity=ca.autoCity||{phase:'idle'};
+  const setState=(phase,extra={})=>{Object.assign(state,{phase,at:Date.now()},extra);return false;};
   const center=enemy.position.floored(),self=b.entity.position.floored(),aim=require('../../world/mining/mining-reach').aim;
   const {protectedHole}=require('../defense/self-defense'), own=r.selfDefense.pose().floored();
-  if(!r.config.crystalaura||!b.find('end_crystal')||r.config.pistoncrystal&&r.crystals.pistonReady()&&r.crystals.canPiston(enemy)||self.equals(center)||!protectedHole(b,center,{anvil:true}))return false;
+  if(!r.config.crystalaura||!b.find('end_crystal'))return setState('idle',{reason:'ca_off_or_no_crystal'});
+  if(r.config.pistoncrystal&&ca.pistonReady()&&ca.canPiston(enemy))return setState('idle',{reason:'piston_preferred'});
+  if(self.equals(center)||!protectedHole(b,center,{anvil:true}))return setState('idle',{reason:'target_not_in_hole'});
+  // Do not spend time mining while CA can already place or break: AutoCity
+  // used to pre-empt CA here (CA <-> AutoCity conflict).
+  const breakRange=r.config.crystalBreakRange??r.config.blockReach??5;
+  // Never interrupt a crystal that is waiting to be broken or confirmed.
+  const liveCrystal=[...b.actors.values()].some(a=>/end(?:er)?_crystal/.test(a.name)&&a.position.distanceTo(enemy.position)<=4&&a.position.distanceTo(b.entity.position)<=breakRange);
+  if(liveCrystal||ca.pendingCrystal||ca.pendingBreak)return setState('idle',{reason:'ca_busy'});
+  const existing=ca.bestBase(enemy),existingScore=existing?blastScore(r,existing.position.offset(.5,1,.5),enemy)?.score||0:0;
   const nearSelf=q=>[own,self].some(p=>Math.abs(p.y-q.y)<=1&&Math.abs(p.x-q.x)+Math.abs(p.z-q.z)<=1);
   const crystalBase=q=>b.blockAt(q.offset(0,-1,0));
   const validBase=q=>['obsidian','bedrock'].includes(crystalBase(q)?.name)&&air(b.blockAt(q.offset(0,1,0)));
-  const options=sides.map(([x,z])=>b.blockAt(center.offset(x,0,z))).filter(block=>['obsidian','crying_obsidian'].includes(block?.name)&&!occupied(b,block.position)&&!nearSelf(block.position)&&validBase(block.position)&&aim(b,block,range('AutoCity')));
-  const block=options.sort((a,c)=>a.position.distanceTo(self)-c.position.distanceTo(self))[0];
-  if(block){
+  // Only mine a wall whose opened cell CA will actually accept afterwards
+  // (same safety distance, reach, sight and damage rules as CA). Previously
+  // the wall closest to the bot was chosen, which CA then rejected as
+  // "trigger_too_close" and nothing happened after mining.
+  const {ownClear}=require('../crystalaura/combat');
+  // Evaluate damage/sight as if the wall were already mined (crystal inside it).
+  const asMined=(q,fn)=>{
+   const original=b.blockAt;
+   b.blockAt=p=>{const f=p.floored?p.floored():p;return f.x===q.x&&f.y===q.y&&f.z===q.z?{position:q.clone(),name:'air',type:0,stateId:0,solid:false,boundingBox:'empty',shapes:[]}:original.call(b,p);};
+   try{return fn();}finally{b.blockAt=original;}
+  };
+  const rejected={};
+  const options=sides.map(([x,z])=>b.blockAt(center.offset(x,0,z))).filter(block=>{
+   if(!['obsidian','crying_obsidian'].includes(block?.name))return false;
+   const q=block.position,point=q.offset(.5,0,.5),why=
+    occupied(b,q)?'occupied':nearSelf(q)?'next_to_self':!validBase(q)?'no_base_or_blocked_above':
+    !aim(b,block,range('AutoCity'))?'mining_reach':ownClear.reason(r,point)||
+    (point.distanceTo(b.entity.position)>breakRange?'break_range':null)||
+    (!b.reach(crystalBase(q),r.config.crystalPlaceRange)?'place_range':null)||
+    // Sight is checked as it will be after mining (the wall itself ignored).
+    (!asMined(q,()=>lineOfSight(b,point.offset(0,.5,0)))?'attack_occluded':null);
+   if(why){rejected[why]=(rejected[why]||0)+1;return false;}
+   return true;
+  }).map(block=>({block,score:asMined(block.position,()=>blastScore(r,block.position.offset(.5,0,.5),enemy))})).filter(o=>o.score);
+  // Highest expected damage first (not simply the closest wall).
+  const choice=options.sort((a,c)=>c.score.score-a.score.score)[0];
+  if(!choice)return setState(existing?'idle':'no_usable_wall',{rejected,reason:existing?'ca_has_base':'no_usable_wall'});
+  // Mine only when the opened cell is clearly better than what CA can already use.
+  if(existing&&choice.score.score<existingScore*1.3)return setState('idle',{reason:'existing_base_good_enough',existingScore:+existingScore.toFixed(2),cityScore:+choice.score.score.toFixed(2)});
+  const block=choice.block;
+  {
    const guard=()=>{
     const current=b.actors.get(String(enemy.id));
     if(!r.config.crystalaura||!b.find('end_crystal')||!enabled(r,'AutoCity')||!eligible(r,current)||!current.position.floored().equals(center)||current.position.distanceTo(b.entity.position)>range('AutoCity')||nearSelf(block.position)||[b.entity.position.floored(),r.selfDefense.pose().floored()].some(p=>Math.abs(p.y-block.position.y)<=1&&Math.abs(p.x-block.position.x)+Math.abs(p.z-block.position.z)<=1)||!validBase(block.position)||occupied(b,block.position))throw Error('AutoCity: 対象の状況が変わりました');
    };
+   setState('mining',{wall:block.position,rejected});
+   const minedAt=Date.now();
    await b.dig(block,signal,undefined,{range:range('AutoCity'),beforeBreak:guard,whileBreaking:guard});
+   setState('mined',{wall:block.position,mineMs:Date.now()-minedAt});
+   // Re-evaluate CA candidates immediately (the opened cell is a new base).
+   ca.baseCache=null;ca.chain.cache=null;ca.failedBases.delete(`${block.position.x},${block.position.y-1},${block.position.z}`);
    const current=b.actors.get(String(enemy.id));
    if(r.config.crystalaura&&eligible(r,current)&&current.position.floored().equals(center)){
-    const placed=await r.crystals.crystalTick(current,signal,crystalBase(block.position));
-    if(!placed&&!signal.aborted)await r.crystals.crystalTick(current,signal);
-   }
+    const at=Date.now();
+    let placed=await ca.crystalTick(current,signal,crystalBase(block.position));
+    if(!placed&&!signal.aborted)placed=await ca.crystalTick(current,signal);
+    setState(placed?'crystal_sent':'crystal_not_sent',{wall:block.position,afterMineMs:Date.now()-at,caState:ca.state});
+   }else setState('target_moved',{wall:block.position});
    return true;
   }
  }

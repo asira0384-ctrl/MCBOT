@@ -8,7 +8,7 @@ const idOf=a=>String(a.id);
 const coords=p=>[p.x,p.y,p.z];
 class Observations{
  constructor(ca){
-  this.ca=ca; this.b=ca.bot; this.pending=[];this.timing={};this.history=[];this.sequence=0;
+  this.ca=ca; this.b=ca.bot; this.pending=[];this.timing={};this.extra={rotationSkipped:0};this.history=[];this.sequence=0;
   this.waitReasons={};this.baseRates=new Map();this.stats=Object.fromEntries(types.map(k=>[k,series()]));
   this.add=a=>this.spawn(a);
   this.remove=a=>this.gone(a);
@@ -25,9 +25,12 @@ class Observations{
      row.baseEcho={at:Date.now(),runtime:p.block_runtime_id};
    }
   };
+  this.lastHurt=new Map();
   this.event=p=>{
    if(['hurt_animation','hurt',2].includes(p.event_id)){
     const id=String(p.runtime_entity_id);
+    if(this.lastHurt.size>=64&&!this.lastHurt.has(id))this.lastHurt.delete(this.lastHurt.keys().next().value);
+    this.lastHurt.set(id,Date.now());
     const row=this.pending.findLast(x=>x.kind==='ka'&&x.id===id);
     if(row)this.complete(row,'hurt_notification');
    }
@@ -37,6 +40,15 @@ class Observations{
     const id=String(p.runtime_entity_id);
     const value=p.attributes?.find(a=>a.name==='minecraft:health')?.current;
     if(!Number.isFinite(value))return;
+    // Damage check: the first health update after our explosion is the measured
+    // value for that sample (only for entities the server reports health for;
+    // most servers report only our own health, not other players').
+    const now=Date.now(),own=String(this.b._runtimeEntityId??'')===id;
+    for(const s of this.samples){
+      if(!s.removedAt||now-s.removedAt>600)continue;
+      if(own&&s.ownMeasured==null&&Number.isFinite(s.ownBefore)){s.ownMeasured=Math.max(0,s.ownBefore-value);s.ownError=s.ownMeasured-(s.estimate.own||0);}
+      if(id===s.target&&s.hpMeasured==null&&s.hpBefore!=null){s.hpMeasured=Math.max(0,s.hpBefore-value);s.error=s.hpMeasured-s.estimate.enemy;}
+    }
     if(this.health.size>=96&&!this.health.has(id))this.health.delete(this.health.keys().next().value);
     this.health.set(id,{value,at:Date.now()});
   };
@@ -68,7 +80,9 @@ class Observations{
  }
  timeout(){
   const b=this.b;
-  return Math.min(2200,Math.max(550,Math.ceil(2.2*(b.combatResponseMs||b.inventoryEchoMs||b.rttMs||250)+80)));
+  // Confirmation window: about two measured round trips. The old 550 ms floor
+  // made every lost notification cost more than half a second.
+  return Math.min(2200,Math.max(300,Math.ceil(2.2*(b.combatResponseMs||b.inventoryEchoMs||b.rttMs||250)+80)));
  }
  prune(now){
   this.pending=this.pending.filter(r=>{
@@ -138,13 +152,19 @@ class Observations{
   if(r.prediction&&/^\d+$/.test(idOf(a))){
    const delta=BigInt(a.id)-BigInt(r.prediction.after);
    r.prediction.matched=delta>0n&&delta<=BigInt(r.prediction.count);
+   const ps=this.ca.predictState;if(ps){if(r.prediction.matched)ps.matched++;else ps.missed++;}
   }
+  if(r.retiring?.length&&this.ca.counters)this.ca.counters.replaceConfirmed++;
+  if(this.ca.counters&&r.retiring?.length)this.ca.replaceMisses=0;
   this.complete(r,'actor_added',idOf(a));
   for(const lane of this.ca.pipeline.lanes)lane.sent.delete(r.base);
   if(this.ca.pendingCrystal?.position.distanceTo(p)<.85)this.ca.pendingCrystal=null;
   this.baseOutcome(r.base,true);this.ca.pipeline.outcome(p,true);
   this.ca.failedBases.delete(r.base);this.ca.baseCache=null;
   this.ca.record('ca_spawn_received',{base:r.base,id:idOf(a),ms:Date.now()-r.at});
+  // ID Predict ON: our own spawn (server-announced ID) triggers the break step
+  // immediately instead of waiting for the next combat pulse.
+  if((this.ca.runtime.config.crystalPredict||0)>0&&this.ca.fastBreak)queueMicrotask(()=>this.ca.fastBreak(a));
  }
  gone(a){
   if(!isCrystal(a))return;
@@ -169,6 +189,16 @@ class Observations{
   }
   if(ids.length===2)this.send('chain',{ids,removed:{},target});
  }
+ damageSummary(){
+  const agg=(rows,m,e)=>{rows=rows.filter(x=>Number.isFinite(x[m]));if(!rows.length)return {samples:0};
+   const est=rows.reduce((a,x)=>a+(e(x)||0),0)/rows.length,meas=rows.reduce((a,x)=>a+x[m],0)/rows.length;
+   return {samples:rows.length,meanEstimate:+est.toFixed(2),meanMeasured:+meas.toFixed(2),
+    meanAbsError:+(rows.reduce((a,x)=>a+Math.abs(x[m]-(e(x)||0)),0)/rows.length).toFixed(2),bias:+(meas-est).toFixed(2)};};
+  const enemy=agg(this.samples,'hpMeasured',x=>x.estimate.enemy),own=agg(this.samples,'ownMeasured',x=>x.estimate.own);
+  return {enemy,own,windows:this.samples.length,
+   note:enemy.samples?'measured = first health update within 600 ms after removal; healing/absorption/other hits overlap':
+    'enemy health is not reported by this server (no update_attributes for other players), so enemy damage cannot be measured; own damage only'};
+ }
  snapshot(){
   const now=Date.now();this.prune(now);
   const counters={};
@@ -178,7 +208,7 @@ class Observations{
   const c=this.ca.runtime.config,br=c.crystalBreakRange??c.blockReach??5;
   const effectiveRanges={place:Math.min(8,c.crystalPlaceRange??8),break:br,trigger:Math.min(br,c.chainTriggerRange??3.74),
     link:c.chainRange??3.07,blockReach:c.blockReach,serverLimit:null};
-  return {counters,lastWait:this.lastWait,waiting:this.waitReasons,noticeAgeMs:this.lastNotice==null?null:performance.now()-this.lastNotice,lastRotation:this.lastRotation,lastMeleeLook:this.lastMeleeLook,damageWindows:this.samples,effectiveRanges,pipeline:this.ca.pipeline.snapshot(),blocked:this.blocked,timing:this.timing,pending:this.pending.slice(-8),history:this.history.slice(-24),
+  return {counters,rotationSkipped:this.extra.rotationSkipped,lastWait:this.lastWait,waiting:this.waitReasons,noticeAgeMs:this.lastNotice==null?null:performance.now()-this.lastNotice,lastRotation:this.lastRotation,lastMeleeLook:this.lastMeleeLook,damageWindows:this.samples,damageAccuracy:this.damageSummary(),effectiveRanges,pipeline:this.ca.pipeline.snapshot(),blocked:this.blocked,timing:this.timing,pending:this.pending.slice(-8),history:this.history.slice(-24),
    confirmationWindowMs:this.timeout(),proof:'actor_added/removal, hurt and paired removals are observations, not kill or damage attribution',
    config:Object.fromEntries(Object.entries(this.ca.runtime.config).filter(([k])=>/^(chain|crystal|maxMyChain|rotate|killaura|range|attackDelay|blockReach|chase|attackAll)/.test(k)))};
  }

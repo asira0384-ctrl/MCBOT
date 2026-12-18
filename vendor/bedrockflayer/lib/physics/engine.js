@@ -479,7 +479,12 @@ function _startPhysicsLoop(bot) {
             const boost = bot.straightTimerActive && !bot.handUse && !bot.mining ? Math.min(.5, Math.max(0, bot.motion?.runtime?.config.straightTimer || 0)) : 0
             if (!boost) extraTicks = 0
             else { extraTicks += boost; if (extraTicks >= 1) { extraTicks -= 1; _simulateTick(bot) } }
-        } catch (err) { bot.emit('error', err) }
+        } catch (err) {
+            // A bug in a physicsTick/collision listener is not a connection
+            // failure: mark it so the manager records it without stopping the bot.
+            if (err && typeof err === 'object') err.physicsTick = true
+            bot.emit('error', err)
+        }
     }, C.TICK_MS)
 }
 

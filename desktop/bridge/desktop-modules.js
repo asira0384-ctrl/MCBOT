@@ -42,8 +42,8 @@ catalog.CrystalAura.settings.push(E('Swap','Silent',['Silent','Switch']));
 catalog.KillAura.settings.push(E('CrystalSync','Off',['Off','PostPlace']),R('PostDelay',2,0,1000));
 allowedRuntime.KillAura.push('CrystalSync','PostDelay');
 runtimeFields.CrystalSync=['crystalSync'];runtimeFields.PostDelay=['crystalPostDelay'];
-const chainFields={Pipeline:'crystalPipeline',Swap:'crystalSwap',"Chain": "chain", "ChainRange": "chainRange", "ChainTriggerRange": "chainTriggerRange", "MaxMyChainDamage": "maxMyChainDamage", "ChainFastPlace": "chainFastPlace", "ChainKAFirst": "chainKAFirst"};
-catalog.CrystalAura.settings.push(...[["Pipeline","range",1,1,8,1],["Chain", "checkbox", false], ["ChainRange", "range", 3.07, 1, 6, 0.01], ["ChainTriggerRange", "range", 3.74, 1, 6, 0.01], ["MaxMyChainDamage", "range", 14, 0, 160, 0.1], ["ChainFastPlace", "checkbox", true], ["ChainKAFirst", "checkbox", true]]);
+const chainFields={Pipeline:'crystalPipeline',Swap:'crystalSwap',"Chain": "chain", "ChainRange": "chainRange", "ChainTriggerRange": "chainTriggerRange", "MaxMyChainDamage": "maxMyChainDamage", "ChainFastPlace": "chainFastPlace", "ChainKAFirst": "chainKAFirst", "Instant Replace": "crystalInstantReplace"};
+catalog.CrystalAura.settings.push(...[["Pipeline","range",1,1,8,1],["Chain", "checkbox", false], ["ChainRange", "range", 3.07, 1, 6, 0.01], ["ChainTriggerRange", "range", 3.74, 1, 6, 0.01], ["MaxMyChainDamage", "range", 14, 0, 160, 0.1], ["ChainFastPlace", "checkbox", true], ["ChainKAFirst", "checkbox", true], ["Instant Replace", "checkbox", true]]);
 for(const [label,field] of Object.entries(chainFields)){
  runtimeFields[label]=[field];allowedRuntime.CrystalAura.push(label);
 }
