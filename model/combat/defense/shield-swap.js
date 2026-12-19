@@ -35,8 +35,15 @@ class ShieldSwap{
   // Same blast-proof set as the hole check (crying obsidian used to pass
   // protectedHole but fail here, so such holes never counted as safe).
   const hard=block=>block?.solid&&['obsidian','bedrock','crying_obsidian'].includes(block.name);
-  const inHole=protectedHole(b,p,{anvil:true})&&hard(b.blockAt(p.offset(0,-1,0)))&&
+  // v0.3.35: "in the hole" means the whole body (0.6 wide) is inside the
+  // cell, standing, and not walking. Passing over or brushing a hole used to
+  // count, so the decision flipped while moving in and out.
+  const pos=b.entity.position,v=b.entity.velocity||{x:0,z:0};
+  const inside=pos.x-p.x>=.29&&pos.x-p.x<=.71&&pos.z-p.z>=.29&&pos.z-p.z<=.71;
+  const stopped=Math.hypot(v.x||0,v.z||0)<.06&&b.entity.onGround!==false;
+  const holeShape=protectedHole(b,p,{anvil:true})&&hard(b.blockAt(p.offset(0,-1,0)))&&
    [[1,0],[-1,0],[0,1],[0,-1]].every(([x,z])=>hard(b.blockAt(p.offset(x,0,z))));
+  const inHole=holeShape&&inside&&stopped;
   const rear=this.runtime.selfDefense.rear;
   // "Behind" is the side away from the current target; the camera often faces
   // a crystal or a block for CA/FeetTrap, which used to rotate the wall check.
@@ -46,12 +53,23 @@ class ShieldSwap{
    p.offset(Math.abs(dx)>Math.abs(dz)?Math.sign(dx):0,1,Math.abs(dx)>Math.abs(dz)?0:Math.sign(dz));
   const backWall=hard(b.blockAt(rearBlock))&&hard(b.blockAt(rearBlock.offset(0,-1,0)));
   const cooldown=Date.now()<(this.cooldownUntil||0);
-  this.decision={inHole,backWall,cooldown};
-  const reason=cooldown?'shield_cooldown':!inHole?'unsafe_hole':cfg.RequireBackWall&&!backWall?'missing_back_wall':
-   !this.usableShield()?'shield_missing_or_worn':
-   (Number(b.health||0)+Number(b.absorption||0))/2<=(cfg.Heart??8)?'low_health':this.threat()?'nearby_threat':null;
-  this.decision.reason=reason;
-  return reason?'totem':'shield';
+  this.decision={inHole,holeShape,inside,stopped,backWall,cooldown};
+  const hearts=(Number(b.health||0)+Number(b.absorption||0))/2,heart=cfg.Heart??8,now=Date.now();
+  // Health hysteresis: back to the shield only one heart above the threshold.
+  const lowHealth=hearts<=heart||this.lastReason==='low_health'&&hearts<=heart+1;
+  const reason=cooldown?'shield_cooldown':!inHole?(holeShape?(inside?'moving_in_hole':'not_fully_in_hole'):'unsafe_hole'):cfg.RequireBackWall&&!backWall?'missing_back_wall':
+   !this.usableShield()?'shield_missing_or_worn':lowHealth?'low_health':this.threat()?'nearby_threat':null;
+  // Totem is chosen at once; the shield only after its conditions have held
+  // for 800 ms and 1.5 s after the last threat. Without this the offhand
+  // flipped 61 times in 15 min at full health (Debug 2026-12-19 09:20).
+  if(reason){this.stableSince=0;if(reason==='nearby_threat')this.lastThreatAt=now;}
+  else if(!this.stableSince)this.stableSince=now;
+  const settled=!reason&&now-this.stableSince>=(cfg.ShieldStableMs??800)&&now-(this.lastThreatAt||0)>=1500;
+  const result=reason||!settled?'totem':'shield';
+  this.decision.reason=reason||(settled?null:'waiting_stable');
+  if(reason)this.lastReason=reason;else if(settled)this.lastReason=null;
+  if(result!==this.lastResult){this.switches=(this.switches||0)+1;(this.history??=[]).push({at:now,to:result,reason:this.decision.reason,hearts:+hearts.toFixed(1)});if(this.history.length>12)this.history.shift();this.lastResult=result;}
+  return result;
  }
  shouldUseTotem(){return !this.enabled||this.desired()==='totem';}
  tick(){
@@ -71,7 +89,7 @@ class ShieldSwap{
    this.lastDesired=desired;this.nextEquipmentCheck=Date.now()+250;r.wakeEquipment?.();
   }
  }
- snapshot(){return {enabled:this.enabled,desired:this.desired(),threatUntil:this.lastThreatUntil,cooldownUntil:this.cooldownUntil||0,...this.decision};}
+ snapshot(){return {enabled:this.enabled,desired:this.desired(),threatUntil:this.lastThreatUntil,cooldownUntil:this.cooldownUntil||0,switches:this.switches||0,history:this.history||[],...this.decision};}
  destroy(){this.bot.removeListener('totemUsed',this.onPop);this.bot.client?.removeListener?.('player_start_item_cooldown',this.onCooldown);}
 }
 

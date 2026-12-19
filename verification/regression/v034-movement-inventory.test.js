@@ -96,10 +96,10 @@ test('offhand sources that never get a slot echo are released after ~2.5 RTT',as
 test('ShieldSwap counts crying obsidian walls as a protected hole',()=>{
  const {ShieldSwap}=require('../../model/combat/defense/shield-swap');
  const point=(x=0,y=0,z=0)=>({x,y,z,floored(){return this;},equals(o){return o.x===x&&o.y===y&&o.z===z;},offset(a,b,c){return point(x+a,y+b,z+c);}});
- const bot=Object.assign(new EventEmitter(),{client:new EventEmitter(),connected:true,health:20,entity:{position:point(),yaw:0},offhand:[{name:'totem'}],
+ const bot=Object.assign(new EventEmitter(),{client:new EventEmitter(),connected:true,health:20,entity:{position:point(.5,0,.5),yaw:0},offhand:[{name:'totem'}],
   name:i=>i?.name||'',list:()=>[{name:'shield'}],damage:()=>0,actors:new Map(),
   blockAt:p=>p.y===0&&!(p.x===0&&p.z===0)?{solid:true,name:'crying_obsidian',boundingBox:'block',shapes:[[0,0,0,1,1,1]]}:p.y===-1?{solid:true,name:'bedrock',boundingBox:'block',shapes:[[0,0,0,1,1,1]]}:{solid:false,name:'air',boundingBox:'empty'}});
- const runtime={bot,worker:{state:{desktopSettings:{ShieldSwap:{enabled:true,RequireBackWall:false,AntiPiston:false,AntiAnchor:false,AntiCrystal:false}}}},selfDefense:{pose:()=>point(),rear:null}};
+ const runtime={bot,worker:{state:{desktopSettings:{ShieldSwap:{enabled:true,RequireBackWall:false,AntiPiston:false,AntiAnchor:false,AntiCrystal:false,ShieldStableMs:0}}}},selfDefense:{pose:()=>point(),rear:null}};
  const s=new ShieldSwap(runtime);
  assert.equal(s.desired(),'shield',JSON.stringify(s.decision));
  s.destroy();

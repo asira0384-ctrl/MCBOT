@@ -122,6 +122,7 @@ async function runScenario(name,o={}){
    const e=enemyPos();if(e&&Math.abs(e.x-point.x)<.8&&Math.abs(e.z-point.z)<.8&&Math.abs(e.y-point.y)<1.8){reject('entity');return;}
    if(lossRoll()){reject('server_drop');return;}
    const id=++server.uid;server.crystals.set(String(id),point);stats.placeOk++;
+   {const ground=Math.floor(enemySpots[spot][1]);stats.maxAboveGround=Math.max(stats.maxAboveGround??-9,Math.floor(point.y)-ground);if(Math.floor(point.y)-ground>=2)stats.highPlacements=(stats.highPlacements||0)+1;}
    // Unlimited supply (as if AutoRestock keeps the stack full) so long runs do not end on stock.
    server.stock=o.finiteStock?server.stock-1:64;if(process.env.SIM_DEBUG)console.error('placed',q.x,q.y,q.z);
    const count=server.stock;
@@ -184,6 +185,8 @@ async function runScenario(name,o={}){
  b.players.set('enemy',{name:'Enemy'});
  // Enemy movement between spots.
  let spot=0;
+ // jump: the target hops 1.25 blocks for 300 ms every 700 ms (ground stays the spot's y).
+ const jumper=o.jump?setInterval(()=>{const [x,y,z]=enemySpots[spot];c.emit('move_player',{runtime_id:enemy.id,position:{x,y:y+1.25+1.62,z},mode:0});setTimeout(()=>c.emit('move_player',{runtime_id:enemy.id,position:{x,y:y+1.62,z},mode:0}),300);},700):null;
  const mover=o.move===false?null:setInterval(()=>{spot=(spot+1)%enemySpots.length;const [x,y,z]=enemySpots[spot];c.emit('move_player',{runtime_id:enemy.id,position:{x,y:y+1.62,z},mode:0});},o.moveMs??2500);
  // Inventory busy windows (manual inventory operation) every 3 s for 400 ms.
  const invTimer=o.inventory?setInterval(()=>{b.manualInventoryBusy=true;setTimeout(()=>{b.manualInventoryBusy=false;},400);},3000):null;
@@ -208,7 +211,7 @@ async function runScenario(name,o={}){
   crys:[...b.actors.values()].filter(a=>/crystal/.test(a.name||a.type||'')).map(a=>[+a.position.x.toFixed(1),+a.position.y.toFixed(1),+a.position.z.toFixed(1),+a.position.distanceTo(b.entity.position).toFixed(1)]),en:b.actors.get('10')?.position&&[b.actors.get('10').position.x,b.actors.get('10').position.z],
   det:(r.crystals.chain.debug?.details||[]).filter(d=>d.actor).map(d=>[d.actor,d.trigger,+(d.damage||0).toFixed(1),+(d.self||0).toFixed(1),d.direct,d.pairs])});},100);
  await new Promise(resolve=>setTimeout(resolve,seconds*1000));
- clearInterval(sample);if(mover)clearInterval(mover);if(invTimer)clearInterval(invTimer);
+ clearInterval(sample);if(mover)clearInterval(mover);if(jumper)clearInterval(jumper);if(invTimer)clearInterval(invTimer);
  const elapsed=(Date.now()-start)/1000,cpu=process.cpuUsage(cpu0);
  // Stall analysis: gaps between consecutive CA actions.
  const acts=[start,...stats.actions.sort((a,b)=>a-b),Date.now()];
@@ -229,6 +232,7 @@ async function runScenario(name,o={}){
   spawnToRemoveMs:{p50:pct(.5),p95:pct(.95)},maxGapMs:maxGap,stallsOver1s:stalls,badAngle:stats.badAngle,
   timing:Object.fromEntries(Object.entries(obs.timing||{}).map(([k,v])=>[k,+(v.averageMs||0).toFixed(2)])),
   kaIframe:r.kaIframe?{margin:r.kaIframe.margin,skips:r.kaIframe.skips,ignored:r.kaIframe.ignored,confirmed:r.kaIframe.confirmed,inflight:r.kaIframe.inflight}:null,
+  highPlacements:stats.highPlacements||0,maxAboveGround:stats.maxAboveGround??null,
   linkedGroupDetonations:r.crystals.chain?.groupDetonations||0,
   featureErrors:Object.keys(r.featureErrors||{}),notices:[...new Set(notices)].slice(0,6),
   stopReason:snap.summary?.stopReason??null,autoCity:snap.summary?.autoCity??null,exclusions:snap.summary?.exclusions?.reasons??null,caState:snap.summary?.state??snap.state??null};
@@ -249,6 +253,8 @@ const scenarios={
  'high-latency':{latency:150,jitter:60},
  // Field-like KA: RTT ~250 ms and the hurt notification ~80 ms after that.
  'ka-field':{ka:true,latency:120,jitter:15,hurtDelay:80},
+ // Jumping target: placements must stay relative to the ground it lands on.
+ 'jumping-target':{jump:true},
  // Same, with crystal explosions also making the target invulnerable.
  'ka-field-explosions':{ka:true,latency:120,jitter:15,hurtDelay:80,explosionIframe:true},
  'failure-recovery':{loss:.25},

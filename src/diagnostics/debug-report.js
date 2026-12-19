@@ -35,7 +35,27 @@ function report(manager,ids){
    connection:manager.connectionKeeper?.snapshot(id),lastExit:s.lastConnectionExit?{kind:s.lastConnectionExit.kind,reason:s.lastConnectionExit.reason,at:s.lastConnectionExit.at,packets:packets(s.lastConnectionExit.packets),packetIssue:s.lastConnectionExit.packetIssue,requests:s.lastConnectionExit.requests,evidence:s.lastConnectionExit.evidence}:null,
    packets:packets(exit?.packets),requests:exit?.requests,evidence:exit?.evidence,packetIssue:exit?.issue,rejectedBlockActions:b?.rejectedBlockActions||0,runtimeErrors:w?.runtime?.featureErrors});
   if(w?.runtime)row.combat=clean({
-   autoTrap:w.runtime.lastTrapBatch,pendingInventory:b?.pendingStackRequest,anvilExit:w.runtime.travel?.anvilExit,ownAnvil:w.runtime.ownAnvil,paHistory:w.runtime.crystals?.history?.slice(-12),
+   autoTrap:w.runtime.lastTrapBatch,pendingInventory:b?.pendingStackRequest,anvilExit:w.runtime.travel?.anvilExit,
+   // v0.3.35: who currently controls each shared resource, and per-module state.
+   controllers:(()=>{const r=w.runtime,t=r.travel,st=b?.lastInventoryStage;return {
+    inventory:b?.pendingStackRequest?{id:b.pendingStackRequest.id,ageMs:Date.now()-(b.pendingStackRequest.at||Date.now())}:b?.offhandController?.active?{owner:'Offhand',slot:b.offhandController.active.slot}:null,
+    inventoryStage:st?{source:st.source,target:st.target,window:st.window,ageMs:st.started?Date.now()-st.started:null}:null,
+    rotation:b?.combatLook?{owner:b.combatLook.owner?.kind||null,ageMs:b.combatLook.at?Date.now()-b.combatLook.at:null}:{owner:b?.rotationStats?.lastReason==='sent'?'last:'+Object.keys(b?.rotationStats?.byOwner||{}).at(-1):null},
+    movement:{owner:r.movementDebug?.owner||null,walking:t?.walking?.action||null,following:t?.following?.kind||null,positioning:r.holePosition?.ownsInput?r.holePosition.status?.mode||'position':null,escaping:t?.escaping?{phase:t.escaping.phase,ageMs:Date.now()-t.escaping.at}:null,flight:t?.flight?.mode||(t?.flight?'flight':null),collision:b?.collisionState?.held?'held':b?.collisionState?.escaping?'escaping':null,chase:r.chaseState?{active:r.chaseState.active,stalled:r.chaseState.stalled,changes:r.chaseState.changes||0}:null},
+    placement:{pendingCells:b?.pendingPlacementCells?.size||0,feetTrap:!!r.selfDefense?.task,selfAnvil:!!r.selfAnvilBusy,crystal:!!r.crystals?.pendingCrystal},
+    breaking:{mining:!!b?.mining,escapeDig:t?.escaping?.phase==='digging',collisionRecovery:t?.collisionRecovery?.phase||null}};})(),
+   modules:(()=>{const r=w.runtime,ds=w.state.desktopSettings||{},on=n=>!!ds[n]?.enabled,cfg=r.config||{};return {
+    KillAura:{enabled:!!cfg.killaura,state:r.meleeState||null},CrystalAura:{enabled:!!cfg.crystalaura,state:r.crystals?.state||null,stopReason:r.crystals?.stopReason||null},
+    PistonCrystal:{enabled:!!cfg.pistoncrystal,state:r.crystals?.piston?.phase||null},FeetTrap:{enabled:!!cfg.feettrap,state:r.selfDefense?.state||null},
+    SelfAnvil:{enabled:on('SelfAnvil'),state:r.selfAnvilState||null,stats:r.selfAnvilStats||null,error:r.featureErrors?.SelfAnvil?.message||null},
+    AutoTrap:{enabled:on('AutoTrap'),last:r.lastTrapBatch||null},AutoCity:{enabled:on('AutoCity')},HoleFill:{enabled:on('HoleFill')},AutoFill:{enabled:on('AutoFill')},
+    AutoBreak:{enabled:on('AutoBreak'),escaping:r.travel?.escaping?{phase:r.travel.escaping.phase,destination:r.travel.escaping.destination,obstacles:r.travel.escaping.obstacles||[],dug:r.travel.escaping.dug}:null,
+     log:r.travel?.escapeLog||[],escapes:r.travel?.stats?.escapes||0,success:r.travel?.stats?.escapeSuccess||0,failures:r.travel?.stats?.escapeFailures||0,collisionRecovery:r.travel?.collisionRecovery||null},
+    AntiPiston:{enabled:on('AntiPiston')},ShieldSwap:{enabled:on('ShieldSwap'),decision:r.shieldSwap?.decision||null,switches:r.shieldSwap?.switches||0,history:r.shieldSwap?.history||[]},
+    Offhand:{mode:b?.offhandController?.state?.mode||null,phase:b?.offhandController?.state?.phase||null,desired:b?.offhandController?.state?.desired||null},
+    AutoHole:{enabled:on('AutoHole'),status:r.holePosition?.status||null,relocations:r.holePosition?.relocations||0},WallHold:{enabled:on('WallHold')},HoleLock:{enabled:on('HoleLock')},
+    Jetpack:{enabled:!!cfg.jetpack},ElytraFly:{enabled:on('ElytraFly'),flight:r.travel?.flight?{mode:r.travel.flight.mode||null,phase:r.travel.flight.phase||null}:null},
+    Health:{health:b?.health??null,absorption:b?.absorption??null,food:b?.food??null,eating:b?.handUse?.kind==='food',needsFood:typeof r.needsFood==='function'?!!r.needsFood():null}};})(),ownAnvil:w.runtime.ownAnvil,paHistory:w.runtime.crystals?.history?.slice(-12),
    shield:w.runtime.shieldSwap?.snapshot(),offhand:w.runtime.urgentTotem?.state,
    reposition:w.runtime.holePosition?.status,recovery:w.runtime.travel?.collisionRecovery,
    feetTrap:w.runtime.selfDefense?.snapshot(),placement:b?.lastPlacement,

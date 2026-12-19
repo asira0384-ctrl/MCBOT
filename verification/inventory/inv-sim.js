@@ -12,7 +12,7 @@ const path=require('node:path'),EventEmitter=require('node:events');
 const ROOT=process.env.LUMIS_ROOT||path.resolve(__dirname,'../..');
 const {transact}=require(path.join(ROOT,'model/inventory/items/inventory.js'));
 const item=(id,count=1,metadata=0)=>({network_id:id,count,metadata,has_stack_id:true,stack_id:id*100+metadata,extra:{has_nbt:false,nbt:undefined}});
-const names={1:'obsidian',2:'netherite_leggings',3:'diamond_leggings',4:'end_crystal',5:'totem_of_undying',6:'netherite_sword'};
+const names={1:'obsidian',2:'netherite_leggings',3:'diamond_leggings',4:'end_crystal',5:'totem_of_undying',6:'netherite_sword',7:'anvil'};
 function rng(seed){let s=seed>>>0;return()=>{s=(s*1664525+1013904223)>>>0;return s/4294967296;};}
 
 function make({oneWay=125,background=700,seed=7,wear=false}={}){
@@ -49,7 +49,7 @@ function make({oneWay=125,background=700,seed=7,wear=false}={}){
   if(wear)for(let i=0;i<4;i++){const a=server.armor[i];if(a?.network_id){a.metadata=(a.metadata||0)+1;a.extra={has_nbt:true,nbt:{type:'compound',name:'',value:{Damage:{type:'int',value:a.metadata}}}};}}
   snapshot();timer=setTimeout(tick,background*(.5+random()));};timer=setTimeout(tick,background*random());}
  const set=(where,slot,value)=>{server[where][slot]=value&&structuredClone(value);bot[where==='items'?'items':where][slot]=value&&structuredClone(value);};
- return {bot,server,set,stop:()=>clearTimeout(timer)};
+ return {bot,server,set,snapshot,stop:()=>clearTimeout(timer)};
 }
 const ref=(type,slot)=>({slot_type:type==='inventory'?'hotbar_and_inventory':type,slot,stack_id:0});
 async function swap(bot,a,b){
@@ -65,6 +65,11 @@ const scenarios={
  'armor-same':async env=>{env.set('armor',2,item(2,1,300));env.set('items',15,item(2,1,10));return [[{type:'inventory',slot:15},{type:'armor',slot:2}]];},
  // Diamond -> netherite upgrade.
  'armor-upgrade':async env=>{env.set('armor',2,item(3,1,0));env.set('items',15,item(2,1,0));return [[{type:'inventory',slot:15},{type:'armor',slot:2}]];},
+ // The 2026-12-19 SelfAnvil case: anvil (inventory 25) <-> obsidian (hotbar 5)
+ // while the server picks up one more anvil just before our move arrives.
+ 'pickup-swap':async env=>{env.set('items',25,item(7,51));env.set('items',5,item(1,46));
+  env.onOp=(n,oneWay)=>{if(n===0)setTimeout(()=>{env.server.items[25].count++;env.snapshot();},oneWay*.5);};
+  return [[{type:'inventory',slot:25},{type:'inventory',slot:5}]];},
  // Leggings into hotbar 5 holding obsidian (native armor equip step), then back.
  'armor-hotbar':async env=>{env.set('items',5,item(1,19));env.set('items',15,item(2,1,10));return [[{type:'inventory',slot:15},{type:'inventory',slot:5}],[{type:'inventory',slot:5},{type:'inventory',slot:15}]];},
 };
@@ -74,7 +79,7 @@ async function run(name,oneWay,background,wear=false){
  const durations=[];let failures=0,falseRejections=0;const errors=[];
  for(const [a,b] of ops){
   const before={a:structuredClone(server[a.type==='inventory'?'items':a.type][a.slot]),b:structuredClone(server[b.type==='inventory'?'items':b.type][b.slot])};
-  const appliedBefore=server.applied,started=Date.now();
+  const appliedBefore=server.applied,started=Date.now();env.onOp?.(ops.indexOf(ops.find(o=>o[0]===a)),oneWay);
   try{await swap(bot,a,b);}catch(e){failures++;errors.push(e.message.slice(0,60));
    // Wait for the server to settle, then check whether it actually applied the move.
    await new Promise(r=>setTimeout(r,oneWay*3));if(server.applied>appliedBefore)falseRejections++;

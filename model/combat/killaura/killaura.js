@@ -37,6 +37,7 @@ module.exports = {
     return task;
   },
   async performMelee(enemy, signal) {
+    if (this.travel?.escaping?.phase === 'digging' || Date.now() - (this.travel?.handWantedAt || 0) < 400) { this.meleeState = '脱出のための採掘中は待機'; return false; }
     const b = this.bot,epoch=b.positionEpoch;
     this.meleeState = '待機';
     if (signal?.aborted || this.destroyed || !this.config.killaura || b.dead || this.paused || this.paOwnsHand(enemy)) return false;

@@ -20,7 +20,10 @@ function serverPosition(bot,raw,kind='move_player',defaultFrame='eye'){
 function escapeOverlap(bot,p,check){
  // Standing inside our own SelfAnvil is intentional; AutoBreak/AntiPiston
  // dig recovery handles enemy anvils and pistons when no exit is clear.
- const own=bot.motion?.runtime?.ownAnvil;if(own?.cell&&own.cell.x===Math.floor(p.x)&&own.cell.z===Math.floor(p.z))return false;
+ // v0.3.35: only while nothing asks to move. With chase/retreat active the
+ // exemption kept the bot frozen under its own anvil for 29 s (Debug 09:20).
+ const own=bot.motion?.runtime?.ownAnvil,t=bot.motion,wantsMove=!!(t?.route||t?.walking||t?.runtime?.pendingMove||t?.following&&Math.hypot(t.following.destination.x-p.x,t.following.destination.z-p.z)>1);
+ if(own?.cell&&own.cell.x===Math.floor(p.x)&&own.cell.z===Math.floor(p.z)&&!wantsMove)return false;
  const now=Date.now(),state=bot.collisionState,stats=bot.collisionStats??={holds:0,escapes:0,escapeFailures:0,last:null};
  let exit=state?.escaping?.exit;
  if(!exit||now-state.escaping.since>1500){

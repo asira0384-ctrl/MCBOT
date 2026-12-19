@@ -482,11 +482,35 @@ class Runtime {
     const reach=c.chain?Math.max(breakRange,triggerRange+(c.chainRange??3.07)):breakRange;
     return this.bot.entity.position.distanceTo(enemy.position)<=reach+4;
   }
+  // v0.3.35: one debounced pursuit decision (R5 spec). Chase starts only
+  // after "no usable attack path" has held 250 ms, and stops only after a
+  // path has been usable for 400 ms, so a target stepping in and out of range
+  // no longer flips the movement goal every tick. CA that makes no progress
+  // for 3 s while KA is on hands over to pursuit (stalled).
+  attackPathUsable(enemy){
+    if(!enemy?.position)return false;
+    const melee=this.meleeMayReach(enemy);
+    const crystals=!!this.config.crystalaura&&!!this.bot.find?.('end_crystal')&&this.crystalMayReach(enemy)&&this.canSeeEnemy(enemy);
+    return melee||crystals||(this.config.chain&&this.chainHold?.(enemy));
+  }
+  chaseNeeded(enemy=this.target){
+    const now=Date.now(),st=this.chaseState??={active:false,since:now,pending:null,stalled:false};
+    if(!enemy?.position){st.active=false;st.pending=null;st.stalled=false;return false;}
+    const usable=this.attackPathUsable(enemy);
+    const idle=now-Math.max(this.lastAttack||0,this.crystals?.lastProgressAt||0);
+    st.stalled=!!(this.config.killaura&&this.config.crystalaura&&now-(this.engagedAt||now)>=3000&&idle>=3000&&!this.meleeMayReach(enemy));
+    const want=!usable||st.stalled;
+    if(want===st.active){st.pending=null;return st.active;}
+    if(!st.pending||st.pending.value!==want)st.pending={value:want,at:now};
+    if(now-st.pending.at>=(want?250:400)){st.active=want;st.since=now;st.pending=null;st.changes=(st.changes||0)+1;}
+    return st.active;
+  }
   meleeMayReach(enemy){
     return !!enemy&&!!this.config.killaura&&this.meleeDistance(enemy)<=this.config.range&&
       this.canSeeEnemy(enemy)&&!!this.combatSword();
   }
   holdCombatHole(enemy=this.target){
+    if(this.chaseState?.active&&enemy&&!this.attackPathUsable(enemy))return false;
     if(this.chainHold(enemy))return true;
     if(enemy && this.crystalMayReach(enemy) && !this.crystals.boost &&
        require('../../model/movement/navigation/hole-position').hardHole(this.bot,this.bot.entity.position.floored())){
@@ -532,7 +556,7 @@ class Runtime {
     const positionEnabled=features.WallHold?.enabled||features.TacticalStep?.enabled||features.AutoHole?.enabled;
     const enemy = (this.canFight()||positionEnabled) && !this.travel.route ? this.chooseTarget() : null;
     if (positionEnabled&&!healing&&!this.followingOwnsMovement()&&!this.paOwnsHand(enemy)) {
-      const pursue=!!enemy&&this.canFight()&&!this.meleeMayReach(enemy)&&!this.holdCombatHole(enemy);
+      const pursue=!!enemy&&this.canFight()&&this.chaseNeeded(enemy)&&!this.holdCombatHole(enemy);
       if(this.holePosition.motion(enemy,{pursue})){
         this.noteMovementOwner('position');
         if(enemy&&!this.combatBusy&&this.canFight()&&!this.holePosition.plan&&!this.postPlaceMode())this.meleeTick(enemy);

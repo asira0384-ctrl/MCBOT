@@ -172,7 +172,10 @@ class Travel{
    }else{f.path=nav.groundPath(b,pose,destination,options);
      f.plannedAt=Date.now();f.plannedWorld=world;f.plannedGoal=destination.clone();
      stats.replans++;stats.lastReplanAt=f.plannedAt;
-     if(!f.path?.length){f.emptyPlans=(f.emptyPlans||0)+1;f.nextPlanAt=f.plannedAt+Math.min(2000,150*2**Math.min(4,f.emptyPlans-1));f.emptyGoal=destination.clone();stats.emptyPlans++;stats.lastEmptyAt=f.plannedAt;}
+     if(!f.path?.length){f.emptyPlans=(f.emptyPlans||0)+1;f.nextPlanAt=f.plannedAt+Math.min(2000,150*2**Math.min(4,f.emptyPlans-1));f.emptyGoal=destination.clone();stats.emptyPlans++;stats.lastEmptyAt=f.plannedAt;
+      // v0.3.35: boxed in (AutoTrap walls, anvils) with AutoBreak on: dig
+      // out instead of waiting. Breaking one anvil used to count as done.
+      if(f.emptyPlans>=2&&!this.escaping)this.startEnclosureEscape(destination,f.stopRadius);}
      else f.emptyPlans=0;}
   }
   while(f.path?.length&&(f.path[0].action==='swim'?Math.hypot(pose.x-f.path[0].position.x-.5,pose.z-f.path[0].position.z-.5)<.35:pose.distanceTo(f.path[0].position.offset(.5,0,.5))<.3))f.path.shift();
@@ -294,6 +297,70 @@ class Travel{
        if(!stop.equals(walking.origin)){const first=walking.origin.offset(sx,0,sz);this.failedEdges.set(this.edgeKey(walking.origin,first),Date.now()+8000);}
        else{const first=walking.origin.offset(sx,0,sz);this.failedEdges.set(this.edgeKey(walking.origin,first),Date.now()+8000);}}}if(this.following)this.following.plannedAt=0;b.worldMirror?.request(goal.x>>4,goal.z>>4,goal.y>>4,(goal.y+1.8)>>4,{force:true});this.lastPathFailure={at:Date.now(),from:{...walking.origin},to:{...goal},reason:e.message};}throw e;}}finally{b.removeListener('physicsTick',drive);if(this.walking===walking){this.walking=null;this.stopFollowing();}}
  }
+ // AutoBreak escape: when no walkable route exists, plan the same route with
+ // digging allowed (diggable, breakable, not bedrock-hard, not a block another
+ // worker claims, not our own SelfAnvil support/FeetTrap walls while they
+ // still protect us), dig the first blocking cells, and count the escape as
+ // done only when a normal walking route exists afterwards. Every attempt and
+ // result goes to escapeLog for Export Debug.
+ enclosed(p=this.bot.entity.position.floored()){
+  const nav=require('./navigation'),b=this.bot;
+  const headroom=nav.pass(b,p.offset(0,1,0));
+  return [[1,0],[-1,0],[0,1],[0,-1]].every(([x,z])=>{const q=p.offset(x,0,z);return !nav.pass(b,q)&&!(headroom&&nav.pass(b,q.offset(0,1,0)));});
+ }
+ startEnclosureEscape(destination,stopRadius=.7){
+  const r=this.runtime,w=r.worker,b=this.bot,s=w.state.desktopSettings||{};
+  if(!s.AutoBreak?.enabled||w.running||this.route||this.flight||this.embed||b.dead||!b.connected)return;
+  if(Date.now()<(this.escapeRetryAt||0))return;
+  if(!this.enclosed()){(this.escapeLog??=[]).push({at:Date.now(),result:'skipped',reason:'not_enclosed_route_blocked_elsewhere'});this.escapeLog=this.escapeLog.slice(-12);this.escapeRetryAt=Date.now()+3000;return;}
+  const controller=new AbortController();this.escaping={at:Date.now(),destination:destination.clone(),controller,phase:'planning',dug:[]};
+  this.escapeAttempt(destination,stopRadius,controller.signal).then(result=>this.finishEscape(result)).catch(e=>this.finishEscape({result:'failed',reason:e.message}));
+ }
+ finishEscape(entry){
+  const e=this.escaping;if(!e)return;
+  const record={at:e.at,endedAt:Date.now(),ms:Date.now()-e.at,start:{...this.bot.entity.position.floored()},destination:{x:+e.destination.x.toFixed(1),y:+e.destination.y.toFixed(1),z:+e.destination.z.toFixed(1)},dug:e.dug,obstacles:e.obstacles||[],...entry};
+  (this.escapeLog??=[]).push(record);this.escapeLog=this.escapeLog.slice(-12);
+  const st=this.stats??={};st.escapes=(st.escapes||0)+1;if(entry.result==='escaped'||entry.result==='already_free'){st.escapeSuccess=(st.escapeSuccess||0)+1;this.escapeFailStreak=0;}else{st.escapeFailures=(st.escapeFailures||0)+1;this.escapeFailStreak=(this.escapeFailStreak||0)+1;this.escapeRetryAt=Date.now()+Math.min(15000,2500*2**(this.escapeFailStreak-1));}
+  this.escaping=null;if(this.following){this.following.plannedAt=0;this.following.emptyPlans=0;this.following.nextPlanAt=0;}
+ }
+ escapeDiggable(block){
+  const w=this.runtime.worker,b=this.bot;if(!block?.solid||!block.diggable||!(block.hardness>=0)||block.hardness>50)return false;
+  const key=`${b.dimensionId}:${block.position.x},${block.position.y},${block.position.z}`,owner=w.manager.claims?.get(key);if(owner!==undefined&&owner!==w.id)return false;
+  // Our own SelfAnvil support blocks are kept (they are cleaned up by SelfAnvil).
+  if((this.runtime.anvilSupport||[]).some(s=>s.position?.x===block.position.x&&s.position?.y===block.position.y&&s.position?.z===block.position.z))return false;
+  return true;
+ }
+ async escapeAttempt(destination,stopRadius,signal){
+  const nav=require('./navigation'),b=this.bot,e=this.escaping;
+  if(!b.tool?.())return {result:'failed',reason:'no_pickaxe'};
+  for(let round=0;round<6;round++){
+   if(signal.aborted)return {result:'failed',reason:'aborted'};
+   const pose=b.entity.position;
+   const walkable=nav.groundPath(b,pose,destination,this.groundOptions({stopRadius,limit:600}));
+   if(walkable?.length){return {result:round?'escaped':'already_free',walkableSteps:walkable.length,rounds:round};}
+   const plan=nav.groundPath(b,pose,destination,this.groundOptions({stopRadius,limit:900,dig:true,canDig:block=>this.escapeDiggable(block)}));
+   const digs=(plan||[]).filter(step=>step.action==='dig').slice(0,2);
+   if(!digs.length){
+    const around=[[1,0],[-1,0],[0,1],[0,-1]].map(([x,z])=>{const q=pose.floored().offset(x,0,z),bl=b.blockAt(q),hd=b.blockAt(q.offset(0,1,0));return {x:q.x,y:q.y,z:q.z,feet:bl?.name,head:hd?.name,diggable:this.escapeDiggable(bl)||!bl?.solid};});
+    e.obstacles=around;
+    return {result:'failed',reason:plan?.length?'route_needs_no_digging_but_walk_failed':'no_diggable_route',around};
+   }
+   e.phase='digging';e.obstacles=digs.map(d=>({...d.position}));
+   for(const step of digs){
+    for(const point of [step.position.offset(0,1,0),step.position]){
+     const block=b.blockAt(point);if(!block?.solid)continue;
+     if(!this.escapeDiggable(block))return {result:'failed',reason:'block_not_allowed',block:{...point,name:block.name}};
+     // The hand is needed: CrystalAura/KillAura yield while escaping.
+     const until=Date.now()+2500;while((b.actionHandBusy||b.handUse)&&Date.now()<until)await new Promise(r=>setTimeout(r,50));
+     const started=Date.now();
+     try{await this.breakObstacle(block,signal);}catch(err){e.dug.push({...point,name:block.name,ok:false,reason:err.message});return {result:'failed',reason:'dig_failed:'+err.message};}
+     const live=b.blockAt(point);e.dug.push({...point,name:block.name,ok:!live?.solid,ms:Date.now()-started});
+     if(live?.solid)return {result:'failed',reason:'block_still_present_after_dig',block:{...point,name:live.name}};
+    }
+   }
+  }
+  return {result:'failed',reason:'too_many_rounds'};
+ }
  async breakObstacle(block,signal){
   await this.bot.dig(block,signal);const w=this.runtime.worker;if(w.running&&w.inArea?.(block.position)&&!w.owned(block.position)&&require('../../world/mining/mining').wanted(w,block)){
    const {addStat}=require('../../../src/shared/util');addStat(w.state.stats,block.name);addStat(w.state.session,block.name);w.recordMined(block.name);this.runtime.manager.store.save();
@@ -385,6 +452,9 @@ class Travel{
   if(this.floorEscape||this.prepareFloorEscape()){this.collisionRecovery={phase:'jump',at:Date.now(),reason:'浅い床の重なりからジャンプ'};return true;}
   if(!check.known){this.collisionRecovery={phase:'terrain',reason:'重なっている地形の受信待ち'};return true;}
   if(Date.now()-(this.collisionRefreshAt||0)>3000){const p=b.entity.position;this.collisionRefreshAt=Date.now();b.worldMirror?.request(p.x>>4,p.z>>4,p.y>>4,(p.y+1.8)>>4,{force:true});}
+  // Ask CA/KA to release the hand: they hold a lease almost continuously in
+  // combat, and this dig waited for a free hand forever.
+  this.handWantedAt=Date.now();
   if(b.handUse||b.actionHandBusy||b.mining)return true;
   if(Date.now()<(this.collisionRetryAt||0))return true;
   const p=b.entity.position,blocks=[];

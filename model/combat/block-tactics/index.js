@@ -31,7 +31,18 @@ function trapPositions(bot,enemy){
    if(!inside.has(key(wall))&&!solid(bot.blockAt(wall)))return [];
   }
  }
- return [...sides.map(([x,z])=>target.offset(x,1,z)).filter(q=>!inside.has(key(q.offset(0,-1,0)))),target.offset(0,2,0)];
+ const walls=sides.map(([x,z])=>target.offset(x,1,z)).filter(q=>!inside.has(key(q.offset(0,-1,0))));
+ const top=target.offset(0,2,0);
+ // v0.3.35: the head block touches no wall (the walls are diagonally below),
+ // so it never had a face to be placed against. Add one block on top of a
+ // wall first, away from us when possible, unless something already touches it.
+ const touching=sides.some(([x,z])=>solid(bot.blockAt(top.offset(x,0,z))))||solid(bot.blockAt(top.offset(0,1,0)));
+ const extra=[];
+ if(!touching&&walls.length){
+  const away=[...walls].sort((a,c)=>c.distanceTo(self)-a.distanceTo(self))[0];
+  extra.push(away.offset(0,1,0));
+ }
+ return [...walls,...extra,top];
 }
 
 function canPlace(bot,q){
@@ -160,6 +171,9 @@ async function selfAnvil(r,signal){
  if(last.id===id&&now-last.at<(settings['Retry Delay']??1000))return false;
  const column=[p.offset(0,-1,0),p,p.offset(0,1,0),q];
  if(column.some(pos=>selfDefense.isAnvil(b.blockAt(pos))))return false;
+ // v0.3.35: an anvil still falling is an entity, not a block; the column
+ // looked empty and a second anvil was placed on top of it.
+ if([...b.actors.values()].some(a=>/falling/i.test(`${a.name||''} ${a.type||''}`)&&a.dimension===b.dimensionId&&Math.abs(a.position.x-(p.x+.5))<.8&&Math.abs(a.position.z-(p.z+.5))<.8&&a.position.y>=p.y-1&&a.position.y<=q.y+3)){r.selfAnvilState={phase:'anvil_falling',at:now};return false;}
  if(last.id===id&&last.pendingUntil>now)return false;
  if(!air(b.blockAt(q))||!b.reach({position:q},range))return false;
  const item=b.find('anvil')||b.find('chipped_anvil')||b.find('damaged_anvil');if(!item)return false;
@@ -192,9 +206,14 @@ async function selfAnvil(r,signal){
   await b.place(q,b.find(item.name),signal,{timeout:Math.max(1000,(b.rttMs||150)*4),beforeSend:guard,confirmPlacement:()=>column.some(pos=>selfDefense.isAnvil(b.blockAt(pos)))});
   r.ownAnvil={cell:p,dimension:b.dimensionId,generation:b.worldGeneration,phase:selfDefense.isAnvil(b.blockAt(p))?'landed':'awaiting_fall'};
   r.selfAnvilLast.pendingUntil=Date.now()+Math.max(300,(b.rttMs||100)*3);
+  (r.selfAnvilStats??={placed:0,failed:0,supportPlaced:0}).placed++;r.selfAnvilState={phase:'placed',at:Date.now(),supports:temporary?.length||0};
   delete r.featureErrors?.SelfAnvil;
   return true;
- }catch(error){if(!signal.aborted){r.featureErrors??={};r.featureErrors.SelfAnvil={message:error.message,at:Date.now(),retryAt:Date.now()+1000};}return false;}
+ }catch(error){if(!signal.aborted){r.featureErrors??={};r.featureErrors.SelfAnvil={message:error.message,at:Date.now(),retryAt:Date.now()+1000};
+   // An unconfirmed anvil placement may still land: check the column for
+   // 2.5 s before trying again (duplicate anvils otherwise).
+   if(r.selfAnvilLast?.id===id)r.selfAnvilLast.pendingUntil=Date.now()+2500;
+   (r.selfAnvilStats??={placed:0,failed:0,supportPlaced:0}).failed++;r.selfAnvilState={phase:'failed',reason:error.message,at:Date.now()};}return false;}
  finally{try{if(temporary?.length&&settings['Reuse Support']===false)await cleanupAnvilSupport(r,signal);}finally{r.selfAnvilBusy=false;}}
 }
 
@@ -247,7 +266,15 @@ async function tick(r,enemy,signal){
  if((enabled(r,'AutoFill')||enabled(r,'HoleFill'))&&await fill(r,enemy,signal))return true;
  const range=name=>r.worker.state.desktopSettings[name]?.Range??5;
  if(enabled(r,'AutoTrap')&&b.entity.position.distanceTo(enemy.position)<=range('AutoTrap')){
-  const positions=trapPositions(b,enemy).filter(point=>canPlace(b,point));
+  // v0.3.35: the head block (y+2) has no support until a head-level wall
+  // exists, so it was filtered out of every batch built before the walls were
+  // confirmed. Keep a position whose support comes from an earlier position
+  // in the same batch; the per-send guard still requires the real support.
+  const positions=[];
+  for(const point of trapPositions(b,enemy)){
+   const adjacent=positions.some(q=>Math.abs(q.x-point.x)+Math.abs(q.y-point.y)+Math.abs(q.z-point.z)===1);
+   if(canPlace(b,point)||adjacent&&air(b.blockAt(point))&&!occupied(b,point))positions.push(point);
+  }
   if(positions.length){
    const results=await require('./placement-batch').placeBatch(b,positions,'obsidian',signal,{
     timeout:1400,guard:q=>{

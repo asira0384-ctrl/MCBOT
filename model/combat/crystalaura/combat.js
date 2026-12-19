@@ -16,7 +16,12 @@ function safetyReason(runtime,point,minRange=3){
 function ownClear(runtime,point){return !safetyReason(runtime,point);}
 ownClear.reason=safetyReason;
 function crystalBase(bot,enemy,runtime){
- const p=enemy.position.floored(),options=[],actors=[...(bot.actors?.values()||[])].filter(a=>a.player||/end(?:er)?_crystal/.test(a.name));
+ // v0.3.35: bases are measured from the ground the target stands on. A
+ // jumping or knocked-up target used to lift every candidate by up to two
+ // blocks (crystals placed far above the target's head).
+ let p=enemy.position.floored();
+ {for(let dy=0;dy<=3;dy++){const under=bot.blockAt(p.offset(0,-1-dy,0));if(under?.solid){p=p.offset(0,-dy,0);break;}}}
+ const feetY=p.y,options=[],actors=[...(bot.actors?.values()||[])].filter(a=>a.player||/end(?:er)?_crystal/.test(a.name));
  const sheltered=inHole(bot,enemy);
  // Exclusion reasons are counted for Debug ("why was no base chosen").
  const reasons={},exclude=r=>{reasons[r]=(reasons[r]||0)+1;};
@@ -24,7 +29,7 @@ function crystalBase(bot,enemy,runtime){
  for(let x=-3;x<=3;x++)for(let z=-3;z<=3;z++)for(const y of [-1,0,-2,1]){
   const q=p.offset(x,y,z),base=bot.blockAt(q),center=q.offset(.5,1,.5);
   if(!base||!['obsidian','bedrock'].includes(base.name))continue;
-  if(center.y>=enemy.position.y+1.5&&!sheltered){exclude('above_exposed_target');continue;}
+  if(center.y>=feetY+1.5&&!sheltered){exclude('above_exposed_target');continue;}
   if(!air(bot.blockAt(q.offset(0,1,0)))||!air(bot.blockAt(q.offset(0,2,0)))){exclude('blocked_space');continue;}
   if(center.distanceTo(enemy.position)>4){exclude('target_distance');continue;}
   if(!bot.reach(base,runtime?.config.crystalPlaceRange)){exclude('place_range');continue;}
@@ -78,7 +83,9 @@ class CrystalCombat{
  bestBase(enemy){const b=this.bot,now=Date.now(),signature=[String(enemy.id),...['x','y','z'].map(k=>Math.round(enemy.position[k]*2)),...['x','y','z'].map(k=>Math.round(b.entity.position[k]*2)),b.worldGeneration,b.worldMirror?.revision,b.inventoryRevision,this.runtime.config.crystalPlaceRange,this.runtime.config.crystalBreakRange,b.health].join(':');if(this.baseCache?.signature===signature&&now-this.baseCache.at<150)return this.baseCache.base;const base=crystalBase(b,enemy,this.runtime);this.baseCache={signature,at:now,base};return base;}
  pistonReady(){if(Date.now()>=(this.paRetryAt||0))return true;const p=this.piston;if(p&&(p.stage==='power'&&this.bot.blockAt(p.powerPos)?.name==='redstone_block'||p.stage==='crystal'&&this.placedCrystal(p))){this.paRetryAt=0;return true;}return false;}
  canPiston(enemy){const b=this.bot;if(!this.pistonReady()||!enemy||!this.runtime.config.pistoncrystal||enemy.sneaking||!inHole(b,enemy)||!(b.find('piston')||b.find('sticky_piston'))||!b.find('redstone_block')||!b.find('end_crystal'))return false;const plan=this.plan(enemy);return !!(plan&&ownClear(this.runtime,plan.base.position.offset(.5,1,.5)));}
- async tick(enemy,signal,{allowPiston=true}={}){const r=this.runtime,b=this.bot;if(!allowPiston){this.state='追従中はPAを待機';return enemy&&r.config.crystalaura?this.crystalTick(enemy,signal):false;}if(!enemy){if(this.piston)await this.cleanup(signal);this.state='攻撃対象がいません';return false;}
+ async tick(enemy,signal,{allowPiston=true}={}){const r=this.runtime,b=this.bot;
+  // An AutoBreak escape needs the hand to dig: CA/PA yield until it is done.
+  if(r.travel?.escaping?.phase==='digging'||Date.now()-(r.travel?.handWantedAt||0)<400){this.state='脱出のための採掘中は待機';this.stopReason='escape_digging';return false;}if(!allowPiston){this.state='追従中はPAを待機';return enemy&&r.config.crystalaura?this.crystalTick(enemy,signal):false;}if(!enemy){if(this.piston)await this.cleanup(signal);this.state='攻撃対象がいません';return false;}
   if(this.piston&&(!r.config.pistoncrystal||enemy.sneaking||!inHole(b,enemy))){await this.cleanup(signal);return true;}
   if(r.config.pistoncrystal&&!this.pistonReady())return r.config.crystalaura?this.crystalTick(enemy,signal):false;
   if(r.config.pistoncrystal&&!enemy.sneaking&&inHole(b,enemy)){const previous=this.piston,serial=this.pistonSerial;const result=await this.pistonTick(enemy,signal);if(previous||result||this.piston||serial!==this.pistonSerial||!r.config.crystalaura)return result;return this.crystalTick(enemy,signal);}

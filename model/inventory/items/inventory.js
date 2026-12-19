@@ -209,6 +209,17 @@ async function transact(bot,action,changes,signal,force){signal??=bot.operationS
     // A full inventory that still shows the old slots, received after the server could have
     // processed the move, is an explicit rejection (not silence).
     if(Date.now()-started>settleMs&&list.every((c,i)=>slotMatches(current(bot,c),before[i],c.item))&&!confirmedSlots(bot,list,before))contradicted=true;
+    // v0.3.35: the server's slot no longer holds what we sent as old_item (a
+    // pickup changed the count, or another item arrived). A legacy server
+    // validates old_item, so the move was rejected whatever the timing; in
+    // the 2026-12-19 field Debug this correction (anvil 51 -> 52) arrived
+    // 296 ms after sending and was ignored until the 1065 ms timeout.
+    if(legacy&&!confirmedSlots(bot,list,before)){
+     const stale=list.find((c,i)=>{const a=current(bot,c),b0=before[i],id=x=>x?.network_id||0;
+      if(same(a,b0)||looseSame(a,c.item))return false;
+      return id(a)===id(b0)?(a?.count||0)!==(b0?.count||0):id(a)!==id(c.item);});
+     if(stale){const e=Error('送信した元アイテムがサーバーの内容と違うため拒否されました');e.staleOldItem=true;trace(bot,'stale-old-item',{state:describe(bot,list)});fail(e);return;}
+    }
 
    };
    const onResponse=p=>{if(legacy)return;const r=p.responses?.find(r=>r.request_id===id);if(!r)return;
@@ -269,6 +280,13 @@ async function transact(bot,action,changes,signal,force){signal??=bot.operationS
   bot.lastInventoryAt=Date.now();bot[result]={id,status:'ok',mode:type,...stats,at:Date.now(),durationMs:Date.now()-(bot[pending]?.at??Date.now()),confirmedBy:response.optimistic?'no-correction':response.verifiedSnapshot?'inventory_snapshot':'item_stack_response'};
   if(signal?.aborted||epoch!==bot.abortVersion)throw Error('停止しました');return response;
  }catch(e){bot[result]={id,status:'failed',mode:type,...stats,at:Date.now(),reason:e.message};
+   // A stale old_item is a definite rejection: rebuild the swap from the
+   // server's current slots and send it once more immediately.
+   if(e.staleOldItem&&!action._staleRetry&&action.type_id==='swap'&&list.length===2&&bot.connected&&!signal?.aborted&&epoch===bot.abortVersion){
+    const a=clone(current(bot,list[0])),b1=clone(current(bot,list[1]));
+    (bot.inventoryStats??={ops:0,ok:0,failed:0,timeouts:0,optimistic:0,totalMs:0,maxMs:0,recent:[],byKind:{}}).staleRetries=(bot.inventoryStats.staleRetries||0)+1;
+    return transact(bot,{...action,_staleRetry:true},[{type:list[0].type,slot:list[0].slot,item:b1},{type:list[1].type,slot:list[1].slot,item:a}],signal,force);
+   }
    if(!managed&&e.inventoryUnconfirmed&&legacy&&!force&&bot.inventoryMode==='auto'&&bot.inventoryAutoFallback!==false&&bot.connected&&!bot.ended&&!signal?.aborted&&epoch===bot.abortVersion){
     const recovered=await stackFallback(bot,action,list,before,signal).catch(()=>null);
     if(recovered){if(recovered.verifiedSnapshot)bot[result]={id,status:'ok',mode:type,...stats,at:Date.now(),durationMs:Date.now()-started,confirmedBy:'late_inventory_snapshot'};return recovered;}

@@ -40,11 +40,15 @@ test('a partial slot echo is not committed as a silent legacy swap',async()=>{
 });
 test('ShieldSwap replaces a totem only in a protected hole and honours server cooldown',()=>{
  const {ShieldSwap}=load('model/combat/defense/shield-swap.js',{'./self-defense':{protectedHole:()=>true}});
- const cfg={enabled:true,RequireBackWall:true,AntiPiston:false,AntiAnchor:false,AntiCrystal:false};
+ // v0.3.35: the body must be fully inside the hole cell and the shield waits
+ // ShieldStableMs (default 800) after the conditions are met; this test checks
+ // the material/back-wall/cooldown logic, so the body stands at the cell
+ // centre and the wait is 0. Hysteresis is covered in v035 tests.
+ const cfg={enabled:true,RequireBackWall:true,AntiPiston:false,AntiAnchor:false,AntiCrystal:false,ShieldStableMs:0};
  const point=(x=0,y=0,z=0)=>({x,y,z,floored(){return this;},offset(a,b,c){return point(x+a,y+b,z+c);}});
  let floor='stone', upper='air';
  const bot=Object.assign(new EventEmitter(),{
-  client:new EventEmitter(),connected:true,health:20,entity:{position:point(),yaw:0},offhand:[{name:'totem'}],
+  client:new EventEmitter(),connected:true,health:20,entity:{position:point(.5,0,.5),yaw:0},offhand:[{name:'totem'}],
   name:item=>item?.name||'',list:()=>[{name:'shield'}],damage:()=>0,
   blockAt:p=>({solid:true,name:p.y===-1?floor:p.y===1?upper:'obsidian'})
  });

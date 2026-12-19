@@ -201,16 +201,66 @@ async function runRoute(name,o,t){
   errors:[...new Set(errors)].slice(0,4),trace:process.env.SIM_TRACE?trace:undefined,featureErrors:Object.keys(r.featureErrors||{})};
 }
 
+// ---- AutoBreak escape (v0.3.35) --------------------------------------------
+// The bot is boxed in; a target outside makes chase want to move. Success
+// means the bot actually moved away (> 2 blocks), not that a block broke.
+const escapes={
+ 'escape-A-anvil':{anvil:true},
+ 'escape-B-walls':{walls:'obsidian'},
+ 'escape-C-anvil-walls':{anvil:true,walls:'obsidian'},
+ 'escape-D-bedrock':{walls:'bedrock'},
+ 'escape-E-rewall':{walls:'obsidian',rewall:true},
+ // The 2026-12-19 09:20 Debug: our own SelfAnvil on the head inside a hole,
+ // chase wants to move, CrystalAura holds the hand lease on most ticks.
+ 'escape-F-own-anvil-busy-hand':{anvil:true,walls:'obsidian',ownAnvil:true,lease:true},
+};
+async function runEscape(name,o,t){
+ t.mock.timers.enable({apis:['setInterval','setTimeout','Date'],now:100000});
+ const {b,item}=adapter(t);
+ b.entity.position=new Vec3(.5,64,.5);b.health=20;b.items.fill(null);b.items[0]=item('diamond_sword');b.items[1]=item('netherite_pickaxe');
+ const blocks=new Map(),k=(x,y,z)=>`${x},${y},${z}`;
+ for(let x=-6;x<=14;x++)for(let z=-6;z<=6;z++)blocks.set(k(x,63,z),'stone');
+ if(o.walls)for(const [x,z] of [[1,0],[-1,0],[0,1],[0,-1]])for(const y of [64,65])blocks.set(k(x,y,z),o.walls);
+ if(o.anvil)blocks.set(k(0,65,0),'anvil');
+ const hard={stone:1.5,obsidian:50,bedrock:-1,anvil:5};
+ b.blockAt=p=>{const q=new Vec3(p.x,p.y,p.z).floored(),n=blocks.get(k(q.x,q.y,q.z));
+  return n?{position:q,solid:true,name:n,stateId:1,boundingBox:'block',diggable:hard[n]>=0,hardness:hard[n],shapes:n==='anvil'?[[.125,0,0,.875,1,1]]:[[0,0,0,1,1,1]]}:
+   {position:q,solid:false,name:'air',stateId:0,boundingBox:'empty',diggable:false,hardness:0,shapes:[]};};
+ b.terrainReady=true;b.terrainEstablished=true;
+ const dug=[];let rewalled=false;
+ b.tool=()=>b.items[1];b.miningTool=()=>b.items[1];b.reach=()=>true;b.visible=()=>true;
+ b.dig=async(block)=>{const q=block.position,n=blocks.get(k(q.x,q.y,q.z));if(!n)return;if(hard[n]<0)throw Error('unbreakable');
+  await new Promise(r=>setTimeout(r,n==='obsidian'?1800:n==='anvil'?400:300));blocks.delete(k(q.x,q.y,q.z));dug.push({...q,name:n});
+  if(o.rewall&&!rewalled&&n==='obsidian'){rewalled=true;setTimeout(()=>blocks.set(k(q.x,q.y,q.z),'obsidian'),100);}};
+ const r=startRuntime(b,{killaura:true},{AutoBreak:{enabled:true},AntiPiston:{enabled:true},SelfAnvil:{enabled:!!o.ownAnvil}});t.after(()=>r.destroy());
+ b.physicsEnabled=true;b.emit('spawn');
+ if(o.ownAnvil)r.ownAnvil={cell:new Vec3(0,64,0),dimension:b.dimensionId,generation:b.worldGeneration,phase:'landed',at:Date.now()};
+ const enemy={id:51n,name:'Enemy',player:true,dimension:0,position:new Vec3(8.5,64,.5)};b.actors.set('51',enemy);
+ const start=b.entity.position.clone();let movedAt=null,recovering=false;const errors=[];
+ const ticks=600;
+ for(let i=0;i<ticks;i++){
+  if(o.lease)b.actionHandBusy=i%5!==4&&Date.now()-(r.travel.handWantedAt||0)>=400&&r.travel.escaping?.phase!=='digging'?{kind:'crystal',at:Date.now()}:null;
+  r.motionTick();
+  if(!recovering){recovering=true;Promise.resolve(r.travel.recoverCollision?.(new AbortController().signal)).catch(e=>errors.push(e.message)).finally(()=>{recovering=false;});}
+  t.mock.timers.tick(50);for(let j=0;j<3;j++)await new Promise(res=>setImmediate(res));
+  if(movedAt==null&&b.entity.position.distanceTo(start)>2)movedAt=(i+1)*50;
+  if(movedAt!=null&&i*50>movedAt+1000)break;
+ }
+ const log=r.travel.escapeLog||[];
+ return {scenario:name,root:path.basename(ROOT),escaped:movedAt!=null,movedAtMs:movedAt,dug,escapeLog:log.map(e=>({result:e.result,reason:e.reason,ms:e.ms,dug:(e.dug||[]).length})),
+  heldMs:null,collision:b.collisionStats||null,recovery:r.travel.collisionRecovery||null,final:{x:+b.entity.position.x.toFixed(2),z:+b.entity.position.z.toFixed(2)},errors:[...new Set(errors)].slice(0,3),featureErrors:Object.keys(r.featureErrors||{})};
+}
+
 if(require.main===module){
 
-const which=(process.argv[2]||'all')==='all'?[...Object.keys(scenarios),...Object.keys(routes)]:process.argv[2].split(',');
+const which=(process.argv[2]||'all')==='all'?[...Object.keys(scenarios),...Object.keys(routes),...Object.keys(escapes)]:process.argv[2].split(',');
 for(const name of which){
  test(name,async t=>{
-  const result=routes[name]?await runRoute(name,routes[name],t):run(name,scenarios[name],t);
+  const result=escapes[name]?await runEscape(name,escapes[name],t):routes[name]?await runRoute(name,routes[name],t):run(name,scenarios[name],t);
   const line=JSON.stringify(result);
   if(process.env.SIM_OUT)fs.appendFileSync(process.env.SIM_OUT,line+'\n');
   else process.stdout.write(line+'\n');
  });
 }
 }
-module.exports={scenarios,run,routes,runRoute};
+module.exports={scenarios,run,routes,runRoute,escapes,runEscape};

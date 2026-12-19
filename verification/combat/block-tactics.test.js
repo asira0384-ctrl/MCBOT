@@ -12,7 +12,13 @@ test('AutoTrap plans around the shared hole but leaves both body cells clear',()
  }};
  const enemy={position:new Vec3(1.5,64,.5)};
  const planned=trapPositions(bot,enemy);
- assert.equal(planned.length,4);
+ // v0.3.35: 3 head-level walls, one support on top of a wall (the head block
+ // touches no wall otherwise and could never be placed), then the head block.
+ assert.equal(planned.length,5);
+ const top=planned.at(-1),support=planned.at(-2);
+ assert.equal(top.y,66);assert.equal(support.y,66);
+ assert.equal(Math.abs(support.x-top.x)+Math.abs(support.z-top.z),1);
+ assert(planned.slice(0,3).some(w=>w.x===support.x&&w.z===support.z&&w.y===65));
  assert(!planned.some(q=>q.y<66&&q.x===0&&q.z===0));
  outer.delete('2,0');
  assert.equal(trapPositions(bot,enemy).length,0);

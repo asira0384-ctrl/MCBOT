@@ -18,7 +18,7 @@ function walkable(bot,from,to){
  }
  return true;
 }
-function routeToHole(bot,enemy,range,escape){
+function routeToHole(bot,enemy,range,escape,minAdvantage=.4){
  const pos=bot.entity.position, start=pos.floored(), target=enemy?.position, candidates=[];
  const players=[...bot.actors.values()].filter(a=>a.player&&a.dimension===bot.dimensionId);
  const radius=Math.ceil(range);
@@ -27,7 +27,7 @@ function routeToHole(bot,enemy,range,escape){
   if(distance<.45||distance>range||!hardHole(bot,cell))continue;
   if(players.some(a=>a.position.distanceTo(goal)<.85))continue;
   const advantage=target?(goal.distanceTo(target)-pos.distanceTo(target))*(escape?1:-1):0;
-  if(target&&advantage<=.4)continue;
+  if(target&&advantage<=minAdvantage)continue;
   candidates.push({goal,score:advantage-distance*.15});
  }
  for(const candidate of candidates.sort((a,b)=>b.score-a.score).slice(0,6)){
@@ -42,7 +42,11 @@ function routeToHole(bot,enemy,range,escape){
 function wallGoal(runtime,cell,corner,backPriority,offset){
  const rear=runtime.selfDefense.rear;
  const upper=rear?.center.equals(cell)?rear.positions[0]:null;
- const yaw=runtime.bot.entity.yaw||0, x=Math.sin(yaw), z=-Math.cos(yaw);
+ // v0.3.35: lean toward the side away from the target, not the camera: the
+ // camera turns for every crystal and block, which moved the wall goal and
+ // shook the bot inside the hole.
+ const enemy=runtime.target?.position,ax=enemy?cell.x+.5-enemy.x:0,az=enemy?cell.z+.5-enemy.z:0;
+ const yaw=runtime.bot.entity.yaw||0, x=enemy&&Math.hypot(ax,az)>.1?ax:Math.sin(yaw), z=enemy&&Math.hypot(ax,az)>.1?az:-Math.cos(yaw);
  const [dx,dz]=backPriority&&upper?[upper.x-cell.x,upper.z-cell.z]:Math.abs(x)>Math.abs(z)?[Math.sign(x),0]:[0,Math.sign(z)];
  if(!corner)return cell.offset(.5+dx*offset,0,.5+dz*offset);
  const side=dx?(Math.sign(z)||1):(Math.sign(x)||1);
@@ -81,6 +85,8 @@ class HolePosition{
   // chase and WallHold/AutoHole took turns driving: forward/back oscillation.
   // Movement is world-space and driveStep does not turn while the hand is busy,
   // so ownership now stays with whoever had it; only new plans wait.
+  // Pursuit decided by the runtime (debounced) takes movement from positioning.
+  if(enemy&&r.chaseNeeded?.(enemy)&&!threatened){this.cancel();this.status={phase:'released',reason:'chasing_enemy'};return false;}
   const handBusy=!!(b.handUse||b.actionHandBusy||b.urgentOffhandPending);
   if(handBusy&&!this.ownsInput&&!this.plan){this.status={phase:'waiting',reason:'hand_busy'};return false;}
   if(pursue&&!threatened){
@@ -98,14 +104,19 @@ class HolePosition{
    const allowed=enemy&&tactical?.enabled&&(escape||!inHole||!r.chainHold?.(enemy))&&(tactical.Mode!=='Escape'||threatened||!inHole);
    const feature=allowed?'TacticalStep':autoHole?.enabled&&!inHole?'AutoHole':null;
    const range=Math.min(3.5,Math.max(1,feature==='TacticalStep'?tactical.Range??3.5:autoHole?.Range??3.5));
-   const route=feature&&routeToHole(b,enemy,range,feature==='TacticalStep'&&escape);
-   if(route)this.plan={...route,feature,range,dimension:b.dimensionId,generation:b.worldGeneration,expires:now+3500};
+   // v0.3.35: leaving a hole the bot already stands in needs a clear gain
+   // (1.2 blocks) and 2.5 s in the current hole; otherwise two holes near a
+   // moving enemy were swapped back and forth every cooldown (500 ms).
+   const settledIn=inHole&&now-(this.arrivedAt||0)<2500;
+   const route=feature&&!(feature==='TacticalStep'&&settledIn)&&routeToHole(b,enemy,range,feature==='TacticalStep'&&escape,inHole?1.2:.4);
+   if(feature==='TacticalStep'&&settledIn)this.status={phase:'holding',reason:'dwell_in_hole',sinceMs:now-(this.arrivedAt||0)};
+   if(route){this.plan={...route,feature,range,dimension:b.dimensionId,generation:b.worldGeneration,expires:now+3500};this.relocations=(this.relocations||0)+1;}
   }
   if(this.plan){
    const path=this.plan.path;
    while(path.length&&from.distanceTo(path[0].position.offset(.5,0,.5))<.23){path.shift();this.step=null;}
    if(!path.length){
-    this.status={phase:'arrived',mode:this.plan.feature,goal:{...this.plan.goal}};
+    this.status={phase:'arrived',mode:this.plan.feature,goal:{...this.plan.goal}};this.arrivedAt=now;
     this.plan=null;this.release();return true;
    }
    const next=path[0];
