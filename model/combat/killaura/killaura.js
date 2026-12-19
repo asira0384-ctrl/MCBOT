@@ -37,6 +37,19 @@ module.exports = {
     return task;
   },
   async performMelee(enemy, signal) {
+    const start=performance.now();
+    try {return await this.runMelee(enemy,signal);}
+    catch(e){this.meleeState=e.rotation||e.code||'attack_error';throw e;}
+    finally{
+      this.crystals?.obs?.time?.('meleeInternal',start);
+      const history=this.kaHistory??=[];
+      if(history.at(-1)?.state!==this.meleeState){
+        history.push({at:Date.now(),state:this.meleeState,ms:+(performance.now()-start).toFixed(2)});
+        if(history.length>32)history.shift();
+      }
+    }
+  },
+  async runMelee(enemy, signal) {
     if (this.travel?.escaping?.phase === 'digging' || Date.now() - (this.travel?.handWantedAt || 0) < 400) { this.meleeState = '脱出のための採掘中は待機'; return false; }
     const b = this.bot,epoch=b.positionEpoch;
     this.meleeState = '待機';
@@ -55,7 +68,7 @@ module.exports = {
       this.meleeState = '壁で遮られています';
       return false;
     }
-    if (Date.now() - this.lastAttack < (this.config.attackDelay ?? 100)) return false;
+    if (Date.now() - this.lastAttack < (this.config.attackDelay ?? 100)) {this.meleeState='attack_delay';return false;}
     // Invulnerability window: after a server-confirmed hit the target ignores
     // equal-damage hits for 10 ticks (500 ms). Sending into that window was
     // ~87% of KA traffic in the field Debug (expired / no_matching_notification)
@@ -66,6 +79,7 @@ module.exports = {
     // previous gated send: ignored -> wait longer, confirmed -> a little shorter.
     if (this.config.kaIgnoreIframes !== true) {
       const id = String(enemy.id), hurt = this.crystals?.obs?.lastHurt?.get(id), now = Date.now();
+      if(this.kaIframe?.target!=null&&this.kaIframe.target!==id)this.kaIframe=null;
       const st = this.kaIframe ??= { margin: 40, skips: 0, ignored: 0, confirmed: 0, last: null };
       // v0.3.36 root cause of "KA Requests 294 / Expired 88": only the latest
       // send was remembered. A second send that went out before the first
@@ -75,6 +89,7 @@ module.exports = {
       // landed in the invulnerability window (KA alone: 14 of 28 wasted in
       // the simulator). Sends are now kept in order and each hurt
       // notification is matched to the oldest unanswered send.
+      st.target=id;
       const q = st.outstanding = (st.outstanding || []).filter(o => o.id === id);
       // v0.3.37: a hurt notification is only ours when it arrives a plausible
       // time after a send. Field Debug 2026-12-19 11:49 showed notifications
@@ -94,7 +109,7 @@ module.exports = {
         // The send whose expected answer time (sent + confirm) is closest to
         // this notification caused it; older ones were ignored by the server.
         const src = this.crystals?.obs?.hurtSource?.get(id);
-        if (!(src && src.at === hurt && src.source !== 'ka')) q.forEach((o, i) => { const c = hurt - o.at; if (c < minC || c > maxC) return; if (k < 0 || (st.confirmMs && Math.abs(c - st.confirmMs) < Math.abs(hurt - q[k].at - st.confirmMs))) k = i; });
+        if (src?.at===hurt&&src.source==='ka') q.forEach((o, i) => { if(src.serial!==o.serial)return; const c = hurt - o.at; if (c < minC || c > maxC) return; if (k < 0 || (st.confirmMs && Math.abs(c - st.confirmMs) < Math.abs(hurt - q[k].at - st.confirmMs))) k = i; });
         if (k >= 0) {
           for (const o of q.splice(0, k)) { st.expired = (st.expired || 0) + 1; st.ignored++; if (o.sinceHurt < 650) st.margin = Math.min(150, st.margin + 15); }
           const o = q.shift(), c = hurt - o.at;
@@ -156,7 +171,7 @@ module.exports = {
       // takes the hand from CrystalAura.
       const blast = this.crystals?.obs?.lastBlast?.get(id);
       const blastTrust = this.crystals?.obs?.blastHurtRate ?? 0;
-      if (blast && blastTrust >= .3 && !(hurt > blast.at) && (blast.enemy == null || blast.enemy >= 4) && now - blast.at < 500 + st.margin) {
+      if (blast && !blast.judged && blastTrust >= .3 && !(hurt > blast.at) && (blast.enemy == null || blast.enemy >= 4) && now - blast.at < 500 + st.margin) {
         st.blastWaits = (st.blastWaits || 0) + 1;
         this.meleeState = 'CA爆発の無敵時間を待機';
         return false;
@@ -164,7 +179,7 @@ module.exports = {
       st.pending = { id, sinceHurt: hurt ? now - hurt : Infinity, sinceBlast: blast ? now - blast.at : Infinity };
     }
     const sword = this.combatSword();
-    if (!sword || require('../../inventory/items/inventory').touches(b, sword.slot) || require('../../inventory/items/inventory').touches(b, b.quickBarSlot) || sword.slot >= 9 && b.pendingStackRequest) {
+    if (!sword || require('../../inventory/items/inventory').touches(b, sword.slot) || require('../../inventory/items/inventory').touches(b, b.quickBarSlot) || sword.slot >= 9 && (b.pendingStackRequest||b.inventoryDraining||b.inventoryQueue?.length)) {
       this.meleeState = '剣の装填・サーバー確認待ち';
       return false;
     }
@@ -201,10 +216,21 @@ module.exports = {
         if(!latest||latest.distanceTo(sent.point)>.4)return false;
         this.crystals.obs.lastMeleeLook=sent;
       }
-      if (b.attack(current) === false) return false;
+      if (signal?.aborted||b.positionEpoch!==epoch||b.actors.get(String(enemy.id))!==current||b.actionHandBusy!==lease||
+          b.handUse||b.urgentOffhandPending||!this.config.killaura||this.paused||this.destroyed||b.pilotApply||
+          !b.name(b.items[b.quickBarSlot]).endsWith('_sword')||!this.canSeeEnemy(current)||this.meleeDistance(current)>this.config.range){
+        this.meleeState='target_or_hand_changed';return false;
+      }
+      if(this.config.rotateKA!==false&&b.wireLook){
+        const at=this.aimAtEnemy(current);
+        if(!at||b.wireLook.epoch!==epoch||require('../../../src/bedrock/r5-rotation').wireAngle(b,at)>12){
+          this.meleeState='rotation_mismatch';return false;
+        }
+      }
+      if (b.attack(current) === false) {this.meleeState='send_failed';return false;}
       { const t2 = Date.now(), a = .2; timing.samples++; timing.equipMs = timing.equipMs * (1 - a) + (t1 - t0) * a; timing.rotateMs = timing.rotateMs * (1 - a) + (t2 - t1) * a; timing.totalMs = timing.totalMs * (1 - a) + (t2 - t0) * a; timing.maxTotalMs = Math.max(timing.maxTotalMs, t2 - t0); if (this.lastAttack) timing.intervalMs = timing.intervalMs ? timing.intervalMs * .8 + (t2 - this.lastAttack) * .2 : t2 - this.lastAttack; }
-      this.crystals?.obs?.send('ka',{id:String(current.id),slot:b.quickBarSlot});
-      if (this.kaIframe?.pending?.id === String(current.id)) { const st = this.kaIframe, row = { ...st.pending, at: Date.now() }; (st.outstanding ||= []).push(row); if (st.outstanding.length > 8) st.outstanding.shift(); st.last = row; st.sentAt = row.at; st.sentId = row.id; st.pending = null; st.sent = (st.sent || 0) + 1; }
+      const receipt=this.crystals?.obs?.send('ka',{id:String(current.id),slot:b.quickBarSlot});
+      if (!this.config.kaIgnoreIframes&&this.kaIframe?.pending?.id === String(current.id)) { const st = this.kaIframe, row = { ...st.pending, at: receipt?.at??Date.now(),serial:receipt?.serial }; (st.outstanding ||= []).push(row); if (st.outstanding.length > 8) st.outstanding.shift(); st.last = row; st.sentAt = row.at; st.sentId = row.id; st.pending = null; st.sent = (st.sent || 0) + 1; }
       this.lastAttack = Date.now();
       this.attacks++;
       this.meleeState = '剣の選択後に攻撃要求を送信';

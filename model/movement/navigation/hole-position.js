@@ -54,9 +54,18 @@ function wallGoal(runtime,cell,corner,backPriority,offset){
 }
 function tacticalTrigger(settings,key){return settings?.[key]!==false;}
 class HolePosition{
+ set status(next){
+  const h=this.history??=[],last=h.at(-1);
+  if(last?.phase!==next.phase||last?.mode!==next.mode||last?.reason!==next.reason){
+   h.push({at:Date.now(),...next});if(h.length>24)h.shift();
+  }
+  this._status=next;
+ }
+ get status(){return this._status;}
  constructor(runtime){this.runtime=runtime;this.status={phase:'idle'};this.nextPlanAt=0;}
  cancel(){this.plan=null;this.release();this.step=null;}
  release(){
+  this.wallTarget=null;this.wallProgress=null;
   if(!this.ownsInput)return;
   this.ownsInput=false;
   const bot=this.runtime.bot;
@@ -66,7 +75,12 @@ class HolePosition{
   if(this.runtime.travel.following)return;
   bot.desiredMoveWorld=null;bot.desiredMoveSpeed=undefined;bot.setControlState('forward',false);
  }
- motion(enemy,{pursue=false}={}){
+ motion(enemy,options){
+  const started=performance.now();
+  try{return this.runMotion(enemy,options);}
+  finally{this.lastMs=+(performance.now()-started).toFixed(3);}
+ }
+ runMotion(enemy,{pursue=false}={}){
   const r=this.runtime,b=r.bot,s=r.worker.state.desktopSettings||{},now=Date.now();
   const from=b.entity.position, cell=from.floored();
   const hit=this.health!==undefined&&b.health<this.health;
@@ -124,26 +138,55 @@ class HolePosition{
    if(!this.ownsInput){r.travel.stopFollowing();this.ownsInput=true;}
    this.step??={goal:next.position.offset(.5,0,.5),action:next.action,origin:cell,dimension:b.dimensionId,at:now,progressAt:now};
    r.travel.driveStep(this.step,{positioning:true});
-   if(this.step.error||now-this.step.progressAt>1200){this.plan=null;this.release();return false;}
+   if(this.step.error||now-this.step.progressAt>1200){
+    this.status={phase:'released',reason:this.step.error?'path_blocked':'step_no_progress',goal:{...this.step.goal}};
+    this.plan=null;this.release();return false;
+   }
    this.status={phase:'walking',mode:this.plan.feature,goal:{...this.plan.goal}};
    return true;
   }
   const wall=s.WallHold;
   let goal;
-  if(!goal&&wall?.enabled&&inHole)goal=wallGoal(r,cell,wall.CornerPriority!==false,wall.BackWallPriority!==false,Math.min(.25,Math.max(.01,wall.Offset??.17)));
+  if(wall?.enabled&&inHole){
+   const offset=Math.min(.25,Math.max(.01,wall.Offset??.17),Math.max(0,.5-(b.entity.width||.6)/2-.003));
+   const tag=[b.dimensionId,b.positionEpoch,cell.x,cell.y,cell.z,wall.CornerPriority,wall.BackWallPriority,offset].join('/');
+   const next=wallGoal(r,cell,wall.CornerPriority!==false,wall.BackWallPriority!==false,offset);
+   // A brief change in the enemy's side must not reverse both input axes.
+   const old=this.wallTarget;
+   if(old?.tag!==tag)this.wallTarget={tag,point:next};
+   else if(old.point.equals(next))old.pending=null;
+   else if(!old.pending?.equals(next)){old.pending=next;old.since=now;}
+   else if(now-old.since>=180)this.wallTarget={tag,point:next};
+   goal=this.wallTarget.point;
+  }
   if(goal&&!walkable(b,from,goal))goal=wallGoal(r,cell,false,wall.BackWallPriority!==false,Math.min(.17,wall.Offset??.17));
   if(!goal||!walkable(b,from,goal)){this.release();this.status={phase:'idle',reason:'no_safe_position'};return false;}
+  if(this.stuck?.goal.equals(goal)&&this.stuck.epoch===b.positionEpoch&&
+    this.stuck.revision===b.worldMirror?.revision&&this.stuck.from.distanceTo(from)<.025){
+   this.status={phase:'released',reason:'wall_no_progress',goal:{...goal}};return false;
+  }
+  this.stuck=null;
   if(!this.ownsInput)r.travel.stopFollowing();
   this.ownsInput=true;
   const delta=goal.minus(from),distance=Math.hypot(delta.x,delta.z);
-  this.status={phase:distance<.045?'arrived':'walking',mode:this.plan?.feature||'WallHold',goal:{...goal}};
-  if(distance<.045){
+  const arrived=distance<(this.status.phase==='arrived'&&this.status.mode==='WallHold' ? .068 : .035);
+  this.status={phase:arrived?'arrived':'walking',mode:'WallHold',goal:{...goal}};
+  if(arrived){
+   this.wallProgress=null;
    b.desiredMoveWorld=null;b.desiredMoveSpeed=undefined;b.setControlState('forward',false);
    this.plan=null;
    return true;
   }
+  const last=this.wallProgress;
+  if(!last||!last.goal.equals(goal)||distance<last.distance-.008)this.wallProgress={goal,distance,at:now};
+  else if(now-last.at>700){
+   // Input produced no displacement. Release it and let travel re-evaluate
+   // collisions. Do not push into the same wall until the pose or view changes.
+   this.stuck={goal,from:from.clone(),epoch:b.positionEpoch,revision:b.worldMirror?.revision};
+   this.release();this.status={phase:'released',reason:'wall_no_progress',goal:{...goal}};return false;
+  }
   b.desiredMoveWorld={x:delta.x/distance,z:delta.z/distance};
-  b.desiredMoveSpeed=Math.min(distance,.11);
+  b.desiredMoveSpeed=Math.min(distance*.75,.1);
   b.setControlState('forward',true);b.setControlState('jump',false);
   return true;
  }

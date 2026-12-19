@@ -1,5 +1,4 @@
 'use strict';
-const {Vec3}=require('vec3');
 const hand = require('../../inventory/items/hand');
 const inventory = require('../../inventory/items/inventory');
 const {useItem} = require('../../../src/bedrock/protocol');
@@ -20,7 +19,7 @@ function preferCrystal(runtime,enemy=runtime.target) {
 }
 function restoreSword(runtime,enemy) {
   const b = runtime.bot;
-  if (!b.select || busy(b) || !b.items) return false;
+  if (!b.select || busy(b) || !b.items || inventory.touches(b,b.quickBarSlot)) return false;
   if(preferCrystal(runtime,enemy)){
     const crystal=stock(b).stack;
     if(crystal && crystal.slot<9 && b.quickBarSlot!==crystal.slot){
@@ -62,6 +61,10 @@ async function prepare(runtime,lease,stack,signal,enemy) {
   let slot=stack.slot;
   lease.enemy=enemy;
   const silent=!preferCrystal(runtime,enemy)&&runtime.config.crystalSwap!=='Switch';
+  if(slot>=9&&(b.pendingStackRequest||b.inventoryDraining||b.inventoryQueue?.length)){
+    if(lease.metrics)lease.metrics.blocked='inventory_busy';
+    return false;
+  }
   if (!silent || slot>=9) {
     const start=performance.now();
     try{await b.equip(slot,signal);}
@@ -100,10 +103,18 @@ function finish(runtime,lease) {
 }
 
 // Shared by standalone CA and both Chain endpoints. A send is not an ACK.
-function dispatch(bot,base,retiring,predictBreak=false) {
+function dispatch(bot,base,retiring) {
   const lease=bot.actionHandBusy;
   if (!valid(bot,lease))return false;
   const slot=lease.crystalSlot;
+  if(bot.inventoryOpen){
+    if(bot.inventoryDraining||bot.pendingStackRequest||bot.urgentOffhandPending){
+      if(lease.metrics)lease.metrics.blocked='inventory_open_pending';
+      return false;
+    }
+    bot.closeContainer();
+    if(bot.inventoryOpen||!valid(bot,lease))return false;
+  }
   if (lease.silent && !lease.wireSelected) {
     lease.swapAt=performance.now();
     bot.client.queue('mob_equipment',{runtime_entity_id:bot._runtimeEntityId,
@@ -118,14 +129,11 @@ function dispatch(bot,base,retiring,predictBreak=false) {
   const {x,y,z}=base.position;
   const start=performance.now();
   bot.client.queue('inventory_transaction',tx);
-  const row=lease.metrics?.send('place',{retiring,base:[x,y,z].join(','),point:[x+.5,y+1,z+.5],slot,stackId:lease.stack,
+  lease.metrics?.send('place',{retiring,base:[x,y,z].join(','),point:[x+.5,y+1,z+.5],slot,stackId:lease.stack,
     item:bot.name(bot.items[slot]),face:1,click:tx.transaction.transaction_data.click_pos,
     block:base.name,blockRuntime:base.stateId,swap:lease.silent?'Silent':'Switch',
     yaw:bot.entity.yaw,pitch:bot.entity.pitch});
   lease.metrics?.time('placeQueue',start);
-  // The crystal's runtime ID is the next free actor ID. Queueing the break in the
-  // same ordered batch removes the spawn-ACK round trip from the cycle.
-  if(predictBreak&&row)lease.metrics.ca.predict(new Vec3(x+.5,y+1,z+.5),row);
   hand.flush(bot);
   return true;
 }

@@ -30,7 +30,7 @@ class Pipeline {
   reserved(owner,p){
     const c=this.ca.runtime.config;
     const blocked=q=>q&&(Math.abs(q.x-p.x)<2&&Math.abs(q.y-p.y)<2&&Math.abs(q.z-p.z)<2||
-       q.distanceTo(p)<=(c.chainRange??3.07));
+       q.distanceTo(p)<=(c.chain?(c.chainRange??3.07):3.07));
     for(const l of this.lanes){
       if(l===owner)continue;
       if(blocked(l.strike?.trigger)||blocked(l.strike?.payload)||

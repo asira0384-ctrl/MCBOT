@@ -296,7 +296,12 @@ class Runtime {
     this.resumeCleanup = false;
     this.resumeMining = false;
     this.postMelee = null;
-    if(!on && ['crystalaura','pvp'].includes(feature))this.crystals.pipeline.reset();
+    if(!on && ['crystalaura','pvp'].includes(feature)){
+      this.crystals.pipeline.reset();
+      this.crystals.pendingCrystal=this.crystals.pendingBreak=this.crystals.baseCache=null;
+      this.crystals.strategy='disabled';
+      this.crystals.obs.lastNotice=null;
+    }
     if (!on && ['feettrap', 'pvp'].includes(feature)) {
       this.crystals.trapAbort?.abort();
       this.selfDefense.stop();
@@ -504,10 +509,21 @@ class Runtime {
   }
   chaseNeeded(enemy=this.target){
     const now=Date.now(),st=this.chaseState??={active:false,since:now,pending:null,stalled:false};
-    if(!enemy?.position){st.active=false;st.pending=null;st.stalled=false;return false;}
+    if(!enemy?.position){st.active=false;st.pending=null;st.stalled=false;st.target=null;return false;}
+    const target=[this.bot.worldGeneration,this.bot.dimensionId,String(enemy.id)].join('/');
+    if(st.target!==target){
+      st.active=false;st.pending=null;
+      st.started=st.target===undefined?(this.engagedAt||now):now;
+      st.target=target;
+    }
     const usable=this.attackPathUsable(enemy);
-    const idle=now-Math.max(this.lastAttack||0,this.crystals?.lastProgressAt||0);
-    st.stalled=!!(this.config.killaura&&this.config.crystalaura&&now-(this.engagedAt||now)>=3000&&idle>=3000&&!this.meleeMayReach(enemy));
+    // engagedAt is a heartbeat for assist and logging. It is refreshed every
+    // motion tick, even when no action has succeeded for several seconds.
+    const ca=this.crystals;
+    st.idleMs=now-Math.max(st.started,this.lastAttack||0,ca?.lastProgressAt||0);
+    st.stalled=!!(this.config.killaura&&this.config.crystalaura&&st.idleMs>=3000&&
+      !this.meleeMayReach(enemy)&&!this.needsFood?.()&&!this.bot.handUse&&!this.bot.urgentOffhandPending&&
+      !ca?.piston&&!ca?.boost&&!this.selfDefense?.task);
     const want=!usable||st.stalled;
     if(want===st.active){st.pending=null;return st.active;}
     if(!st.pending||st.pending.value!==want)st.pending={value:want,at:now};
@@ -519,7 +535,7 @@ class Runtime {
       this.canSeeEnemy(enemy)&&!!this.combatSword();
   }
   holdCombatHole(enemy=this.target){
-    if(this.chaseState?.active&&enemy&&!this.attackPathUsable(enemy))return false;
+    if(this.chaseState?.active&&enemy&&(this.chaseState.stalled||!this.attackPathUsable(enemy)))return false;
     if(this.chainHold(enemy))return true;
     if(enemy && this.crystalMayReach(enemy) && !this.crystals.boost &&
        require('../../model/movement/navigation/hole-position').hardHole(this.bot,this.bot.entity.position.floored())){
@@ -628,6 +644,11 @@ class Runtime {
     if(md.recentSwitches)md.recentSwitches=md.recentSwitches.filter(t=>now-t<5000);
   }
   updateCombatChase(enemy){
+    if(this.selfDefense?.adjust||this.selfDefense?.task||this.holePosition?.plan||this.holePosition?.ownsInput){
+      this.noteMovementOwner(this.holePosition?.ownsInput?'position':'defense');
+      return;
+    }
+    this.chaseNeeded(enemy);
     this.noteMovementOwner('chase');
     if(this.holdCombatHole(enemy)){
       this.travel.stopFollowing();
@@ -639,10 +660,11 @@ class Runtime {
     // could be used) and, when sight/reach toggled, made it walk in and out.
     const ka=this.meleeMayReach(enemy),ca=!!this.config.crystalaura&&!!this.bot.find?.('end_crystal');
     const caStandoff=Math.min(4,Math.max(3.4,(this.config.crystalPlaceRange??6)-2));
-    const desired=ka?this.config.range*.8:ca?caStandoff:.7;
+    const recovery=this.chaseState?.active&&this.chaseState.stalled;
+    const desired=ka?this.config.range*.8:ca?(recovery?Math.min(caStandoff,Math.max(1,this.config.range*.8)):caStandoff):.7;
     const distance=this.bot.entity.position.distanceTo(enemy.position);
     const md=this.movementDebug??={collisions:0,standoff:null};
-    const held=md.standoff?.holding&&this.movementDebug.standoff.target===String(enemy.id);
+    const held=md.standoff?.holding&&md.standoff.target===String(enemy.id)&&md.standoff.desired===+desired.toFixed(2);
     // Hysteresis: once in position, resume only after the target moves 1 block further away.
     const resume=desired+(desired>.7?1:.3);
     md.standoff={target:String(enemy.id),desired:+desired.toFixed(2),distance:+distance.toFixed(2),holding:distance<=(held?resume:desired),by:ka?'killaura':ca?'crystalaura':'none'};
@@ -1032,10 +1054,7 @@ class Runtime {
     }
     if(this.holePosition.plan&&!this.config.crystalaura)return;
     const observations=this.crystals.obs;
-    if(observations.lastNotice!=null&&!observations.pulseMeasured){
-      observations.pulseMeasured=true;
-      observations.time('noticeToPulse',observations.lastNotice);
-    }
+    observations.pulseNotice();
     const enemy = this.chooseTarget();
     const cleanupAnvil = this.anvilSupport?.length && Date.now() > (this.nextAnvilCleanup || 0);
     if (!enemy && !cleanupAnvil && !(this.fillHole && blockTactics.enabled(this,'AutoFill'))) {
@@ -1067,6 +1086,15 @@ class Runtime {
       if (due!=null && !controller.signal.aborted) this.expediteCombat(due);
     }
   }
+  syncCombatHand(enemy){
+    const b=this.bot;
+    if(!enemy||this.paused||b.actionHandBusy||b.handUse||b.urgentOffhandPending||b.manualInventoryBusy||
+       b.pilotApply||b.pendingStackRequest||this.pistonExclusive||this.crystals.piston||this.crystals.boost||
+       this.consumeTask||this.worker.running||!this.config.crystalaura||this.config.crystalSwap!=='Switch')return;
+    if(Date.now()-(this.handSyncAt||0)<100)return;
+    this.handSyncAt=Date.now();
+    require('../../model/combat/crystalaura/mainhand').restoreSword(this,enemy);
+  }
   async combat(enemy, signal) {
     const b = this.bot,
       point = enemy.position.offset(0, 1, 0),
@@ -1074,7 +1102,7 @@ class Runtime {
     if (!manualFollow && this.config.anticrystal && !b.handUse && !this.travel.embed && !this.travel.flight?.jetpack && !this.travel.floorEscape && Date.now() > (this.burrowBlockedUntil || 0)) this.travel.bury(this.config.burrowDepth);
     const effect = b.effects.get(5);
     const potion = equipment.strengthPotion(b);
-    const crystalPending=this.crystals.obs.lastNotice!=null||this.crystals.pipeline.pending||
+    const crystalPending=this.crystals.obs.noticeActive()||this.crystals.pipeline.pending||
       this.crystals.pendingBreak||this.crystals.pendingCrystal;
     if (potion && !crystalPending && (!effect || effect.expires <= Date.now()) && Date.now() - this.lastStrength > 10000) this.startUse('力のポーション', potion);
     if (signal?.aborted || !b.actors.has(String(enemy.id)) || !require('../../model/combat/targeting/tactics').eligible(this, enemy)) return;
@@ -1109,6 +1137,7 @@ class Runtime {
       await this.maintenance('Jetpack', () => this.crystals.jetpackTick(enemy, signal), signal);
       if (this.travel.flight?.jetpack) return;
     }
+    this.syncCombatHand(enemy);
     const doCrystals = async () => {
       if (this.config.crystalaura || this.config.pistoncrystal || this.crystals.piston) await this.maintenance('Crystal/PA', () => this.crystals.tick(enemy, signal, {
         allowPiston: !manualFollow
@@ -1120,7 +1149,7 @@ class Runtime {
     const distance = b.entity.position.distanceTo(enemy.position);
     const sword=this.config.killaura&&this.meleeDistance(enemy)<=this.config.range&&this.canSeeEnemy(enemy)?this.combatSword():null;
     const inReach=!!sword;
-    const pendingNotice=this.crystals.obs.lastNotice!=null;
+    const pendingNotice=this.crystals.obs.noticeActive();
     const fastCA=!!(pendingNotice&&this.config.crystalaura&&!this.crystals.piston&&!this.crystals.boost);
     const caFirst=fastCA&&(this.postPlaceMode()||!inReach||sword?.slot>=9||this.config.rotateDelayKA>0)&&(!chainReady||this.config.chainKAFirst===false||
       sword?.slot>=9||this.config.rotateDelayKA>0);

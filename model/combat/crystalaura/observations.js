@@ -1,7 +1,7 @@
 'use strict';
 const isCrystal=a=>a&&!a.player&&/^(?:minecraft:)?end(?:er)?_crystal$/.test(a.name);
 const types=['ka','place','break','chain'];
-const series=()=>({requests:0,observed:0,expired:0,late:0,totalMs:0,requestTimes:[],events:[]});
+const series=()=>({requests:0,coalesced:0,observed:0,expired:0,late:0,totalMs:0,requestTimes:[],events:[]});
 const push=(a,x,limit=64)=>{a.push(x);if(a.length>limit)a.shift();};
 const rate=(a,now)=>a.filter(t=>t>now-1000).length;
 const idOf=a=>String(a.id);
@@ -30,25 +30,33 @@ class Observations{
    if(['hurt_animation','hurt',2].includes(p.event_id)){
     const id=String(p.runtime_entity_id);
     if(this.lastHurt.size>=64&&!this.lastHurt.has(id))this.lastHurt.delete(this.lastHurt.keys().next().value);
-    this.lastHurt.set(id,Date.now());
+    const t=Date.now();
+    if(t-(this.lastHurt.get(id)??-Infinity)<25)return;
+    this.lastHurt.set(id,t);
+    this.prune(t);
     // v0.3.37: decide what caused this notification: one of our explosions
     // (expected about one break answer after the break request), one of our
     // sword hits (expected one KA answer after the send), or something else.
     // A notification is given to whichever expectation it is closest to;
     // one far from both is "other" (another player, fall, potion...).
     const ki=this.ca.runtime?.kaIframe,own=(ki?.confirmSamples||[]).length>=3?ki.confirmMs:0,known=this.b.combatResponseMs||this.b.inventoryEchoMs||own||0;
-    const t=Date.now(),ref=known||300,floor=known*.6,cm=ki?.confirmMs||ref;
+    const ref=known||300,floor=known*.6,cm=ki?.confirmMs||ref;
     const blasts=(this.blasts?.get(id)||[]).filter(x=>!x.judged&&t-x.at>=floor&&t-x.at<=ref+500);
-    const cands=this.pending.filter(x=>x.kind==='ka'&&x.id===id&&t-x.at>=floor&&t-x.at<=(known?Math.max(ref*1.6+100,own*1.3):1500));
+    const cands=this.pending.filter(x=>x.kind==='ka'&&!x.expired&&x.id===id&&t-x.at>=floor&&t-x.at<=(known?Math.max(ref*1.6+100,own*1.3):1500));
     const bestB=blasts.reduce((a,x)=>!a||Math.abs(t-x.at-ref)<Math.abs(t-a.at-ref)?x:a,null);
     const row=cands.reduce((a,x)=>!a||Math.abs(t-x.at-cm)<Math.abs(t-a.at-cm)?x:a,null);
     const dB=bestB?Math.abs(t-bestB.at-ref):Infinity,dK=row?Math.abs(t-row.at-cm):Infinity;
     // Both plausible: the server applies them in send order, so the earlier
     // request made the damage and the later one landed in its window.
     const tolB=known?Math.max(150,ref*.5):Infinity,tolK=known||ki?.confirmMs?Math.max(150,cm*.5):Infinity;
-    let source=dB<=tolB&&dB<=dK?'blast':dK<=tolK?'ka':dB<=tolB?'blast':'other';
-    if(bestB&&row&&dB<=tolB&&dK<=tolK)source=bestB.at<=row.at?'blast':'ka';
-    (this.hurtSource??=new Map()).set(id,{at:t,source});if(this.hurtSource.size>64)this.hurtSource.delete(this.hurtSource.keys().next().value);
+    // Infinity <= Infinity used to match a nonexistent explosion on cold start.
+    let source=bestB&&dB<=tolB?'blast':row&&dK<=tolK?'ka':'other';
+    if(bestB&&row&&dB<=tolB&&dK<=tolK){
+     // A request one or more ticks closer to its expected answer wins.
+     // Overlapping time windows alone cannot prove the source of damage.
+     source=Math.abs(dB-dK)>45?(dB<dK?'blast':'ka'):bestB.at<=row.at?'blast':'ka';
+    }
+    (this.hurtSource??=new Map()).set(id,{at:t,source,serial:source==='ka'?row.serial:null});if(this.hurtSource.size>64)this.hurtSource.delete(this.hurtSource.keys().next().value);
     (this.hurtSources??={blast:0,ka:0,other:0})[source]++;
     if(source==='blast'){bestB.judged=true;this.blastHurtRate=(this.blastHurtRate??0)*.8+.2;}
     if(row&&source==='ka')this.complete(row,'hurt_notification');
@@ -71,7 +79,12 @@ class Observations{
     if(this.health.size>=96&&!this.health.has(id))this.health.delete(this.health.keys().next().value);
     this.health.set(id,{value,at:Date.now()});
   };
-  this.clear=()=>{this.lastNotice=null;this.baseRates.clear();this.waitReasons={};this.health.clear();this.samples=[];this.pending=[];ca.pipeline?.reset();ca.pendingBreak=ca.pendingCrystal=null;ca.baseCache=null;};
+  this.clear=()=>{
+    this.lastHurt.clear();this.lastBlast?.clear();this.blasts?.clear();this.hurtSource?.clear();
+    this.blastHurtRate=0;this.ca.runtime.kaIframe=null;this.ca.runtime.postMelee=null;
+    this.ca.failedBases?.clear();this.ca.misses?.clear();this.ca.predictState={enabled:false,windows:0,matched:0,missed:0};
+    this.ca.lastProgressAt=0;this.ca.runtime.chaseState=null;this.ca.replaceBlockedUntil=this.ca.replaceMisses=0;this.observedMax={};
+    this.lastNotice=null;this.baseRates.clear();this.waitReasons={};this.health.clear();this.samples=[];this.pending=[];ca.pipeline?.reset();ca.pendingBreak=ca.pendingCrystal=null;ca.baseCache=null;};
   for(const [k,f]of this.listeners())this.b.on?.(k,f);
   this.b.client?.on?.('update_attributes',this.attributes);
   this.b.client?.on?.('entity_event',this.event);
@@ -83,6 +96,17 @@ class Observations{
   this.b.client?.removeListener?.('update_attributes',this.attributes);
   this.b.client?.removeListener?.('inventory_slot',this.slot);
   this.b.client?.removeListener?.('update_block',this.correction);
+ }
+ noticeActive(){
+  if(this.lastNotice==null)return false;
+  if(performance.now()-this.lastNotice<=this.timeout())return true;
+  this.noticeExpired=(this.noticeExpired||0)+1;
+  this.lastWait={...this.waitReasons,expired:true,elapsedMs:performance.now()-this.lastNotice};
+  this.lastNotice=null;this.waitReasons={};return false;
+ }
+ pulseNotice(){
+  if(!this.noticeActive()||this.pulseMeasured)return;
+  this.pulseMeasured=true;this.time('noticeToPulse',this.lastNotice);
  }
  blockedBy(reason){
   if(this.lastNotice!=null)this.waitReasons[reason]=(this.waitReasons[reason]||0)+1;
@@ -116,7 +140,11 @@ class Observations{
   const r={...detail,kind,serial:++this.sequence,at:now,until:now+this.timeout()};
   if(kind==='place'){
     r.count=this.b.items[r.slot]?.count;
-    const maxPrediction=Math.max(0,Math.min(10,this.ca.runtime.config.crystalPredict||0));
+    const pos=this.b.entity?.position;
+    if(pos&&r.point)r.distance=Math.hypot(r.point[0]-pos.x,r.point[1]-pos.y-1.62,r.point[2]-pos.z);
+    const window=this.ca.predictWindow?.();
+    if(window)r.prediction={after:window.after,count:window.count};
+    const maxPrediction=!this.ca.predictWindow&&Math.trunc(Math.max(0,Math.min(10,this.ca.runtime.config.crystalPredict||0)));
     if(maxPrediction){
       let high=0n;
       for(const a of this.b.actors.values())if(/^\d+$/.test(String(a.id))&&BigInt(a.id)>high)high=BigInt(a.id);
@@ -124,6 +152,11 @@ class Observations{
     }
   }
   const s=this.stats[kind];s.requests++;push(s.requestTimes,now,128);
+  // Multiple attempts in a single server tick have no separate hurt evidence.
+  if(kind==='ka'){
+    const prior=this.pending.findLast(x=>x.kind==='ka'&&x.id===r.id&&!x.expired&&now-x.at<50);
+    if(prior){s.coalesced++;return prior;}
+  }
   push(this.pending,r,128);
   return r;
  }
@@ -134,6 +167,10 @@ class Observations{
   const s=this.stats[row.kind],ms=Math.max(0,now-row.at);
   s.observed++;s.totalMs+=ms;push(s.events,now,128);
   if(row.expired)s.late++;
+  if(row.kind==='place'&&Number.isFinite(row.distance)){
+   this.observedMax??={};
+   if(row.distance>(this.observedMax.place?.max||0))this.observedMax.place={max:row.distance,measure:'eye_to_top_center',at:now};
+  }
   if(row.kind==='break'){
     const sample=this.samples.find(x=>x.serial===row.serial);
     if(sample){
@@ -150,6 +187,7 @@ class Observations{
    b.combatResponseMs=Math.round((b.combatResponseMs||ms)*.75+ms*.25);
   push(this.history,{...row,proof,actorId,elapsedMs:ms,receivedAt:now},32);
   if(row.kind!=='ka'){
+   this.ca.lastProgressAt=now;
    if(this.lastNotice==null){ this.lastNotice=performance.now(); this.pulseMeasured=false; }
    const r=this.ca.runtime;
    if(r.onCombatActor&&r.config.crystalaura&&!r.destroyed)r.expediteCombat(now);
@@ -158,6 +196,7 @@ class Observations{
  spawn(a){
   if(!isCrystal(a)||!a.position||a.dimension!=null&&a.dimension!==this.b.dimensionId)return;
   const p=a.position;
+  this.prune(Date.now());
   const candidates=this.pending.filter(r=>r.kind==='place'&&r.prior!==idOf(a)&&!r.retiring?.includes(idOf(a))).map(r=>{
    const [x,y,z]=r.point;
    return {r,d:Math.hypot(x-p.x,z-p.z),dy:Math.abs(y-p.y)};
@@ -171,7 +210,7 @@ class Observations{
   if(r.prediction&&/^\d+$/.test(idOf(a))){
    const delta=BigInt(a.id)-BigInt(r.prediction.after);
    r.prediction.matched=delta>0n&&delta<=BigInt(r.prediction.count);
-   const ps=this.ca.predictState;if(ps){if(r.prediction.matched)ps.matched++;else ps.missed++;}
+   this.ca.notePrediction?.(r.prediction.matched,idOf(a),r.prediction);
   }
   if(r.retiring?.length&&this.ca.counters)this.ca.counters.replaceConfirmed++;
   if(this.ca.counters&&r.retiring?.length)this.ca.replaceMisses=0;
@@ -179,7 +218,7 @@ class Observations{
   for(const lane of this.ca.pipeline.lanes)lane.sent.delete(r.base);
   if(this.ca.pendingCrystal?.position.distanceTo(p)<.85)this.ca.pendingCrystal=null;
   this.baseOutcome(r.base,true);this.ca.pipeline.outcome(p,true);
-  this.ca.failedBases.delete(r.base);this.ca.baseCache=null;
+  this.ca.failedBases.delete(r.base);this.ca.misses?.delete(r.base);this.ca.baseCache=null;
   this.ca.record('ca_spawn_received',{base:r.base,id:idOf(a),ms:Date.now()-r.at});
   // ID Predict ON: our own spawn (server-announced ID) triggers the break step
   // immediately instead of waiting for the next combat pulse.
@@ -189,10 +228,14 @@ class Observations{
   if(!isCrystal(a))return;
   const id=idOf(a);
   this.ca.pipeline.unconfirmed.delete(id);
+  if(this.ca.pendingBreak?.id===id){
+   this.ca.record('ca_entities_removed',{ids:[id],elapsedMs:Date.now()-this.ca.pendingBreak.at});
+   this.ca.pendingBreak=null;
+  }
   const hit=this.pending.findLast(r=>r.kind==='break'&&r.id===id);
   if(hit)this.complete(hit,'actor_removed',id);
   for(const chain of [...this.pending]){
-   if(chain.kind!=='chain'||!chain.ids.includes(id))continue;
+   if(chain.kind!=='chain'||!chain.ids.includes(id)||Object.hasOwn(chain.removed,id))continue;
    chain.removed[id]=Date.now();
    const times=Object.values(chain.removed);
    if(times.length===2&&Math.abs(times[0]-times[1])<=250)this.complete(chain,'both_removed_within_250ms',id);
@@ -228,15 +271,16 @@ class Observations{
     'enemy health is not reported by this server (no update_attributes for other players), so enemy damage cannot be measured; own damage only'};
  }
  snapshot(){
-  const now=Date.now();this.prune(now);
+  const now=Date.now();this.prune(now);this.noticeActive();
   const counters={};
   for(const [k,s] of Object.entries(this.stats))counters[k]={requests:s.requests,observed:s.observed,
    requestsPerSecond:rate(s.requestTimes,now),observedPerSecond:rate(s.events,now),
-   expired:s.expired,late:s.late,averageMs:s.observed?s.totalMs/s.observed:null};
+   windows:s.requests-s.coalesced,coalesced:s.coalesced,expired:s.expired,late:s.late,averageMs:s.observed?s.totalMs/s.observed:null};
   const c=this.ca.runtime.config,br=c.crystalBreakRange??c.blockReach??5;
   const effectiveRanges={place:Math.min(8,c.crystalPlaceRange??8),break:br,trigger:Math.min(br,c.chainTriggerRange??3.74),
-    link:c.chainRange??3.07,blockReach:c.blockReach,serverLimit:null};
-  return {counters,rotationSkipped:this.extra.rotationSkipped,lastWait:this.lastWait,waiting:this.waitReasons,noticeAgeMs:this.lastNotice==null?null:performance.now()-this.lastNotice,lastRotation:this.lastRotation,lastMeleeLook:this.lastMeleeLook,damageWindows:this.samples,damageAccuracy:this.damageSummary(),effectiveRanges,pipeline:this.ca.pipeline.snapshot(),blocked:this.blocked,timing:this.timing,pending:this.pending.slice(-8),history:this.history.slice(-24),
+    link:c.chainRange??3.07,blockReach:c.blockReach,serverLimit:null,observedMax:this.observedMax||{}};
+  return {counters,noticeExpired:this.noticeExpired||0,prediction:{...this.ca.predictState,removals:this.extra.predictedRemovals||0},
+   rotationSkipped:this.extra.rotationSkipped,lastWait:this.lastWait,waiting:this.waitReasons,noticeAgeMs:this.lastNotice==null?null:performance.now()-this.lastNotice,lastRotation:this.lastRotation,lastMeleeLook:this.lastMeleeLook,damageWindows:this.samples,damageAccuracy:this.damageSummary(),effectiveRanges,pipeline:this.ca.pipeline.snapshot(),blocked:this.blocked,timing:this.timing,pending:this.pending.slice(-8),history:this.history.slice(-24),
    confirmationWindowMs:this.timeout(),proof:'actor_added/removal, hurt and paired removals are observations, not kill or damage attribution',
    config:Object.fromEntries(Object.entries(this.ca.runtime.config).filter(([k])=>/^(chain|crystal|maxMyChain|rotate|killaura|range|attackDelay|blockReach|chase|attackAll)/.test(k)))};
  }

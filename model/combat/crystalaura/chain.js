@@ -56,7 +56,7 @@ class Chain {
     this.sent=new Map(); this.debug={phase:'idle'};
   }
   reset() {
-    this.reuseKey=null;this.single=null; this.failedLink=null; this.miss=null; this.plan=null; this.cache=null; this.strike=null; this.sent.clear();
+    this.sample=null;this.retiring=null;this.groupTryAt=0;this.reuseKey=null;this.single=null; this.failedLink=null; this.miss=null; this.plan=null; this.cache=null; this.strike=null; this.sent.clear();
     this.debug={phase:'off'};
   }
   live(enemy,signal) {
@@ -132,6 +132,7 @@ class Chain {
       return null;
     };
     if(trigger.actor&&this.ca.pipeline.unconfirmed.get(String(trigger.actor.id))?.until>Date.now())return reject('removal_backoff');
+    if(payload&&!c.chain)return reject('chain_disabled');
     if(!trigger.hit)return reject(trigger.range>(c.crystalBreakRange??c.blockReach??5)?'break_range':'attack_occluded');
     const blocked=this.restriction(u,ctx,!!payload);if(blocked)return reject(blocked);
     if(trigger.friendly.some(n=>n>4))return reject('friendly_damage');
@@ -223,6 +224,9 @@ class Chain {
   }
   context(enemy,now) {
     const b=this.b,c={...defaults,...this.r.config},actors=this.actors();
+    // Direct fire has no configurable second endpoint. Keep a conservative
+    // overlap guard, independent of settings on the disabled Chain module.
+    if(!c.chain){c.chainTriggerRange=c.crystalBreakRange??c.blockReach??5;c.chainRange=defaults.chainRange;}
     c.crystalPlaceRange=Math.min(8,c.crystalPlaceRange??8);
     const {stack,count}=availableStock(b);
     return {enemy,c,actors,stack,protection:profiles(b,enemy,now),stock:Math.max(0,count-this.ca.pipeline.stockHeld(this)),
@@ -240,7 +244,7 @@ class Chain {
     for(const actor of actors){
       if(!crystal(actor)||String(actor.id)===this.ca.boost?.crystalId)continue;
       const point=actor.position;
-      if(point.distanceTo(enemy.position)>4&&point.distanceTo(me)>c.chainTriggerRange)continue;
+      if(point.distanceTo(enemy.position)>4&&point.distanceTo(me)>c.chainTriggerRange){exclude(point,'unrelated_live_crystal');continue;}
       if(this.ca.pipeline.reserved(this,point)){exclude(point,'reserved');continue;}
       const why=this.restriction(point,ctx,true);if(why){exclude(point,why);continue;}
       nodes.push({point,actor,hit:canHit(b,c,point)});
@@ -248,6 +252,7 @@ class Chain {
     if(stock&&me.distanceTo(enemy.position)<=4+Math.max(c.crystalBreakRange??5,c.chainTriggerRange+c.chainRange))for(const q of this.bases(enemy,c,now)){
       const point=center(q),d=point.distanceTo(enemy.position),dist=point.distanceTo(me);
       if(d>4&&dist>c.chainTriggerRange||match(actors,point))continue;
+      if(!c.chain&&dist>(c.crystalBreakRange??c.blockReach??5)){exclude(point,'break_range');continue;}
       if(this.ca.pipeline.reserved(this,point)){exclude(point,'reserved');continue;}
       const why=this.restriction(point,ctx,true);if(why){exclude(point,why);continue;}
       if(actors.some(a=>crystal(a)&&Math.abs(a.position.x-point.x)<2&&Math.abs(a.position.y-point.y)<2&&
@@ -319,6 +324,7 @@ class Chain {
     const b=this.b,fail=r=>{this.refreshFail=r;return undefined;};
     // v0.3.36: every failed refresh used to be logged as one reason
     // ("target_world_or_safety_changed"); the specific cause is recorded now.
+    if(plan?.payload&&!this.r.config.chain)return fail('chain_disabled');
     if(!plan||plan.target!==String(enemy.id))return fail('target_changed');
     if(plan.generation!==b.worldGeneration||plan.dimension!==b.dimensionId)return fail('world_changed');
     if(plan.origin.distanceTo(enemy.position)>.45)return fail('target_moved_'+plan.origin.distanceTo(enemy.position).toFixed(2));
@@ -373,7 +379,7 @@ class Chain {
       this.strike=null;this.cache=null;
     }
     for(const [id,p] of this.sent){
-      if(match(actors,p.point)){
+      if(match(actors.filter(a=>!p.retiring?.includes(String(a.id))),p.point)){
         this.ca.record('ca_spawn_received',{base:id,ms:now-p.at});
         this.sent.delete(id);
       }else if(now>=p.until){
@@ -383,8 +389,7 @@ class Chain {
           this.ca.record('ca_replant_disabled',{reason:'no_new_actor',base:id});
         }
         this.sent.delete(id);this.plan=null;this.cache=null;
-        if(this.ca.failedBases.size>=128)this.ca.failedBases.clear();
-        if(!p.replant)this.ca.failedBases.set(id,now+600);
+        if(!p.replant)this.ca.deferBase(id,'spawn_timeout');
         this.ca.record('ca_place_unconfirmed',{base:id,ms:now-p.at});
       }
     }
@@ -410,7 +415,8 @@ class Chain {
         s.partner&&at(option.trigger.point,s.partner)))return null;
       return this.plan=option;
     }
-    const stamp=[enemy.id,b.health,...['maxMyChainDamage','chainRange','chainTriggerRange','crystalPlaceRange','crystalBreakRange'].map(k=>this.r.config[k]),...[enemy.position.x,enemy.position.y,enemy.position.z].map(n=>Math.round(n*2)),
+    const stamp=[enemy.id,b.health,this.r.config.chain,b.dimensionId,
+      ...b.entity.position.toArray().map(n=>Math.round(n*8)),...['maxMyChainDamage','chainRange','chainTriggerRange','crystalPlaceRange','crystalBreakRange'].map(k=>this.r.config[k]),...[enemy.position.x,enemy.position.y,enemy.position.z].map(n=>Math.round(n*2)),
       b.worldGeneration,b.worldMirror?.revision,b.inventoryRevision,availableStock(b).count,...actors.filter(crystal).map(a=>a.id)].join('|');
     if(this.miss===stamp&&now<this.retry)return null;
     const searchAt=performance.now();this.plan=this.choose(enemy,now);this.ca.obs.time('search',searchAt);
@@ -420,8 +426,9 @@ class Chain {
   }
   async place(plan,enemy,signal) {
     const b=this.b,c=this.r.config,ca=this.ca,{stack}=availableStock(b);
-    if(!stack||Date.now()-ca.lastPlace<(c.crystalPlaceDelay??50)||
-      b.actionHandBusy||b.inventoryOpening||stack.slot>=9&&b.pendingStackRequest)return false;
+    const blocked=!stack?'stock_or_slot_reserved':Date.now()-ca.lastPlace<(c.crystalPlaceDelay??50)?'place_delay':
+      b.actionHandBusy?'hand_busy':b.inventoryOpening||stack.slot>=9&&b.pendingStackRequest?'inventory_busy':null;
+    if(blocked){ca.stopReason=blocked;return false;}
     if(this.single && this.single.slot===stack.slot && stack.count===1 &&
        this.single.stackId===b.items[stack.slot]?.stack_id && this.single.until>Date.now()){
       this.debug.phase='awaiting_stack_update';return false;
@@ -441,7 +448,8 @@ class Chain {
         await ca.rotate(b,node.point,false,false,signal,require('./combat').blockBox(node.q));
         const current=this.live(enemy,signal),base=b.blockAt(node.q);
         if(!current||!this.refresh(plan,current,Date.now())||!baseName(base)||
-          !valid(b,lease)||
+          !valid(b,lease)||!ca.lookGuard(node.point,'chain_place')||
+          ca.failedBases.get(key(node.q))>Date.now()||
           !vacant(b,{...defaults,...c},node.q,this.actors()))break;
         const at=Date.now(),id=key(node.q);
         const source=b.items[lease.crystalSlot];
@@ -451,7 +459,7 @@ class Chain {
         plan.source=source;
         plan.beforeCount=source.count;
         if(available===1)this.single={slot:lease.crystalSlot,stackId:lease.stack,until:at+Math.min(700,2*(b.rttMs||75)+100)};
-        this.sent.set(id,{at,replant:!!this.retiring,point:node.point,partner:plan.payload?(node.point===plan.trigger.point?plan.payload.point:plan.trigger.point):null,until:at+ca.obs.timeout()});
+        this.sent.set(id,{at,retiring:this.retiring?[...this.retiring]:null,replant:!!this.retiring,point:node.point,partner:plan.payload?(node.point===plan.trigger.point?plan.payload.point:plan.trigger.point):null,until:at+ca.obs.timeout()});
         count++;ca.placementSerial++;ca.lastPlace=Date.now();ca.lastAction='place';ca.state='Crystal出現待ち';
         ca.record('ca_plan_place',{base:id,part:node.point===plan.trigger.point?'trigger':'payload',...describe(plan)});
         this.debug.phase='awaiting_spawn';
@@ -498,7 +506,9 @@ class Chain {
   }
   async detonate(plan,enemy,signal) {
     const ca=this.ca,b=this.b,c=this.r.config;
-    if(Date.now()-ca.lastBreak<(c.crystalBreakDelay??25)||b.actionHandBusy)return false;
+    if(Date.now()-ca.lastBreak<(c.crystalBreakDelay??25)||b.actionHandBusy){
+      ca.stopReason=b.actionHandBusy?'hand_busy':'break_delay';return false;
+    }
     const lease=hand.claim(b,'crystal-break');
     try{
       restoreSword(this.r,enemy);
@@ -507,7 +517,8 @@ class Chain {
       if(!current||!this.refresh(plan,current,Date.now())||plan.missing)return false;
       const a=plan.trigger.actor;
       const queued=performance.now();
-      if(!a||b.attack(a)===false)return false;
+      if(!a||b.actors.get(String(a.id))!==a||!crystal(a)||!ca.lookGuard(aim(a.position),'chain_break')||
+         b.actionHandBusy!==lease||b.attack(a)===false)return false;
       ca.obs.time('breakQueue',queued);
       const ids=[String(a.id)];
       if(plan.payload)ids.push(String(plan.payload.actor.id));
@@ -536,7 +547,7 @@ class Chain {
       // relay) used to block Chain and normal CA until the enemy moved. Try
       // once per 150 ms to detonate a live crystal together with everything
       // linked to it, with the summed self/friendly damage checked.
-      if(Date.now()>=(this.groupTryAt||0)&&inWorld(this.b).some(a=>crystal(a)&&a.position.distanceTo(current.position)<=8)){
+      if(this.r.config.chain&&Date.now()>=(this.groupTryAt||0)&&inWorld(this.b).some(a=>crystal(a)&&a.position.distanceTo(current.position)<=8)){
         this.groupTryAt=Date.now()+150;
         const reasons=this.debug.reasons;
         this.groupMode=true;
@@ -549,7 +560,11 @@ class Chain {
         }
         if(this.debug.reasons&&reasons&&this.debug.phase==='no_viable_plan')this.debug.groupReasons=this.debug.reasons;
       }
-      if(!inWorld(this.b).some(a=>crystal(a)&&a.position.distanceTo(current.position)<=8)&&
+      // A remote entity with no possible link to a direct target must not
+      // veto the creation of a normal base. Safety rejections still win.
+      const radius=4+(this.r.config.chain?(this.r.config.chainRange??defaults.chainRange):defaults.chainRange);
+      if(!inWorld(this.b).some(a=>crystal(a)&&a.position.distanceTo(current.position)<=radius&&
+         a.position.distanceTo(this.b.entity.position)<=(this.r.config.crystalBreakRange??this.r.config.blockReach??5)+radius-4)&&
          current.position.distanceTo(this.b.entity.position)<=(this.r.config.crystalPlaceRange??6)+4 &&
          !this.debug.reasons?.self_limit&&!this.debug.reasons?.friendly_damage){this.debug.fallback='normal_ca';return null;}
       this.debug.fallback=this.debug.reasons?.self_limit||this.debug.reasons?.friendly_damage?'blocked_safety_limit':'blocked_live_crystals';

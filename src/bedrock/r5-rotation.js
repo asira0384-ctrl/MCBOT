@@ -67,7 +67,9 @@ async function commit(bot, resolvePoint, {delayMs=0, signal, valid=()=>true, box
   // Already aimed (the server has this look): no packet, no tick wait and no
   // Rotation Delay, because no rotation happens.
   const early=resolvePoint();
-  if(early&&((box&&wireHits(bot,box))||require("./aim").aimed(bot,early))){
+  const aligned=Number.isFinite(bot.lastInputYaw)&&Number.isFinite(bot.lastInputPitch)&&
+    angleDistance(bot.entity?.yaw,bot.lastInputYaw)<.005&&angleDistance(bot.entity?.pitch,bot.lastInputPitch)<.005;
+  if(early&&((box&&aligned&&wireHits(bot,box))||require("./aim").aimed(bot,early))){
     check();
     stats.reused++;stats.lastReason='already_aimed';stats.lastAt=Date.now();
     return {point:early,wire:bot.wireLook,reused:true,ms:0};
@@ -80,13 +82,17 @@ async function commit(bot, resolvePoint, {delayMs=0, signal, valid=()=>true, box
   if(!bot._physicsInterval||!bot.physicsEnabled||!bot.waitUntil){
     bot.lookAt(point,true);
     if(bot.lastMovementWire&&!(bot.wireLook?.sequence>before)){stats.interrupted++;stats.lastReason='look_not_sent';throw interrupted('look_not_sent');}
+    check();
+    if(bot.lastMovementWire&&(!bot.wireLook||bot.wireLook.epoch!==epoch||wireAngle(bot,point)>5)){
+      stats.interrupted++;stats.lastReason='look_mismatch';throw interrupted('look_mismatch');
+    }
     stats.lastReason='sent';stats.lastAt=Date.now();verify(point,'direct');
     return {point,wire:bot.wireLook,ms:Date.now()-started};
   }
 
   // The single physics loop owns the outgoing tick. Keep the requested
   // view stable until that loop has serialized it.
-  const lock={owner,epoch,point};
+  const lock={owner,epoch,point,at:Date.now()};
   if(bot.combatLook){
     // A lock left by a released lease is stale and must not block every later rotation.
     if(bot.combatLook.owner!==bot.actionHandBusy||bot.combatLook.epoch!==bot.positionEpoch)bot.combatLook=null;
