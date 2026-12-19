@@ -113,8 +113,13 @@ class Chain {
     const reason=this.safe.reason(r,p,trigger&&ctx.c.chain?2.25:3);
     if(reason)return reason;
     if(!near)return null;
-    if(!ctx.hole)return 'near_requires_hard_hole';
+    // v0.3.41: outside a hard hole a near crystal was always refused
+    // ("near_requires_hard_hole" 26745 in the 01:02 Debug), so a target
+    // standing next to us lost every candidate beside or under it. It is
+    // allowed when our own damage stays small (<= 2 HP after armor, and
+    // within SelfDamage).
     const self=explosionDamage(b,p,b.entity.position)*ctx.protection.own.multiplier;
+    if(!ctx.hole&&self>Math.min(2,require('./safety').limit(r.config)))return 'near_requires_hard_hole';
     if(self>Math.min(4,ctx.c.maxMyChainDamage))return 'near_self_damage';
     return null;
   }

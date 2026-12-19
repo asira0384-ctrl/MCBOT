@@ -179,7 +179,13 @@ async function selfAnvil(r,signal){
  // looked empty and a second anvil was placed on top of it.
  if([...b.actors.values()].some(a=>/falling/i.test(`${a.name||''} ${a.type||''}`)&&a.dimension===b.dimensionId&&Math.abs(a.position.x-(p.x+.5))<.8&&Math.abs(a.position.z-(p.z+.5))<.8&&a.position.y>=p.y-1&&a.position.y<=q.y+3)){r.selfAnvilState={phase:'anvil_falling',at:now};return false;}
  if(last.id===id&&last.pendingUntil>now)return false;
+ // v0.3.41: repeated failures at the same anvil cell back off (1 s, 2 s,
+ // 4 s ... up to 20 s) instead of retrying every Retry Delay forever.
+ {const f=r.selfAnvilFails?.get(id);if(f&&f.until>now){r.selfAnvilState={phase:'backoff',reason:f.reason,failures:f.count,retryInMs:f.until-now,expected:{...q},at:now};return false;}}
  if(!air(b.blockAt(q))||!b.reach({position:q},range))return false;
+ // A crystal in the anvil cell: ask CrystalAura to break it, then re-check.
+ {const blocker=[...b.actors.values()].find(a=>a.position&&!a.player&&/end(?:er)?_crystal/.test(a.name||'')&&(a.dimension==null||a.dimension===b.dimensionId)&&Math.abs(a.position.x-(q.x+.5))<1.5&&Math.abs(a.position.z-(q.z+.5))<1.5&&a.position.y<q.y+1&&a.position.y+2>q.y);
+  if(blocker){r.crystals?.requestClear?.(blocker,'selfAnvil');r.selfAnvilState={phase:'waiting',reason:'crystal_in_anvil_cell',crystal:String(blocker.id),at:now};return false;}}
  const item=b.find('anvil')||b.find('chipped_anvil')||b.find('damaged_anvil');if(!item)return false;
  const guard=()=>{
   if(signal.aborted||!enabled(r,'SelfAnvil')||!r.config.feettrap||!r.selfDefense.pose().floored().equals(p)||!selfDefense.protectedHole(b,p)){
@@ -216,13 +222,16 @@ async function selfAnvil(r,signal){
   {const found=column.find(pos=>selfDefense.isAnvil(b.blockAt(pos)));const anvils=column.filter(pos=>selfDefense.isAnvil(b.blockAt(pos))).length;
    if(anvils>1)r.selfAnvilStats.duplicates=(r.selfAnvilStats.duplicates||0)+1;
    r.selfAnvilState={phase:'placed',at:Date.now(),expected:{...q},actual:found?{...found}:null,hole:{...p},supports:(temporary||[]).map(t=>({...t})),anvilsInColumn:anvils};}
-  delete r.featureErrors?.SelfAnvil;
+  delete r.featureErrors?.SelfAnvil;r.selfAnvilFails?.delete(id);
   return true;
  }catch(error){if(!signal.aborted){r.featureErrors??={};r.featureErrors.SelfAnvil={message:error.message,at:Date.now(),retryAt:Date.now()+1000};
    // An unconfirmed anvil placement may still land: check the column for
    // 2.5 s before trying again (duplicate anvils otherwise).
    if(r.selfAnvilLast?.id===id)r.selfAnvilLast.pendingUntil=Date.now()+2500;
    (r.selfAnvilStats??={placed:0,failed:0,supportPlaced:0}).failed++;
+   {const m=r.selfAnvilFails??=new Map(),prev=m.get(id),count=(prev&&Date.now()-prev.at<30000?prev.count:0)+1;
+    m.set(id,{count,at:Date.now(),until:Date.now()+Math.min(20000,1000*2**(count-1)),reason:error.message});if(m.size>32)m.delete(m.keys().next().value);
+    if(count>=3)r.selfAnvilStats.backoffs=(r.selfAnvilStats.backoffs||0)+1;}
    if(/アイテム移動|inventory/i.test(error.message))r.selfAnvilStats.inventoryErrors=(r.selfAnvilStats.inventoryErrors||0)+1;
    r.selfAnvilState={phase:'failed',reason:error.message,at:Date.now(),expected:{...q},hole:{...p},supports:(temporary||[]).map(t=>({...t}))};}return false;}
  finally{try{if(temporary?.length&&settings['Reuse Support']===false)await cleanupAnvilSupport(r,signal);}finally{r.selfAnvilBusy=false;}}

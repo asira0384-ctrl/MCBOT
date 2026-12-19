@@ -15,6 +15,13 @@ function trackActors(bot){
  const metadata=(a,list=[])=>{const flags=list.find(m=>m.key===0||m.key==='flags');if(flags){try{a.sneaking=!!(BigInt(flags.value)&2n);a.flagsKnown=true;}catch{}}};
  const add=(p,player)=>{if(String(p.runtime_id)===String(bot._runtimeEntityId)||!p.position)return;const a={id:BigInt(p.runtime_id),uniqueId:String(p.unique_id??p.runtime_id),uuid:p.uuid,name:p.username||p.entity_type||'',player,position:new Vec3(p.position.x,p.position.y,p.position.z),rawPosition:null,mainhand:player?(p.held_item||p.item||null):null,armor:null,offhand:null,seen:Date.now(),dimension:bot.dimensionId};if(player)normalizePlayer(bot,a,p.position,'add_player');bot.actors.set(String(p.runtime_id),a);metadata(a,p.metadata);bot.emit('actorAdded',a);};
  bot.client.on('add_player',p=>add(p,true));bot.client.on('add_entity',p=>add(p,false));
+ // v0.3.41: highest runtime ID the server has announced for any entity
+ // (players, mobs, crystals, dropped items, ...). ID Predict used the highest
+ // ID still alive, which fell back to an old entity after crystals exploded
+ // (windows "after 42086" while new IDs were 42100+: 181 of 304 missed).
+ const seen=p=>{const raw=p.runtime_id??p.runtime_entity_id;if(raw==null)return;try{const id=BigInt(raw);if(!(bot.highestActorId>=id))bot.highestActorId=id;}catch{}};
+ for(const name of ['add_player','add_entity','add_item_entity','add_painting'])bot.client.on(name,seen);
+ bot.on?.('spawn',()=>{bot.highestActorId=0n;});
  bot.client.on('mob_equipment',p=>{const a=bot.actors.get(String(p.runtime_entity_id));if(!a)return;if(p.window_id==='offhand'||p.window_id===119)a.offhand=p.item?.network_id?p.item:null;else a.mainhand=p.item?.network_id?p.item:null;a.equipmentAt=Date.now();});
  bot.client.on('mob_armor_equipment',p=>{const a=bot.actors.get(String(p.runtime_entity_id));if(a){a.armor=[p.helmet,p.chestplate,p.leggings,p.boots].map(i=>i?.network_id?i:null);a.equipmentAt=Date.now();}});
  bot.client.on('movement_effect',p=>{if(bot.motion?.elytra)require('../../model/world/survey/elytra').observeBoost(bot,p);});

@@ -300,7 +300,9 @@ module.exports = {
     const height=enemy.height>0?enemy.height:(enemy.sneaking?1.5:1.8);
     const half=(enemy.width>0?enemy.width:.6)*.45;
     const p=enemy.position;
-    for(const dy of [.56,.88,.3])for(const [x,z] of [[0,0],[half,0],[-half,0],[0,half],[0,-half]]){
+    // v0.3.41: corners and the top/bottom of the hitbox too (a target behind
+    // a wall edge or diagonal gap often shows only a corner).
+    for(const dy of [.56,.88,.3,.97,.08])for(const [x,z] of [[0,0],[half,0],[-half,0],[0,half],[0,-half],[half,half],[half,-half],[-half,half],[-half,-half]]){
       const point=p.offset(x,height*dy,z);
       if(lineOfSight(this.bot,point))return point;
     }

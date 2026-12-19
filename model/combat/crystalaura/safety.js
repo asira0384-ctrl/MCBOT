@@ -74,12 +74,36 @@ function wallOutcome(b,row,ok){
 }
 // The base may be hidden while the upper half of a crystal is visible.
 // Pick an actual visible point inside the hitbox, including on revalidation.
+// v0.3.41: a crystal whose centre column is hidden behind a wall edge or a
+// diagonal gap can still show part of its hitbox (2 x 2 x 2 blocks around
+// the entity position). Only the centre column was tested, so such
+// crystals were "attack_occluded". After the centre column, points inside
+// the hitbox (kept 0.1 inside its faces) are tried nearest-to-the-eye first
+// and the first visible one is the aim point. Every ray is still checked
+// against the bot's own terrain copy; nothing is assumed visible.
+const ring=[];
+for(const y of [.15,.6,1.1,1.6,1.9])for(const x of [-.9,-.45,0,.45,.9])for(const z of [-.9,-.45,0,.45,.9]){
+ if(x===0&&z===0)continue;
+ if(Math.abs(x)<.9&&Math.abs(z)<.9&&y>.2&&y<1.85)continue; // inner points are behind the faces
+ ring.push([x,y,z]);
+}
+const visCache=new WeakMap();
 function visiblePoint(b,p,low=false){
  const eye=b.entity.position.offset(0,1.62,0);
  for(const h of low?[.08,.5,1.2]:[.5,1.2]){
   const q=p.offset(0,h,0);
   if(rayClear(b,eye,q))return q;
  }
- return null;
+ const key=`${p.x},${p.y},${p.z}|${eye.x.toFixed(2)},${eye.y.toFixed(2)},${eye.z.toFixed(2)}|${b.worldMirror?.revision??''}`;
+ let c=visCache.get(b);const now=Date.now();
+ if(!c||now-c.at>120){c={at:now,rows:new Map()};visCache.set(b,c);}
+ if(c.rows.has(key))return c.rows.get(key);
+ const pts=ring.map(([x,y,z])=>p.offset(x,y,z)).sort((u,v)=>u.distanceTo(eye)-v.distanceTo(eye));
+ let found=null;
+ for(const q of pts)if(rayClear(b,eye,q)){found=q;break;}
+ if(found){const st=b.caEdgeVisibility??={edge:0,hidden:0};st.edge++;st.last={at:now,crystal:[p.x,p.y,p.z],aim:[+found.x.toFixed(2),+found.y.toFixed(2),+found.z.toFixed(2)]};}
+ else{const st=b.caEdgeVisibility??={edge:0,hidden:0};st.hidden++;}
+ c.rows.set(key,found);
+ return found;
 }
 module.exports={visiblePoint,permits,limit,directSafe,faceStatus,usableFace,wallOutcome};

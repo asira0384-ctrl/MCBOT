@@ -10,7 +10,7 @@ class Observations{
  constructor(ca){
   this.ca=ca; this.b=ca.bot; this.pending=[];this.timing={};this.extra={rotationSkipped:0};this.history=[];this.sequence=0;
   this.waitReasons={};this.baseRates=new Map();this.stats=Object.fromEntries(types.map(k=>[k,series()]));
-  this.add=a=>this.spawn(a);
+  this.add=a=>{try{this.ca.notePredictedActor?.(a);}catch{}this.spawn(a);};
   this.remove=a=>this.gone(a);
   this.slot=p=>{
    if(![0,'inventory'].includes(p.window_id))return;

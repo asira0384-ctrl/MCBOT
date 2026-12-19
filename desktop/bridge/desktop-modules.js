@@ -38,10 +38,11 @@ const catalog={
 const runtimeFields={'Reach':['range',2,6],'Attack Delay':['attackDelay',0,1000],'Place Delay':['crystalPlaceDelay',0,1000],'Break Delay':['crystalBreakDelay',0,1000],'PlaceRange':['crystalPlaceRange',2,8],'BreakRange':['crystalBreakRange',2,6],'Depth':['burrowDepth',.05,.8],'Horizontal':['velocityHorizontal',0,100],'Vertical':['velocityVertical',0,100]};
 const allowedRuntime={KillAura:['Reach','Attack Delay'],CrystalAura:['Reach','Place Delay','Break Delay','PlaceRange','BreakRange'],PistonCrystal:['Reach'],AntiCrystal:['Depth'],Velocity:['Horizontal','Vertical']};
 
-catalog.CrystalAura.settings.push(E('Swap','Silent',['Silent','Switch']));
-catalog.KillAura.settings.push(R('CPS',0,0,20),E('CrystalSync','Off',['Off','PostPlace']),R('PostDelay',2,0,1000));
-runtimeFields.CPS=['kaCps',0,20];
-allowedRuntime.KillAura.push('CPS','CrystalSync','PostDelay');
+catalog.CrystalAura.settings.push(E('Swap','Silent',['Silent','Switch']),B('PredictAttack',false));
+runtimeFields.PredictAttack=['crystalPredictAttack'];allowedRuntime.CrystalAura.push('PredictAttack');
+catalog.KillAura.settings.push(R('CPS',0,0,20),E('CrystalSync','Off',['Off','PostPlace']),R('PostDelay',2,0,1000),B('IgnoreHurtTime',false));
+runtimeFields.CPS=['kaCps',0,20];runtimeFields.IgnoreHurtTime=['kaIgnoreIframes'];
+allowedRuntime.KillAura.push('CPS','CrystalSync','PostDelay','IgnoreHurtTime');
 runtimeFields.CrystalSync=['crystalSync'];runtimeFields.PostDelay=['crystalPostDelay'];
 const chainFields={SelfDamage:'crystalSelfDamage',WallPlace:'crystalWallPlace',Pipeline:'crystalPipeline',Swap:'crystalSwap',"Chain": "chain", "ChainRange": "chainRange", "ChainTriggerRange": "chainTriggerRange", "MaxMyChainDamage": "maxMyChainDamage", "ChainFastPlace": "chainFastPlace", "ChainKAFirst": "chainKAFirst", "Instant Replace": "crystalInstantReplace"};
 catalog.CrystalAura.settings.push(...[["SelfDamage","range",160,0,160,0.1],["WallPlace","checkbox",true],["Pipeline","range",1,1,8,1],["Chain", "checkbox", false], ["ChainRange", "range", 3.07, 1, 6, 0.01], ["ChainTriggerRange", "range", 3.74, 1, 6, 0.01], ["MaxMyChainDamage", "range", 14, 0, 160, 0.1], ["ChainFastPlace", "checkbox", true], ["ChainKAFirst", "checkbox", true], ["Instant Replace", "checkbox", true]]);

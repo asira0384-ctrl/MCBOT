@@ -6,11 +6,38 @@ function contains(block,point){if(!block?.solid||block.name==='unknown')return f
 function fullWall(bot,p){const b=bot.blockAt(p);return [.1,.9].every(x=>[.1,.9].every(y=>[.1,.9].every(z=>contains(b,p.offset(x,y,z)))));}
 function inHole(bot,enemy){const p=enemy.position.floored();return air(bot.blockAt(p))&&air(bot.blockAt(p.offset(0,1,0)))&&solid(bot.blockAt(p.offset(0,-1,0)))&&[[1,0],[-1,0],[0,1],[0,-1]].every(([x,z])=>fullWall(bot,p.offset(x,0,z)));}
 function buried(bot,enemy){const p=enemy.position.offset(0,.5,0);return contains(bot.blockAt(p),p);}
+// v0.3.41: own blast damage at a crystal point (HP after armor/effects,
+// before absorption), cached briefly per point and own position.
+const selfCache=new WeakMap();
+function selfBlastHP(b,point){
+ let c=selfCache.get(b);const now=Date.now(),pos=b.entity.position,key=`${point.x},${point.y},${point.z}|${Math.round(pos.x*4)},${Math.round(pos.y*4)},${Math.round(pos.z*4)}`;
+ if(!c||now-c.at>150){c={at:now,rows:new Map()};selfCache.set(b,c);}
+ if(c.rows.has(key))return c.rows.get(key);
+ const {explosionDamage}=require('../targeting/tactics'),{profiles}=require('./damage');
+ const own=profiles(b,{}).own,hp=explosionDamage(b,point,pos)*own.multiplier;
+ const row={hp,totem:!!own.totem};c.rows.set(key,row);return row;
+}
 function safetyReason(runtime,point,minRange=3){
  const b=runtime.bot;
  if(!Number.isFinite(b.health))return 'unknown_health';
- if(b.health<16)return 'low_health';
- if(point.distanceTo(b.entity.position)<minRange)return 'trigger_too_close';
+ // v0.3.41: below 8 hearts, or with the crystal within 3 blocks, CrystalAura
+ // used to stop outright ("low_health" 236905 and "trigger_too_close" 61882
+ // place exclusions in the 2026-12-20 01:02 Debug) even with SelfDamage at
+ // 160 (no limit) and full netherite, where one such crystal costs ~0.5 HP.
+ // Candidates beside or under a target standing next to us were all lost.
+ // Now the estimated own damage decides: never lethal without a Totem in
+ // the offhand, never above the SelfDamage setting, at most 4 HP within 3
+ // blocks, and near death (<=6 HP) without a Totem only under 1 HP.
+ const close=point.distanceTo(b.entity.position)<minRange;
+ if(b.health<16||close){
+  const {hp,totem}=selfBlastHP(b,point),pool=b.health+(b.absorption||0),cap=safety.limit(runtime.config);
+  if(!totem&&hp>=pool-1)return close?'trigger_too_close':'low_health';
+  if(hp>=cap)return 'self_damage_limit';
+  // Within 3 blocks at most 4 HP of own damage (the same bound the chain
+  // search uses for near crystals); an unarmoured bot is still kept back.
+  if(close&&hp>4)return 'trigger_too_close';
+  if(!totem&&b.health<=6&&hp>=1)return 'low_health';
+ }
  const realm=b.config;for(const w of runtime.manager.workers?.values()||[]){const other=w.bot;if(other===b||!other.connected||other.dimensionId!==b.dimensionId||other.config?.host!==realm?.host||other.config?.port!==realm?.port)continue;const distance=other.entity?.position.distanceTo(point);if(distance<3.5)return 'near_ally';
  if(distance<8&&other.health!==undefined&&other.health<12)return 'injured_ally';}
  return null;
@@ -127,12 +154,22 @@ class CrystalCombat{
   this.state='CA: 視点がずれているため送信を中止（再回転）';
   return false;
  }
+ // v0.3.41: FeetTrap/SelfAnvil ask for a crystal that blocks their cell to
+ // be broken; the request lasts 3 s and is counted for Debug.
+ requestClear(actor,by){
+  if(!actor?.id)return false;const id=String(actor.id),m=this.clearRequests??=new Map(),now=Date.now();
+  for(const [k,v] of m)if(v.until<=now)m.delete(k);
+  if(!m.has(id)){(this.clearStats??={requested:0,broken:0})[by]=(this.clearStats[by]||0)+1;this.clearStats.requested++;}
+  m.set(id,{by,until:now+3000,at:m.get(id)?.at??now});this.runtime.expediteCombat?.(now);return true;
+ }
  retiringIds(){return this.pendingCrystal?.retiring?[this.pendingCrystal.retiring]:[];}
  // ID Predict: remember which runtime IDs the server is expected to assign next.
  // This is only used to recognise our own spawn early; attacks are always sent
  // to IDs the server has already announced (add_entity).
  notePrediction(matched,id,window){
   const p=this.predictState;
+  // Offset of our spawn after the window start, to aim Predict Packets.
+  if(window?.after&&/^\d+$/.test(String(id))){const d=Number(BigInt(id)-BigInt(window.after));if(d>0&&d<=32){(p.deltas??={})[d]=(p.deltas[d]||0)+1;}}
   if(matched){p.matched++;p.consecutive=0;}
   else {p.missed++;p.consecutive=(p.consecutive||0)+1;}
   const evaluated=p.matched+p.missed;
@@ -172,7 +209,7 @@ class CrystalCombat{
   const count=Math.trunc(Math.min(10,Math.max(0,this.runtime.config.crystalPredict||0))),b=this.bot;
   this.predictState.enabled=count>0;
   if(!count||!this.predictionAllowed())return null;
-  let high=0n;
+  let high=typeof b.highestActorId==='bigint'?b.highestActorId:0n;
   for(const a of b.actors?.values()||[])if(/^\d+$/.test(String(a.id))&&BigInt(a.id)>high)high=BigInt(a.id);
   this.predictState.windows++;
   return this.predictState.lastWindow={after:String(high),count,at:Date.now()};
@@ -272,13 +309,17 @@ class CrystalCombat{
   for(const a of b.actors.values()){
    if(!a.position||a.player||a.dimension!=null&&a.dimension!==b.dimensionId||!/^(?:minecraft:)?end(?:er)?_crystal$/.test(a.name))continue;
    const pos=a.position;
+   // v0.3.41: a crystal blocking a FeetTrap/SelfAnvil cell (clearRequests)
+   // is broken even when it does not hurt the target; safety, range and
+   // visibility still apply.
+   const clearing=this.clearRequests?.get(String(a.id))?.until>now;
    const reason=this.pipeline.unconfirmed.get(String(a.id))?.until>now?'removal_backoff':
-    pos.distanceTo(enemy.position)>4?'target_distance':pos.distanceTo(b.entity.position)>breakRange?'break_range':
+    !clearing&&pos.distanceTo(enemy.position)>4?'target_distance':pos.distanceTo(b.entity.position)>breakRange?'break_range':
     safetyReason(r,pos)||(!safety.visiblePoint(b,pos)?'attack_occluded':!safety.directSafe(this,pos,'break_search')?'self_damage':null);
    if(reason){checks.note(this,'break',reason,pos);continue;}
-   const blast=blastScore(r,pos,enemy);
+   const blast=blastScore(r,pos,enemy)||(clearing?{score:-1e3,loss:0,risk:0,self:0,rawEnemy:0,rawSelf:0,clearing:true}:null);
    if(!blast){checks.note(this,'break','no_damage_or_unsafe_blast',pos);continue;}
-   possible.push({a,blast});
+   possible.push({a,blast:clearing?{...blast,score:1e6}:blast});
   }
   const crystals=possible.sort((a,c)=>c.blast.score-a.blast.score).map(v=>v.a);
   if(!crystals.length)checks.note(this,'break','no_eligible_crystal');
@@ -299,12 +340,14 @@ class CrystalCombat{
    await this.rotate(b,aimPoint,false,false,signal,box);
    const id=String(crystals[0].id),live=b.actors.get(id),target=b.actors.get(String(enemy.id));let estimate=null;
    if(signal?.aborted||b.urgentOffhandPending||b.handUse||b.dead||r.paused||live!==crystals[0]||
-      !r.config.crystalaura||!eligible(r,target)||!ownClear(r,live.position)||live.position.distanceTo(target.position)>4||
+      !r.config.crystalaura||!eligible(r,target)||!ownClear(r,live.position)||
+      !(this.clearRequests?.get(id)?.until>Date.now())&&live.position.distanceTo(target.position)>4||
       live.position.distanceTo(b.entity.position)>(r.config.crystalBreakRange??breakRange)||
-      !lineOfSight(b,aimPoint)||!(estimate=blastScore(r,live.position,target))||
+      !lineOfSight(b,aimPoint)||!(estimate=blastScore(r,live.position,target)||(this.clearRequests?.get(id)?.until>Date.now()?{loss:0,risk:0,self:0,rawEnemy:0,rawSelf:0}:null))||
       !safety.directSafe(this,live.position,'break')||!this.lookGuard(aimPoint,'break')){this.stopReason='attack_changed';return false;}
    const queueAt=performance.now();
    if(b.attack(live)===false){this.stopReason='attack_not_sent';return false;}
+   if(this.clearRequests?.get(id)?.until>Date.now()){(this.clearStats??={requested:0,broken:0}).sent=(this.clearStats.sent||0)+1;this.clearRequests.delete(id);}
    this.lastDispatch={at:Date.now(),action:'break',mode:'direct',reason:this.mode==='standalone'?'chain_disabled':'normal_fallback',position:live.position};
    this.obs.time('breakQueue',queueAt);
    this.obs.sentAttack([id],String(enemy.id),{enemy:estimate.loss,own:estimate.risk,selfHP:estimate.self,rawEnemy:estimate.rawEnemy,rawOwn:estimate.rawSelf});
@@ -424,6 +467,46 @@ class CrystalCombat{
   this.crystalTick(enemy,controller.signal).catch(e=>{if(e.code!=='HAND_BUSY')this.record('ca_fast_error',{error:e.message});})
    .finally(()=>{r.combatBusy=false;if(r.combatAbort===controller)r.combatAbort=null;const due=r.wakeAfterPulse;r.wakeAfterPulse=null;r.expediteCombat?.(due??Date.now());});
   return true;
+ }
+ // v0.3.41 Predict Packets: right after the place request, attack the IDs
+ // the server is most likely to give our crystal (window start + the offsets
+ // seen most often), so the server can break it in the same tick it spawns
+ // it instead of one round trip later. "Predict Packets" (0-10) is the most
+ // packets sent per crystal; 0 turns it off. IDs the server has already
+ // announced are never targeted this way (they go through the normal path),
+ // nothing is added to the entity list, and the server still validates
+ // every attack (an unknown ID is ignored). Results are checked when the
+ // IDs are announced: a predicted ID that turns out to be a player pauses
+ // the feature for 60 s; 8 misses in a row pause it for 2 s as before.
+ predictPackets(b,point){
+  const c=this.runtime.config,n=Math.trunc(Math.min(10,Math.max(0,c.crystalPredict||0)));
+  const p=this.predictState;
+  if(!n||c.crystalPredictAttack!==true||!this.predictionAllowed()||p.packetPauseUntil>Date.now())return 0;
+  const window=p.lastWindow;if(!window||Date.now()-window.at>500)return 0;
+  // Once 10+ spawns are known, only the offsets that cover 95 % of them are
+  // sent (usually 1-2 packets instead of the full count).
+  const rows=Object.entries(p.deltas||{}).sort((u,v)=>v[1]-u[1]),total=rows.reduce((t,[,c])=>t+c,0);
+  let learned=rows.map(([d])=>Number(d));
+  if(total>=10){let acc=0,k=0;for(const [,c] of rows){acc+=c;k++;if(acc/total>=.95)break;}learned=learned.slice(0,k);}
+  const order=(total>=10?learned:[...new Set([...learned,1,2,3,4,5,6,7,8,9,10])]).slice(0,n);
+  const sent=this.predictSent??=new Map(),now=Date.now();
+  for(const [k,v] of sent)if(now-v.at>3000)sent.delete(k);
+  const {Vec3}=require('vec3');let count=0;
+  for(const d of order){
+   const id=BigInt(window.after)+BigInt(d),key=String(id);
+   if(b.actors.has(key)||now-(sent.get(key)?.at??-1e9)<100)continue;
+   if(b.attack({id,position:new Vec3(point.x,point.y,point.z)})===false)break;
+   sent.set(key,{at:now,delta:d});count++;
+  }
+  p.packets=(p.packets||0)+count;
+  return count;
+ }
+ notePredictedActor(a){
+  const key=String(a.id),row=this.predictSent?.get(key);if(!row)return;
+  this.predictSent.delete(key);const p=this.predictState;
+  if(/end(?:er)?_crystal/.test(a.name||'')&&a.position&&this.obs.pending.some(r=>r.kind==='place'&&Math.hypot(r.point[0]-a.position.x,r.point[2]-a.position.z)<.6)){p.packetHits=(p.packetHits||0)+1;return;}
+  p.packetOther=(p.packetOther||0)+1;
+  if(a.player){p.packetPauseUntil=Date.now()+60000;p.packetPlayerHits=(p.packetPlayerHits||0)+1;this.record('predict_packet_hit_player',{id:key});}
  }
  // Legacy entry point kept for callers/tests: registers the expected ID window
  // only. No packet is ever sent to an ID the server has not announced.
@@ -684,7 +767,11 @@ class CrystalCombat{
     lastWireAgeMs:b.wireLook?now-b.wireLook.at:null,commits:rot.commits||0,reusedLook:rot.reused||0,tickTimeouts:rot.timeouts||0,interrupted:rot.interrupted||0,lastReason:rot.lastReason||null,last:this.obs.lastRotation||null,lookGuardBlocked:this.counters.lookGuardBlocked},
    idPredict:{accuracy:this.predictState.accuracy??null,evaluated:this.predictState.evaluated||0,enabled:(c.crystalPredict||0)>0,window:c.crystalPredict||0,windows:this.predictState.windows,matched:this.predictState.matched,missed:this.predictState.missed,fastBreaks:this.counters.fastBreaks,
     lastResult:this.predictState.lastResult,pausedUntil:this.predictState.pauseUntil,
-    note:'IDs are only used to recognise our own spawn early; attacks use server-announced IDs only',blindPackets:0},
+    packets:this.predictState.packets||0,packetHits:this.predictState.packetHits||0,packetOther:this.predictState.packetOther||0,packetPlayerHits:this.predictState.packetPlayerHits||0,
+    packetPausedUntil:this.predictState.packetPauseUntil||null,offsets:this.predictState.deltas||{},highestAnnouncedId:typeof b.highestActorId==='bigint'?String(b.highestActorId):null,
+    note:'Predict Packets: attacks sent right after a place request to the IDs the server is expected to assign (not to already-announced IDs). packetHits = predicted ID later announced as our crystal.',blindPackets:this.predictState.packets||0},
+   edgeVisibility:b.caEdgeVisibility||null,
+   clearRequests:{stats:this.clearStats||{},active:[...(this.clearRequests||new Map())].filter(([,v])=>v.until>Date.now()).map(([id,v])=>({id,...v}))},
    chain:{enabled:!!c.chain,pipeline:this.pipeline.limit,phase:this.chain.debug?.phase||null,selected:this.chain.debug?.selected||null,reasons:this.chain.debug?.reasons||null,excluded:(this.chain.debug?.excluded||[]).slice(0,8),fallback:this.chain.debug?.fallback||null,linkedGroupDetonations:this.chain.groupDetonations||0,groupReasons:this.chain.debug?.groupReasons||null},
    chainRanges:{
     chainRange:{value:c.chainRange??3.07,measures:'trigger crystal to payload crystal, entity position to entity position; also needs >=1 block and a clear ray between them'},

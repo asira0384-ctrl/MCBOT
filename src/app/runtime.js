@@ -51,6 +51,8 @@ const defaults = {
   crystalPostDelay: 2,
   attackDelay: 75,
   kaCps: 0,
+  kaIgnoreIframes: false,
+  crystalPredictAttack: false,
   crystalPlaceDelay: 50,
   crystalBreakDelay: 25,
   attackAll: false,

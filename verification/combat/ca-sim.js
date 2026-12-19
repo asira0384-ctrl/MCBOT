@@ -23,12 +23,13 @@ async function runScenario(name,o={}){
  packets.length=0;
  const latency=o.latency??40,jitter=o.jitter??10,seconds=o.seconds??8;
  const state={runtime:{gear:false,autototem:false,autoslot:false,heal:false,autolog:false,crystalaura:true,killaura:!!o.ka,chain:!!o.chain,
-   crystalPredict:o.predict??0,crystalPlaceDelay:o.placeDelay??50,crystalBreakDelay:o.breakDelay??25,crystalPlaceRange:6,crystalBreakRange:5,
+   crystalPredict:o.predict??0,crystalPredictAttack:!!o.predictAttack,crystalPlaceDelay:o.placeDelay??50,crystalBreakDelay:o.breakDelay??25,crystalPlaceRange:6,crystalBreakRange:5,
    blockReach:5,range:5,attackDelay:o.ka?100:75,maxMyChainDamage:160,chaseRange:0,crystalSync:o.ka?'PostPlace':'Off',...(o.config||{})},
    floor:null,owned:{},respawn:true,stats:{},session:{},desktopSettings:o.city?{AutoCity:{enabled:true,Range:5}}:{}};
  const manager={names:new Map([[1,'Aslrq6th']]),workers:new Map(),store:{data:{enemies:[{name:'Enemy'}],friends:[]},bot:()=>state,save:()=>{}},notice:()=>{}};
  const w={id:1,bot:b,state,manager,stop:()=>b.halt(),mode:'stopped',running:false,busy:false};
- b.health=20;b.entity.position=new Vec3(.5,64,.5);b.quickBarSlot=0;b.terrainReady=true;b.terrainEstablished=true;
+ b.health=o.health??20;b.entity.position=new Vec3(.5,64,.5);
+ if(o.armored){b.armor=['netherite_helmet','netherite_chestplate','netherite_leggings','netherite_boots'].map(n=>({...item(n,1),name:n}));b.offhand=[{...item('totem_of_undying',1),name:'totem_of_undying'}];}b.quickBarSlot=0;b.terrainReady=true;b.terrainEstablished=true;
  b.items.fill(null);
  if(o.ka)b.items[0]=item('diamond_sword',100);
  if(o.city)b.items[1]=item('diamond_pickaxe',101);
@@ -234,7 +235,7 @@ async function runScenario(name,o={}){
   spawnToRemoveMs:{p50:pct(.5),p95:pct(.95)},maxGapMs:maxGap,stallsOver1s:stalls,badAngle:stats.badAngle,
   timing:Object.fromEntries(Object.entries(obs.timing||{}).map(([k,v])=>[k,+(v.averageMs||0).toFixed(2)])),
   hurtSources:r.crystals.obs.hurtSources||null,blastHurtRate:r.crystals.obs.blastHurtRate??null,kaIframe:r.kaIframe?{confirmMs:Math.round(r.kaIframe.confirmMs||0),doomed:r.kaIframe.doomed||0,foreign:r.kaIframe.foreignHurts||0,margin:r.kaIframe.margin,skips:r.kaIframe.skips,ignored:r.kaIframe.ignored,confirmed:r.kaIframe.confirmed,inflight:r.kaIframe.inflight}:null,
-  highPlacements:stats.highPlacements||0,maxAboveGround:stats.maxAboveGround??null,
+  prediction:(({packets,packetHits,packetOther,matched,missed})=>({packets,packetHits,packetOther,matched,missed}))(r.crystals.predictState||{}),highPlacements:stats.highPlacements||0,maxAboveGround:stats.maxAboveGround??null,
   linkedGroupDetonations:r.crystals.chain?.groupDetonations||0,
   featureErrors:Object.keys(r.featureErrors||{}),notices:[...new Set(notices)].slice(0,6),
   stopReason:snap.summary?.stopReason??null,autoCity:snap.summary?.autoCity??null,exclusions:snap.summary?.exclusions?.reasons??null,caState:snap.summary?.state??snap.state??null};
@@ -257,6 +258,11 @@ const scenarios={
  'ka-field':{ka:true,latency:120,jitter:15,hurtDelay:80},
  // KA alone (CrystalAura off) on the same link, to separate KA's own losses
  // from contention with CrystalAura.
+ // 2026-12-20 01:02 field case: the target stands right next to the bot
+ // (1-2 blocks) and the bot is below 8 hearts. 0.3.40 refused every crystal
+ // ("low_health", "trigger_too_close", "near_requires_hard_hole").
+ 'ca-adjacent-low':{spots:[[2.5,64,.5],[1.5,64,1.5],[2.5,64,-.5]],health:12,armored:true},
+ 'ca-adjacent':{spots:[[2.5,64,.5],[1.5,64,1.5],[2.5,64,-.5]],armored:true},
  'ka-only-field':{ka:true,caOff:true,latency:120,jitter:15,hurtDelay:80},
  // Another source hurts the target (a stronger hit or explosion, so it
  // lands even inside the invulnerability window) (field Debug 2026-12-19 11:49: hurt

@@ -196,6 +196,7 @@ function dispatch(bot,base,retiring) {
     block:base.name,blockRuntime:base.stateId,swap:lease.silent?'Silent':'Switch',
     yaw:bot.entity.yaw,pitch:bot.entity.pitch});
   lease.metrics?.time('placeQueue',start);
+  try{lease.metrics?.ca?.predictPackets?.(bot,{x:x+.5,y:y+1,z:z+.5});}catch{}
   hand.flush(bot);
   return true;
 }

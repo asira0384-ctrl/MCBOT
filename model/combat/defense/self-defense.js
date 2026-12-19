@@ -59,7 +59,13 @@ class SelfDefense{
   if(b.pendingPlacementCells?.has(b.dimensionId+':'+id))return 'pending';
   if(this.retry.get(id)?.until>Date.now())return 'confirmation_backoff';
   if(!air(b.blockAt(q)))return 'blocked_or_unknown';
-  if(this.occupied(q))return 'occupied';
+  if(this.occupied(q)){
+   // v0.3.41: a crystal in the wall cell is asked to be broken by CrystalAura
+   // and the cell is re-checked on the next pass; a player stays a block.
+   const blocker=this.occupant(q);
+   if(blocker&&!blocker.player&&this.runtime.crystals?.requestClear?.(blocker,'feetTrap'))return 'crystal_clearing';
+   return 'occupied';
+  }
   if(overlaps(b,q))return 'self_collision';
   if(!b.reach({position:q}))return 'out_of_reach';
   if(!placementSupport(b,q))return 'no_support';
@@ -94,7 +100,8 @@ class SelfDefense{
  constructor(runtime){this.runtime=runtime;this.bot=runtime.bot;this.state='OFF';this.lastBuild=0;this.lastScan=0;this.retry=new Map();this.walls=[];this.goal=null;this.task=null;this.destroyed=false;}
  get required(){return require('../../../src/app/realms').isIgn(this.runtime)&&this.runtime.canFight();}
  pose(){const b=this.bot,t=this.runtime.travel;return t.embed?new Vec3(b.entity.position.x,t.embed.original,b.entity.position.z):b.entity.position;}
- occupied(p){return [...this.bot.actors.values()].some(a=>a.position&&(a.player||/end(?:er)?_crystal/.test(a.name))&&
+ occupied(p){return !!this.occupant(p);}
+ occupant(p){return [...this.bot.actors.values()].find(a=>a.position&&(a.player||/end(?:er)?_crystal/.test(a.name))&&
   (a.dimension==null||a.dimension===this.bot.dimensionId)&&a.position.y<p.y+1&&a.position.y+(a.height||1.8)>p.y&&
   Math.abs(a.position.x-p.x-.5)<.5+(a.width||(a.player ? .6 : 2))/2&&Math.abs(a.position.z-p.z-.5)<.5+(a.width||(a.player ? .6 : 2))/2);}
  nearest(p){let best=null,score=Infinity;for(let x=-4;x<=4;x++)for(let z=-4;z<=4;z++)for(const y of [0,-1,1]){const q=p.offset(x,y,z);if(this.occupied(q)||!protectedHole(this.bot,q))continue;const distance=this.pose().distanceTo(q.offset(.5,0,.5));if(distance<score&&distance<=4.5){score=distance;best=q;}}return best;}
