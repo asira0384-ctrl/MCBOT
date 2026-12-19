@@ -57,6 +57,7 @@ class SelfDefense{
  skip(q){
   const b=this.bot,id=key(q);
   if(b.pendingPlacementCells?.has(b.dimensionId+':'+id))return 'pending';
+  if(this.runtime.travel?.defenseLocked?.(q))return 'escape_corridor';
   if(this.retry.get(id)?.until>Date.now())return 'confirmation_backoff';
   if(!air(b.blockAt(q)))return 'blocked_or_unknown';
   if(this.occupied(q)){
@@ -105,7 +106,7 @@ class SelfDefense{
   (a.dimension==null||a.dimension===this.bot.dimensionId)&&a.position.y<p.y+1&&a.position.y+(a.height||1.8)>p.y&&
   Math.abs(a.position.x-p.x-.5)<.5+(a.width||(a.player ? .6 : 2))/2&&Math.abs(a.position.z-p.z-.5)<.5+(a.width||(a.player ? .6 : 2))/2);}
  nearest(p){let best=null,score=Infinity;for(let x=-4;x<=4;x++)for(let z=-4;z<=4;z++)for(const y of [0,-1,1]){const q=p.offset(x,y,z);if(this.occupied(q)||!protectedHole(this.bot,q))continue;const distance=this.pose().distanceTo(q.offset(.5,0,.5));if(distance<score&&distance<=4.5){score=distance;best=q;}}return best;}
- enabled(enemy){const r=this.runtime,b=this.bot;return !this.destroyed&&!!enemy&&(this.required||r.config.feettrap)&&!r.paused&&!r.travel.route&&!r.pendingMove&&!r.follower?.config.enabled&&!r.travel.flight&&!b.dead&&!b.manualInventoryBusy&&!b.handUse&&!r.needsFood()&&this.pose().distanceTo(enemy.position)<=r.config.range*.85&&(typeof r.canSeeEnemy!=='function'||r.canSeeEnemy(enemy));}
+ enabled(enemy){const r=this.runtime,b=this.bot;return !r.tactics?.active&&!r.travel?.defenseLocked?.()&&!this.destroyed&&!!enemy&&(this.required||r.config.feettrap)&&!r.paused&&!r.travel.route&&!r.pendingMove&&!r.follower?.config.enabled&&!r.travel.flight&&!b.dead&&!b.manualInventoryBusy&&!b.handUse&&!r.needsFood()&&this.pose().distanceTo(enemy.position)<=r.config.range*.85&&(typeof r.canSeeEnemy!=='function'||r.canSeeEnemy(enemy));}
  motion(enemy){
   const started=performance.now();
   try{return this.runMotion(enemy);}

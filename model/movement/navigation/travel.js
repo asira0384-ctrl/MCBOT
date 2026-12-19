@@ -16,11 +16,13 @@ class Travel{
  constructor(runtime){this.runtime=runtime;this.bot=runtime.bot;this.route=null;this.flight=null;this.embed=null;this.waiting='';
   this.bot.motion=this;
   this.clearAnchor=()=>{
+   this.cancelEscape('reset');this.anvilExit=this.exitLock=null;
    if(this.elytra)require('../../world/survey/elytra').finish(this,'状態切り替え');
    this.groundPlan=null;this.antiRecovery=null;this.antiAnchor=null;
    this.floorEscape=null;this.embed=null;
   };
   this.onDimension=()=>{
+   this.cancelEscape('dimension_change');this.exitLock=null;this.anvilExit=null;
    this.clearAnchor();
    this.bot.straightTimerActive=false;this.flight=null;
    if(this.route){
@@ -31,6 +33,7 @@ class Travel{
   this.bot.on('dimensionChanged',this.onDimension);
  }
  destroy(){
+  this.cancelEscape('destroyed');
   if(this.elytra)require('../../world/survey/elytra').finish(this,'接続終了');
   this.bot.removeListener('death',this.clearAnchor);
   this.bot.removeListener('dimensionChanged',this.onDimension);
@@ -38,14 +41,20 @@ class Travel{
  }
  command(mode,dim,x,y,z){const goal=validateGoal(mode,dim,x,y,z);this.cancel(false);this.route={...goal,portal:null,enteredAt:0};this.waiting='移動準備';}
  glide(on){if(this.bot.gliding===on)return;this.bot.gliding=on;require('../../../src/bedrock/session').action(this.bot,on?'start_glide':'stop_glide');}
- cancel(land=true,{preserveAnti=false}={}){if(this.elytra)require('../../world/survey/elytra').requestLanding(this,'移動操作による停止');if(this.surveyFlight)require('../../world/survey/flight').finish(this,'別の移動操作で停止');this.groundPlan=null;this.floorEscape=null;this.bot.straightTimerActive=false;this.stopFollowing();this.bot.clearControlStates?.();this.bot.controlState.forward=false;this.route=null;if(!preserveAnti)this.unbury();this.waiting='';if(this.flight&&land){const floor=landingFloor(this.bot,this.bot.entity.position,16);if(floor){this.flight={goal:floor,landing:true};this.waiting='着地中';return;}this.flight={goal:this.bot.entity.position.clone(),paused:true};this.waiting='着地点が未受信・飛行待機';return;}this.flight=null;if(this.bot.gliding)this.glide(false);}
+ cancel(land=true,{preserveAnti=false}={}){this.cancelEscape('cancelled');if(this.elytra)require('../../world/survey/elytra').requestLanding(this,'移動操作による停止');if(this.surveyFlight)require('../../world/survey/flight').finish(this,'別の移動操作で停止');this.groundPlan=null;this.floorEscape=null;this.bot.straightTimerActive=false;this.stopFollowing();this.bot.clearControlStates?.();this.bot.controlState.forward=false;this.route=null;if(!preserveAnti)this.unbury();this.waiting='';if(this.flight&&land){const floor=landingFloor(this.bot,this.bot.entity.position,16);if(floor){this.flight={goal:floor,landing:true};this.waiting='着地中';return;}this.flight={goal:this.bot.entity.position.clone(),paused:true};this.waiting='着地点が未受信・飛行待機';return;}this.flight=null;if(this.bot.gliding)this.glide(false);}
  rollback(){
+  if(this.bot.webMovement?.inside){
+   this.webBlockedUntil=Date.now()+1500;
+   this.bot.webMovement.corrections++;
+   this.bot.webMovement.reason='server_correction';
+  }
+  this.cancelEscape('position_correction');this.anvilExit=null;
   const stats=this.stats??={replans:0,emptyPlans:0,backoffSkips:0,stuck:0,corrections:0,correctionAvoided:0,lastReplanAt:0,lastEmptyAt:0};
   stats.corrections++;
   // v0.3.36: per-correction record for Debug: distance, who was moving the
   // bot, speed and what was active, so repeated corrections can be traced.
   {const c=this.bot.lastCorrection,r=this.runtime,v=this.bot.entity?.velocity;
-   const row={at:Date.now(),kind:c?.kind||null,distance:c?+c.distance.toFixed(2):null,owner:r.movementDebug?.owner||null,horizontalSpeed:v?+Math.hypot(v.x,v.z).toFixed(3):null,
+   const row={at:Date.now(),kind:c?.kind||null,distance:Number.isFinite(c?.distance)?+c.distance.toFixed(2):null,owner:r.movementDebug?.owner||null,horizontalSpeed:v?+Math.hypot(v.x,v.z).toFixed(3):null,
     sprint:!!this.bot.controlState?.sprint,sneak:!!this.bot.controlState?.sneak,following:!!this.following,walking:!!this.walking,flight:!!this.flight,escaping:this.escaping?.phase||null,speedCap:this.recovery?.until>Date.now()?this.recovery.speed:null};
    (this.correctionLog??=[]).push(row);if(this.correctionLog.length>16)this.correctionLog.shift();
    const by=this.correctionsByOwner??={};by[row.owner||'none']=(by[row.owner||'none']||0)+1;}
@@ -174,7 +183,7 @@ class Travel{
    this.waiting='経路なし・再計算を待機中';this.recordMovement('wait','replan_backoff',destination);return false;
   }
   if(!f.plannedAt||Date.now()-f.plannedAt>1000&&b.entity.onGround!==false){
-   const nav=require('./navigation'),options={stopRadius:Math.max(.7,stopRadius-.6),jumpGaps:false,limit:260,radius:32,maxDrop:this.dropLimit(),blocked:(a,c)=>this.edgeBlocked(a,c)};
+   const nav=require('./navigation'),options={stopRadius:kind==='HoleSnap'?.12:Math.max(.7,stopRadius-.6),jumpGaps:false,limit:kind==='HoleSnap'?480:260,radius:32,maxDrop:['HoleSnap','TargetTP','escape'].includes(kind)?3:this.dropLimit(),blocked:(a,c)=>this.edgeBlocked(a,c)};
    if(kind==='circle'){
     if(!this.circleSearch){
      const controller=this.circleSearch=new AbortController();
@@ -204,7 +213,14 @@ class Travel{
    this.recordMovement('wait',reason,destination);return false;}
   // Turning or changing hands does not cancel a world-space walking direction.
   this.lastStep={from:pose.floored(),to:next.position.clone(),at:Date.now(),dimension:b.dimensionId};
-  const point=next.position.offset(.5,0,.5),direction=point.minus(pose),length=Math.hypot(direction.x,direction.z)||1;b.desiredMoveWorld={x:direction.x/length,z:direction.z/length};this.moveLook(point.offset(0,1.62,0));b.setControlState('forward',true);b.setControlState('jump',require('./navigation').water(b.blockAt(pose.offset(0,1.62,0)))||(['jump','shore'].includes(next.action)&&point.y-pose.y>.1&&point.y-pose.y<=1.05));b.setControlState('sprint',false);b.desiredMoveSpeed=this.movementSpeed(speed)>0?Math.min(this.movementSpeed(speed),Math.hypot(point.x-pose.x,point.z-pose.z)):undefined;
+  const point=next.position.offset(.5,0,.5),direction=point.minus(pose),length=Math.hypot(direction.x,direction.z)||1;b.desiredMoveWorld={x:direction.x/length,z:direction.z/length};if(this.runtime.worker.state.desktopSettings?.[kind]?.Rotate!==false)this.moveLook(point.offset(0,1.62,0));
+  b.setControlState('forward',true);
+  const swim=require('./navigation').water(b.blockAt(pose.offset(0,1.62,0)));
+  const step=['jump','shore'].includes(next.action)&&point.y-pose.y>.1&&point.y-pose.y<=1.05&&b.entity.onGround!==false;
+  const blocked=step&&!require('./navigation').pass(b,pose.floored().offset(0,1,0));
+  b.setControlState('jump',swim||step&&!blocked);
+  if(swim||step)this.jumpReason={at:Date.now(),reason:swim?'swim':blocked?'ceiling_blocked':next.action,owner:kind,to:point};
+  b.setControlState('sprint',false);b.desiredMoveSpeed=this.movementSpeed(speed)>0?Math.min(this.movementSpeed(speed),Math.hypot(point.x-pose.x,point.z-pose.z)):undefined;
   this.recordMovement('moving',next.action,point);
   this.waiting=kind==='chase'?`敵を追尾中${speed?' / 速度'+speed:''}`:'徒歩移動中';return true;
  }
@@ -329,19 +345,60 @@ class Travel{
   const headroom=nav.pass(b,p.offset(0,1,0));
   return [[1,0],[-1,0],[0,1],[0,-1]].every(([x,z])=>{const q=p.offset(x,0,z);return !nav.pass(b,q)&&!(headroom&&nav.pass(b,q.offset(0,1,0)));});
  }
+ defenseLocked(){
+  if(this.exitLock&&(this.exitLock.until<=Date.now()||this.exitLock.dim!==this.bot.dimensionId))this.exitLock=null;
+  return !!(this.escaping||this.anvilExit||this.exitLock);
+ }
+ cancelEscape(reason){
+  const e=this.escaping;if(!e)return;
+  e.controller?.abort();this.finishEscape({result:'failed',reason});
+ }
+ continueEscape(){
+  const e=this.escaping,b=this.bot;if(!e)return false;
+  if(b.dead||this.runtime.paused||this.route||!this.runtime.worker.state.desktopSettings?.AutoBreak?.enabled){
+   this.cancelEscape('preempted');return false;
+  }
+  this.runtime.noteMovementOwner?.('AutoBreak');
+  if(e.phase!=='moving'){
+   if(Date.now()-e.at>18000)this.cancelEscape('dig_timeout');
+   return true;
+  }
+  const p=b.entity.position,step=e.crossing;
+  if(Math.hypot(p.x-e.origin.x,p.z-e.origin.z)>.8&&!p.floored().equals(e.origin.floored())&&
+     p.distanceTo(step)<.68&&require('./navigation').pass(b,p.floored())){
+   this.finishEscape({result:'escaped',motionVerified:true,exit:p.clone()});return false;
+  }
+  if(!require('./navigation').pass(b,step.floored())||Date.now()-e.walkAt>3000){
+   this.finishEscape({result:'failed',reason:Date.now()-e.walkAt>3000?'exit_stalled':'exit_reblocked'});
+   this.stopFollowing();return false;
+  }
+  this.follow(step,.21,'escape',.2);return true;
+ }
  startEnclosureEscape(destination,stopRadius=.7){
   const r=this.runtime,w=r.worker,b=this.bot,s=w.state.desktopSettings||{};
-  if(!s.AutoBreak?.enabled||w.running||this.route||this.flight||this.embed||b.dead||!b.connected)return;
+  if(this.escaping||this.anvilExit||!s.AutoBreak?.enabled||w.running||this.route||this.flight||this.embed||b.dead||!b.connected)return;
   if(Date.now()<(this.escapeRetryAt||0))return;
   if(!this.enclosed()){(this.escapeLog??=[]).push({at:Date.now(),result:'skipped',reason:'not_enclosed_route_blocked_elsewhere'});this.escapeLog=this.escapeLog.slice(-12);this.escapeRetryAt=Date.now()+3000;return;}
-  const controller=new AbortController();this.escaping={at:Date.now(),destination:destination.clone(),controller,phase:'planning',dug:[]};
-  this.escapeAttempt(destination,stopRadius,controller.signal).then(result=>this.finishEscape(result)).catch(e=>this.finishEscape({result:'failed',reason:e.message}));
+  const controller=new AbortController();
+  const e=this.escaping={at:Date.now(),origin:b.entity.position.clone(),destination:destination.clone(),controller,phase:'planning',dug:[]};
+  r.selfDefense?.controller?.abort();r.combatAbort?.abort();this.handWantedAt=Date.now();
+  this.escapeAttempt(destination,stopRadius,controller.signal).then(result=>{
+   if(this.escaping!==e)return;
+   if(result.crossing){
+    Object.assign(e,{phase:'moving',crossing:result.crossing,walkAt:Date.now()});
+    this.stopFollowing();this.continueEscape();
+   }else this.finishEscape(result);
+  }).catch(error=>{if(this.escaping===e)this.finishEscape({result:'failed',reason:error.message});});
  }
  finishEscape(entry){
   const e=this.escaping;if(!e)return;
-  const record={at:e.at,endedAt:Date.now(),ms:Date.now()-e.at,start:{...this.bot.entity.position.floored()},destination:{x:+e.destination.x.toFixed(1),y:+e.destination.y.toFixed(1),z:+e.destination.z.toFixed(1)},dug:e.dug,obstacles:e.obstacles||[],...entry};
+  const record={at:e.at,endedAt:Date.now(),ms:Date.now()-e.at,start:{...(e.origin||this.bot.entity.position).floored()},destination:{x:+e.destination.x.toFixed(1),y:+e.destination.y.toFixed(1),z:+e.destination.z.toFixed(1)},dug:e.dug,obstacles:e.obstacles||[],...entry};
   (this.escapeLog??=[]).push(record);this.escapeLog=this.escapeLog.slice(-12);
-  const st=this.stats??={};st.escapes=(st.escapes||0)+1;if(entry.result==='escaped'||entry.result==='already_free'){st.escapeSuccess=(st.escapeSuccess||0)+1;this.escapeFailStreak=0;}else{st.escapeFailures=(st.escapeFailures||0)+1;this.escapeFailStreak=(this.escapeFailStreak||0)+1;this.escapeRetryAt=Date.now()+Math.min(15000,2500*2**(this.escapeFailStreak-1));}
+  const st=this.stats??={};st.escapes=(st.escapes||0)+1;if(entry.motionVerified===true){st.escapeSuccess=(st.escapeSuccess||0)+1;this.escapeFailStreak=0;}else{st.escapeFailures=(st.escapeFailures||0)+1;this.escapeFailStreak=(this.escapeFailStreak||0)+1;this.escapeRetryAt=Date.now()+Math.min(15000,2500*2**(this.escapeFailStreak-1));}
+  if(entry.reason==='exit_reblocked'&&(!this.rewallAt||Date.now()-this.rewallAt>8000)){
+   this.rewallAt=Date.now();this.escapeRetryAt=Date.now()+350;
+  }
+  if(e.dug?.length)this.exitLock={dim:this.bot.dimensionId,until:Date.now()+1250,route:e.obstacles};
   this.escaping=null;if(this.following){this.following.plannedAt=0;this.following.emptyPlans=0;this.following.nextPlanAt=0;}
  }
  escapeDiggable(block){
@@ -358,9 +415,13 @@ class Travel{
    if(signal.aborted)return {result:'failed',reason:'aborted'};
    const pose=b.entity.position;
    const walkable=nav.groundPath(b,pose,destination,this.groundOptions({stopRadius,limit:600}));
-   if(walkable?.length){return {result:round?'escaped':'already_free',walkableSteps:walkable.length,rounds:round};}
+   if(walkable?.length&&walkable.reached){
+    const step=walkable.find(s=>!s.position.equals(pose.floored())&&s.action!=='dig');
+    if(step)return {crossing:step.position.offset(.5,0,.5)};
+   }
    const plan=nav.groundPath(b,pose,destination,this.groundOptions({stopRadius,limit:900,dig:true,canDig:block=>this.escapeDiggable(block)}));
-   const digs=(plan||[]).filter(step=>step.action==='dig').slice(0,2);
+   if(!plan?.reached)return {result:'failed',reason:'no_reachable_exit'};
+   const digs=plan.filter(step=>step.action==='dig').slice(0,1);
    if(!digs.length){
     const around=[[1,0],[-1,0],[0,1],[0,-1]].map(([x,z])=>{const q=pose.floored().offset(x,0,z),bl=b.blockAt(q),hd=b.blockAt(q.offset(0,1,0));return {x:q.x,y:q.y,z:q.z,feet:bl?.name,head:hd?.name,diggable:this.escapeDiggable(bl)||!bl?.solid};});
     e.obstacles=around;
@@ -369,10 +430,13 @@ class Travel{
    e.phase='digging';e.obstacles=digs.map(d=>({...d.position}));
    for(const step of digs){
     for(const point of [step.position.offset(0,1,0),step.position]){
+     // Opening headroom may make a one-block jump possible.
+     if(point===step.position&&e.dug.length&&nav.groundPath(b,b.entity.position,destination,this.groundOptions({stopRadius,limit:400,dig:false})).reached)break;
      const block=b.blockAt(point);if(!block?.solid)continue;
      if(!this.escapeDiggable(block))return {result:'failed',reason:'block_not_allowed',block:{...point,name:block.name}};
      // The hand is needed: CrystalAura/KillAura yield while escaping.
      const until=Date.now()+2500;while((b.actionHandBusy||b.handUse)&&Date.now()<until)await new Promise(r=>setTimeout(r,50));
+     if(signal.aborted||this.escaping!==e||b.actionHandBusy||b.handUse)return {result:'failed',reason:'hand_or_route_changed'};
      const started=Date.now();
      try{await this.breakObstacle(block,signal);}catch(err){e.dug.push({...point,name:block.name,ok:false,reason:err.message});return {result:'failed',reason:'dig_failed:'+err.message};}
      const live=b.blockAt(point);e.dug.push({...point,name:block.name,ok:!live?.solid,ms:Date.now()-started});
@@ -444,7 +508,8 @@ class Travel{
   if(this.anvilExit&&(Date.now()-this.anvilExit.at>=350||!check.overlaps.length)){
    if(this.anvilExit.jumping)b.setControlState('jump',false);
    this.anvilExit.jumping=false;
-   if(!check.overlaps.length){this.anvilExit=null;this.runtime.ownAnvil=null;}
+   if(!check.overlaps.length){this.exitLock={dim:b.dimensionId,until:Date.now()+1200,origin:this.anvilExit.origin,reason:'anvil_cleared'};
+    this.anvilExit=null;this.runtime.ownAnvil=null;}
   }
   if(!check.overlaps.length){
    if(this.collisionRecovery?.phase!=='idle'){
@@ -457,15 +522,18 @@ class Travel{
   if(this.runtime.protectAnti?.()||this.embed||this.flight)return false;
   const settings=w.state.desktopSettings||{};
   const combatEscape=!w.running&&!this.route&&(settings.AutoBreak?.enabled||settings.AntiPiston?.enabled);
-  const normalActive=w.running||this.route||this.walking||this.following||this.runtime.follower?.config.enabled||this.runtime.pendingMove;
+  const normalActive=this.runtime.tactics?.active||this.runtime.tactics?.state==='escape'||w.running||this.route||this.walking||this.following||this.runtime.follower?.config.enabled||this.runtime.pendingMove;
   if(!(combatEscape||normalActive)||this.runtime.paused)return false;
   const own=this.runtime.ownAnvil,cell=b.entity.position.floored();
   const ownColumn=own&&own.dimension===b.dimensionId&&own.generation===b.worldGeneration&&own.cell.equals(cell);
   if(ownColumn&&normalActive&&!this.anvilExit){
-   this.runtime.holePosition?.cancel();this.anvilExit={at:Date.now(),jumping:true};
+   this.runtime.holePosition?.cancel();this.anvilExit={at:Date.now(),jumping:true,origin:cell,reason:'movement_requested'};
+   this.jumpReason={at:Date.now(),reason:'anvil_exit',owner:'AutoBreak'};
    b.setControlState('jump',true);this.collisionRecovery={phase:'anvil_exit_jump',at:this.anvilExit.at};return true;
   }
   if(this.anvilExit?.jumping)return true;
+  if(this.anvilExit&&!normalActive){this.anvilExit=null;return false;}
+  if(this.anvilExit)this.anvilExit.reason='jump_did_not_clear_overlap';
   if(ownColumn&&!normalActive&&!this.anvilExit&&settings.SelfAnvil?.enabled&&[cell,cell.offset(0,1,0)].some(q=>require('../../combat/defense/self-defense').isAnvil(b.blockAt(q)))){
    own.phase='landed';this.collisionRecovery={phase:'defending',reason:'self_anvil'};return false;
   }
@@ -488,7 +556,7 @@ class Travel{
   }
   blocks.sort((a,c)=>p.offset(0,1.62,0).distanceTo(a.position.offset(.5,.5,.5))-p.offset(0,1.62,0).distanceTo(c.position.offset(.5,.5,.5)));
   if(!blocks.length||!b.tool()){this.collisionRecovery={phase:'blocked',reason:!b.tool()?'埋まり解除用のピッケルがありません':'床・採掘範囲・指定ブロックを守るため、この重なりは自動で壊せません'};this.waiting=this.collisionRecovery.reason;this.collisionRetryAt=Date.now()+2000;return true;}
-  const block=blocks[0];this.collisionRecovery={phase:'dig',position:{...block.position},name:block.name,at:Date.now()};this.waiting='重なっている許可ブロックを掘って復帰中';
+  const block=blocks[0];this.collisionRecovery={phase:'dig',position:{...block.position},name:block.name,reason:this.anvilExit?.reason||'collision',at:Date.now()};this.waiting='重なっている許可ブロックを掘って復帰中';
   const claim=`${b.dimensionId}:${block.position.x},${block.position.y},${block.position.z}`,existing=w.manager.claims?.get(claim);w.manager.claims??=new Map();w.manager.claims.set(claim,w.id);
   try{
    if(block.escapeAllowed)await b.dig(block,signal,b.miningTool(block),{beforeBreak:()=>{
@@ -527,7 +595,7 @@ class Travel{
   if(f.paused){b.controlState.forward=false;b.controlState.jump=false;const preserve=f.holdGlide&&!f.landing&&!f.jetpack&&!f.gap;if(!preserve&&b.gliding)this.glide(false);if(f.paused!=='replan'||now<(f.retryAt||0)){if(preserve&&bodyClear(b,p,.3)){b.entity.velocity=new Vec3(0,0,0);if(!b.gliding)this.glide(true);return true;}return false;}f.paused=false;f.path=null;}
   if(f.miningAir!=='Flight'&&!f.jetpack&&!b.gliding&&b.entity.onGround){b.controlState.jump=true;return false;}
   b.controlState.jump=false;if(f.miningAir!=='Flight'&&!f.jetpack&&!b.gliding)this.glide(true);
-  const margin=f.landing||f.gap?.3:.3+(this.runtime.config.flightClearance??1);
+  const margin=f.jetpack||f.landing||f.gap?.3:.3+(this.runtime.config.flightClearance??1);
   let target=f.path?.[0]?.position||f.goal;
   while(f.path?.length&&p.distanceTo(target)<.18){f.path.shift();f.bestDistance=undefined;target=f.path[0]?.position||f.goal;}
   if(f.goal.distanceTo(p)<.18){
@@ -568,7 +636,7 @@ class Travel{
   const movement=next.minus(p),direction=Math.abs(movement.x)<.001&&Math.abs(movement.z)>.001?'z':Math.abs(movement.z)<.001&&Math.abs(movement.x)>.001?'x':null;
   const heading=direction?direction+Math.sign(movement[direction]):null;
   b.straightTimerActive=!!(heading&&heading===f.lastHeading&&Math.abs(movement.y)<.001&&!f.jetpack&&!f.gap&&!f.landing&&!b.handUse&&!b.usingItem&&!b.mining&&!b.controlState.left&&!b.controlState.right&&!b.controlState.back&&this.runtime.config.straightTimer>0&&now>=(this.flightSlowUntil||0));f.lastHeading=heading;
-  b.controlState.forward=Math.hypot(movement.x,movement.z)>.001;b.entity.velocity=movement;b.entity.position=next;b.entity.onGround=false;if(!f.jetpack||this.runtime.worker.state.desktopSettings?.Jetpack?.Rotate!==false)b.lookAt(next.offset(0,1.62,0),false);return true;
+  b.controlState.forward=Math.hypot(movement.x,movement.z)>.001;b.entity.velocity=movement;b.entity.position=next;b.entity.onGround=false;if(!b.actionHandBusy&&!b.handUse&&f.rotate!==false&&(!f.jetpack||this.runtime.worker.state.desktopSettings?.Jetpack?.Rotate!==false))b.lookAt(next.offset(0,1.62,0),false);return true;
  }
 
  async tick(signal){const r=this.route,b=this.bot;if(!r)return;if(!b.terrainReady){this.waiting='足元の地形受信待ち';return;}

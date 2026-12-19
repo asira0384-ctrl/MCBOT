@@ -72,7 +72,11 @@ for(const n of ['KillAura','CrystalAura','PistonCrystal'])catalog[n].settings.pu
 for(const n of ['KillAura','CrystalAura','PistonCrystal']){catalog[n].settings.push(B('Rotate',true),R('Rotation Delay',0,0,500,5));}
 
 catalog.Offhand={...catalog.AutoTotem,settings:[E('Item','Totem',['Totem','Shield','Auto']),E('Mode','Packet',['Packet','Normal','2b2e']),B('Spam',true),R('Delay',0,0,1000)]};delete catalog.AutoTotem;
-const positionModules=['WallHold','TacticalStep','AutoHole'];
+const positionModules=['WallHold','TacticalStep','AutoHole','HoleSnap','TargetTP','NoWeb'];
+const routeFields=()=>[R('Speed',5.4,.1,10,.1),B('Phase',false),B('Rotate',true),B('Obstacle Logic',true),R('Timeout Ticks',60,10,200)];
+catalog.HoleSnap={group:'Movement',settings:[R('Range',10,2,24),R('Vertical Range',3,0,8),...routeFields()]};
+catalog.TargetTP={group:'Movement',settings:[E('Mode','Smart',['Smart','Attack','Escape']),...routeFields()]};
+catalog.NoWeb={group:'Movement',settings:[]};
 catalog.WallHold={group:'Movement',settings:[R('Offset',.17,.01,.25,.01),B('CornerPriority',true),B('BackWallPriority',true)]};
 catalog.TacticalStep={group:'Movement',settings:[E('Mode','Smart',['Attack','Escape','Smart']),R('Range',3.5,1,3.5,.1),R('Cooldown',500,350,5000,50),B('DamageTrigger',true),B('KnockbackTrigger',true)]};
 catalog.AutoHole={group:'Combat',settings:[B('HoleLock',true),R('Range',3.5,1,3.5,.1)]};
@@ -177,7 +181,12 @@ async function apply(web,session,d){
   (s.desktopSettings??={})[n]={...v,enabled:on===null?!!s.desktopSettings?.[n]?.enabled:on};
   if(on!==null&&w?.runtime){w.runtime.targetCache=null;if(on)w.runtime.wakeCombat();else w.runtime.combatAbort?.abort();}
  }
- if(['PearlEscape','AutoGG','AutoBreak','AntiPiston',...positionModules].includes(n))(s.desktopSettings??={})[n]={...v,enabled:on===null?!!s.desktopSettings?.[n]?.enabled:on};
+ if(['PearlEscape','AutoGG','AutoBreak','AntiPiston',...positionModules].includes(n)){
+  const previous=s.desktopSettings?.[n]||{};
+  const next=positionModules.includes(n)?validate(n,{...previous,...d.values}):v;
+  (s.desktopSettings??={})[n]={...previous,...next,enabled:on===null?!!previous.enabled:on};
+  if(on===false&&w?.runtime?.tactics?.owner===n)w.runtime.tactics.release('disabled');
+ }
  if(n==='ShieldSwap'){
   (s.desktopSettings??={}).ShieldSwap={...v,enabled:on===null?!!s.desktopSettings?.ShieldSwap?.enabled:on};
   if(w?.runtime){w.runtime.shieldSwap.lastDesired=null;w.runtime.shieldSwap.tick();}

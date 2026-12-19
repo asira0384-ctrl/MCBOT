@@ -295,6 +295,8 @@ function _simulateTick(bot) {
         entity.velocity.y = C.TERMINAL_VELOCITY
     }
 
+    if (bot.motion?.runtime?.worker?.state?.desktopSettings?.NoWeb?.enabled || bot.webMovement?.inside)
+        require('../../../../model/movement/navigation/no-web').applyWeb(bot,moveX,moveZ,respondingToImpulse,inWater||inLava)
     // --- Resolve collisions ---
     if (bot.blockAt) {
         const width = entity.width || C.PLAYER_WIDTH

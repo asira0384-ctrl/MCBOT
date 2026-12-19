@@ -16,6 +16,7 @@ const {
 const {
   Travel
 } = require('../../model/movement/navigation/travel');
+const {Battle,apple}=require('../../model/combat/defense/battle');
 const defaults = {
   velocity: false,
   velocityHorizontal: 0,
@@ -134,7 +135,9 @@ class Runtime {
     this.holePosition = new(require('../../model/movement/navigation/hole-position').HolePosition)(this);
     this.shieldSwap = new(require('../../model/combat/defense/shield-swap').ShieldSwap)(this);
     this.urgentTotem = new(require('../../model/inventory/equipment/urgent-totem').UrgentTotem)(this);
+    this.tactics=new Battle(this);
     this.botListeners=[];
+    for(const event of ['dimensionChanged','spawn','death'])this.listen(event,()=>this.tactics.reset(event));
     this.onEquipment = () => this.wakeEquipment();
     this.listen('inventorySnapshot', this.onEquipment);
     this.listen('totemUsed', this.onEquipment);
@@ -145,13 +148,14 @@ class Runtime {
       }
     });
     this.listen('health', () => {
+      this.tactics.sample();
       if (this.bot.health > this.config.healHearts * 2) this.healLatch = null;
       if (this.needsFood()) {
         if (this.worker.running) {
           this.resumeMining = true;
           this.worker.stop();
         }
-        this.startUse('体力回復', this.bot.find('enchanted_golden_apple'));
+        this.startUse('体力回復', apple(this.bot));
       }
       queueMicrotask(() => {
         if (!this.destroyed) this.tick().catch(e => this.noticeOnce(e.message));
@@ -212,7 +216,7 @@ class Runtime {
       if (this.pendingFood && !this.destroyed) {
         this.pendingFood = false;
         queueMicrotask(() => {
-          if (this.needsFood()) this.startUse('体力回復', this.bot.find('enchanted_golden_apple'));
+          if (this.needsFood()) this.startUse('体力回復', apple(this.bot));
         });
       }
       if (this.pendingStrengthUntil && !this.destroyed) queueMicrotask(()=>{
@@ -232,7 +236,7 @@ class Runtime {
       this.holePosition?.cancel();
       this.targetCache=null;this.retreatGoal=null;this.postMelee=null;
       this.combatAbort?.abort();
-      this.travel.rollback();
+      this.tactics.correction();this.travel.rollback();
       if(this.crystals){this.crystals.boost=null;this.crystals.boostRetryAt=this.travel.blockFlightUntil;}
       this.telemetry.reset();
       this.safety.invalidate();
@@ -360,6 +364,7 @@ class Runtime {
   startUse(kind, item) {
     if(!item)return null;
     if(kind==='力のポーション'){
+      if(this.tactics&&!this.tactics.potion())return null;
       if(this.needsFood()||this.consumeTask||this.bot.actionHandBusy||this.bot.pendingStackRequest||this.bot.urgentOffhandPending){
         this.pendingStrengthUntil=Date.now()+2000;
         return null;
@@ -399,10 +404,11 @@ class Runtime {
       if (kind === '体力回復') this.pendingFood = true;
       return null;
     }
+    this.consumeKind=kind;
     const controller = this.consumeAbort = new AbortController();
     this.consumeTask = (async () => {
       try {
-        await (['体力回復', 'マグマ対策'].includes(kind) ? this.bot.eat(controller.signal) : this.bot.drink(item, controller.signal));
+        await (['体力回復', 'マグマ対策'].includes(kind) ? this.bot.eat(controller.signal,item) : this.bot.drink(item, controller.signal));
         if (kind === '体力回復') {
           this.lastHeal = Date.now();
           this.healLatch = {
@@ -425,7 +431,7 @@ class Runtime {
           this.noticeOnce(kind + ': ' + e.message, false);
         }
       } finally {
-        this.consumeTask = null;
+        this.consumeTask = null;this.consumeKind=null;
         this.consumeAbort = null;
         this.bot.urgentFoodPending = false;
         this.bot.emit('handAvailable');
@@ -435,7 +441,7 @@ class Runtime {
   }
   needsFood() {
     const b = this.bot;
-    if (!this.config.heal || this.paused || !b.connected || b.dead || !(b.health > 0 && b.health <= this.config.healHearts * 2) || !b.find('enchanted_golden_apple')) return false;
+    if (!this.config.heal || this.paused || !b.connected || b.dead || !(b.health > 0 && (b.health <= this.config.healHearts * 2||this.tactics?.wantFood())) || !apple(b)) return false;
     const last = this.healLatch;
     if (!last) return true;
     const elapsed = Date.now() - last.at;
@@ -586,6 +592,12 @@ class Runtime {
     const features=this.worker.state?.desktopSettings||{};
     const positionEnabled=features.WallHold?.enabled||features.TacticalStep?.enabled||features.AutoHole?.enabled;
     const enemy = (this.canFight()||positionEnabled) && !this.travel.route ? this.chooseTarget() : null;
+    if(this.travel.continueEscape?.())return;
+    if(this.travel.anvilExit?.jumping){this.noteMovementOwner('anvil_jump');return;}
+    if(!this.travel.route&&!this.followingOwnsMovement()&&!this.paOwnsHand(enemy)&&
+       (enemy||this.tactics?.active||this.tactics?.cautious()||features.HoleSnap?.enabled||features.TargetTP?.enabled)){
+      if(this.tactics?.tick(enemy||((features.TargetTP?.enabled||features.HoleSnap?.enabled)?this.chooseTarget():null)))return;
+    }
     if (positionEnabled&&!healing&&!this.followingOwnsMovement()&&!this.paOwnsHand(enemy)) {
       const pursue=!!enemy&&this.canFight()&&this.chaseNeeded(enemy)&&!this.holdCombatHole(enemy);
       if(this.holePosition.motion(enemy,{pursue})){
@@ -650,6 +662,7 @@ class Runtime {
     if(md.recentSwitches)md.recentSwitches=md.recentSwitches.filter(t=>now-t<5000);
   }
   updateCombatChase(enemy){
+    if(this.tactics?.active||this.tactics?.cautious()||this.travel.escaping||this.travel.flight?.combat)return;
     if(this.selfDefense?.ownsRoute?.()){
       this.noteMovementOwner('self-hole');
       return;
@@ -678,10 +691,16 @@ class Runtime {
     // Hysteresis: once in position, resume only after the target moves 1 block further away.
     const resume=desired+(desired>.7?1:.3);
     md.standoff={target:String(enemy.id),desired:+desired.toFixed(2),distance:+distance.toFixed(2),holding:distance<=(held?resume:desired),by:ka?'killaura':ca?'crystalaura':'none'};
-    if(held&&distance<=resume){
+    const blockedClose=distance<=resume&&(recovery||this.chaseState?.active&&this.worker.state.desktopSettings?.AutoBreak?.enabled)&&!this.canSeeEnemy(enemy);
+    if(held&&distance<=resume&&!blockedClose){
       this.travel.stopFollowing();
       this.travel.recordMovement?.('hold','standoff_hysteresis',enemy.position);
       return;
+    }
+    if(blockedClose){
+      this.travel.startEnclosureEscape?.(enemy.position,.7);
+      if(this.travel.escaping||this.travel.anvilExit?.jumping)return;
+      this.travel.follow(enemy.position,this.config.chaseSpeed,'chase',.7);return;
     }
     this.travel.follow(enemy.position,this.config.chaseSpeed,'chase',desired);
   }
@@ -917,7 +936,7 @@ class Runtime {
       catch (e) { this.noticeOnce('PearlEscape: ' + e.message, false); }
       finally { this.pearlEscapeTask = null; }
     }
-    if (low && !this.paused && b.find('enchanted_golden_apple')) this.startUse('体力回復', b.find('enchanted_golden_apple'));
+    if (low && !this.paused && apple(b)) this.startUse('体力回復', apple(b));
     if (!low && !this.paused && !this.travel.route && !this.pendingMove) {if(parallelCombat)this.wakeCombat();else await this.combatPulse();}
     if (w.running || w.cleanupRequested && !low && !this.travel.route && !this.travel.flight) return;
     if (this.busy || Date.now() < (this.retryAt || 0)) return;
@@ -926,7 +945,7 @@ class Runtime {
       w.stop();
     }
     if (w.busy) return;
-    if (this.pendingMove && (!low || !b.find('enchanted_golden_apple'))) {
+    if (this.pendingMove && (!low || !apple(b))) {
       const args = this.pendingMove;
       this.pendingMove = null;
       this.paused = false;
@@ -940,16 +959,16 @@ class Runtime {
     try {
       if (this.travel.recoverCollision && await this.travel.recoverCollision(signal)) return;
       if (low) w.mode = 'healing';
-      if (low && b.find('enchanted_golden_apple') && Date.now() - this.lastHeal >= 800) this.startUse('体力回復', b.find('enchanted_golden_apple'));
+      if (low && apple(b) && Date.now() - this.lastHeal >= 800) this.startUse('体力回復', apple(b));
       if (low && !b.handUse && !b.urgentFoodPending) await this.maintenance('オフハンド装着', () => equipment.wear(b, {
         armor: false,
         totem: this.config.autototem
       }, signal), signal);
-      if (low && b.find('enchanted_golden_apple')) {
+      if (low && apple(b)) {
         w.mode = 'healing';
-        if (Date.now() - this.lastHeal >= 800) this.startUse('体力回復', b.find('enchanted_golden_apple'));
+        if (Date.now() - this.lastHeal >= 800) this.startUse('体力回復', apple(b));
       }
-      if (low && !b.find('enchanted_golden_apple')) this.noticeOnce('回復用エンチャント金リンゴがありません。指定座標への移動は続けます');
+      if (low && !apple(b)) this.noticeOnce('回復用金リンゴがありません。指定座標への移動は続けます');
       if (w.mode === 'healing') w.mode = 'stopped';
       if (this.travel.flight?.paused === 'health') this.travel.flight.paused = false;
       this.restock.scan();
@@ -1062,6 +1081,9 @@ class Runtime {
       this.crystals.obs.blockedBy(low?'healing':b.handUse||this.consumeTask?'consuming':'manual');
       return;
     }
+    if(this.tactics?.cautious()||this.travel.escaping||this.travel.anvilExit?.jumping){
+      this.crystals.obs.blockedBy(this.travel.escaping?'escape':'recovery');return;
+    }
     if(this.holePosition.plan&&!this.config.crystalaura)return;
     const observations=this.crystals.obs;
     observations.pulseNotice();
@@ -1114,6 +1136,10 @@ class Runtime {
     const potion = equipment.strengthPotion(b);
     const crystalPending=this.crystals.obs.noticeActive()||this.crystals.pipeline.pending||
       this.crystals.pendingBreak||this.crystals.pendingCrystal;
+    if(this.tactics){
+      if(crystalPending)this.tactics.report.potion='crystal_pending';
+      else this.tactics.potion();
+    }
     if (potion && !crystalPending && (!effect || effect.expires <= Date.now()) && Date.now() - this.lastStrength > 10000) this.startUse('力のポーション', potion);
     if (signal?.aborted || !b.actors.has(String(enemy.id)) || !require('../../model/combat/targeting/tactics').eligible(this, enemy)) return;
     if (this.consumeTask || b.handUse) {
@@ -1126,7 +1152,7 @@ class Runtime {
       if(filled)return;
     }
     if (!manualFollow && !b.settling && Date.now()>=(this.travel.blockFlightUntil||0) && this.config.jetpack && this.crystals.boost) {
-      await this.maintenance('Jetpack', () => this.crystals.jetpackTick(enemy, signal), signal);
+      await this.maintenance('Jetpack', () => this.crystals.jetpackTick(this.tactics?.active&&this.tactics.goal?{position:this.tactics.goal,player:true}:enemy, signal), signal);
       if (this.travel.flight?.jetpack) return;
     }
     if (!manualFollow && this.selfDefense.required && !this.crystals.piston) this.selfDefense.motion(enemy);
@@ -1143,8 +1169,11 @@ class Runtime {
       }
       return;
     }
-    if (!manualFollow && !b.settling && Date.now()>=(this.travel.blockFlightUntil||0) && this.config.jetpack && (this.crystals.boost || !this.holdCombatHole(enemy) && b.entity.position.distanceTo(enemy.position) > this.config.range)) {
-      await this.maintenance('Jetpack', () => this.crystals.jetpackTick(enemy, signal), signal);
+    const tacticalGoal=this.tactics?.active&&this.tactics.goal;
+    const jetTarget=tacticalGoal?{position:tacticalGoal,player:true}:enemy;
+    if (!manualFollow && !b.settling && Date.now()>=(this.travel.blockFlightUntil||0) && this.config.jetpack &&
+        !this.crystals.boost && !this.holdCombatHole(enemy) && b.entity.position.distanceTo(jetTarget.position) > this.config.range) {
+      await this.maintenance('Jetpack', () => this.crystals.jetpackTick(this.tactics?.active&&this.tactics.goal?{position:this.tactics.goal,player:true}:enemy, signal), signal);
       if (this.travel.flight?.jetpack) return;
     }
     this.syncCombatHand(enemy);

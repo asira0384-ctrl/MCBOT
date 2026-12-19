@@ -162,7 +162,7 @@ async function cleanupAnvilSupport(r,signal){
 
 async function selfAnvil(r,signal){
  const b=r.bot,now=Date.now();
- if(!enabled(r,'SelfAnvil')||r.travel?.anvilExit||r.pendingMove||r.travel?.route)return false;
+ if(r.tactics?.active||r.travel?.defenseLocked?.()||!enabled(r,'SelfAnvil')||r.travel?.anvilExit||r.pendingMove||r.travel?.route)return false;
  const selfDefense=require('../defense/self-defense'),selfPosition=r.selfDefense.pose().floored(),onSelf=!!r.config.feettrap&&selfDefense.protectedHole(b,selfPosition);
  if(!onSelf)return false;
  const p=selfPosition;
@@ -188,7 +188,7 @@ async function selfAnvil(r,signal){
   if(blocker){r.crystals?.requestClear?.(blocker,'selfAnvil');r.selfAnvilState={phase:'waiting',reason:'crystal_in_anvil_cell',crystal:String(blocker.id),at:now};return false;}}
  const item=b.find('anvil')||b.find('chipped_anvil')||b.find('damaged_anvil');if(!item)return false;
  const guard=()=>{
-  if(signal.aborted||!enabled(r,'SelfAnvil')||!r.config.feettrap||!r.selfDefense.pose().floored().equals(p)||!selfDefense.protectedHole(b,p)){
+  if(signal.aborted||r.tactics?.active||r.travel?.defenseLocked?.()||!enabled(r,'SelfAnvil')||!r.config.feettrap||!r.selfDefense.pose().floored().equals(p)||!selfDefense.protectedHole(b,p)){
    throw Error('SelfAnvil: 自分のホールが変わりました');
   }
  };
@@ -249,6 +249,7 @@ function watchOwnHole(r){
 }
 
 async function fill(r,enemy,signal){
+ if(r.tactics?.active||r.travel?.defenseLocked?.())return false;
  const b=r.bot, item=b.find('obsidian');
  if(!item||signal.aborted||b.handUse||b.actionHandBusy||b.urgentOffhandPending||b.pendingStackRequest)return false;
  const home=r.fillHole;
@@ -257,7 +258,7 @@ async function fill(r,enemy,signal){
   const wall=home.walls.find(q=>b.reach({position:q},range)&&canPlace(b,q));
   if(wall){
    await b.place(wall,item,signal,{timeout:1200,beforeSend:()=>{
-    if(!enabled(r,'AutoFill')||!home.center.equals(r.selfDefense.pose().floored())||!canPlace(b,wall))throw Error('AutoFill: 足場の状態が変わりました');
+    if(r.tactics?.active||r.travel?.defenseLocked?.(wall)||!enabled(r,'AutoFill')||!home.center.equals(r.selfDefense.pose().floored())||!canPlace(b,wall))throw Error('AutoFill: 足場の状態が変わりました');
    }});
    return true;
   }

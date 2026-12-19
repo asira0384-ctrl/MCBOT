@@ -86,7 +86,7 @@ class Observations{
     this.health.set(id,{value,at:Date.now()});
   };
   this.clear=()=>{
-    this.ca.caDiagnostics=null;this.ca.lastDispatch=null;
+    this.ca.predictSent?.clear();this.ca.caDiagnostics=null;this.ca.lastDispatch=null;
     this.lastHurt.clear();this.lastBlast?.clear();this.blasts?.clear();this.hurtSource?.clear();
     this.blastHurtRate=0;this.ca.runtime.kaIframe=null;this.ca.runtime.postMelee=null;
     this.ca.failedBases?.clear();this.ca.misses?.clear();this.ca.predictState={enabled:false,windows:0,matched:0,missed:0};
@@ -140,6 +140,10 @@ class Observations{
     if(['place','break'].includes(r.kind))require('./constraints').note(this.ca,r.kind,
       r.kind==='break'?'removal_unconfirmed':r.baseEcho&&r.baseEcho.runtime!==r.blockRuntime?'base_changed_without_spawn':
       r.slotEcho&&r.slotEcho.count<r.count?'stock_changed_without_spawn':'spawn_unconfirmed');
+    if(r.kind==='place'&&r.prediction?.sentIds?.length&&this.ca.predictState){
+     const p=this.ca.predictState;
+     push(p.results??=[],{at:r.at,serial:r.serial,expected:r.prediction.sentIds,actual:null,result:'spawn_unconfirmed'},24);
+    }
     if(r.kind==='place')require('./safety').wallOutcome(this.b,r,false);
     push(this.history,{...r,reason:r.baseEcho&&r.baseEcho.runtime!==r.blockRuntime?'base_changed_without_spawn':
         r.slotEcho&&r.slotEcho.count<r.count?'stock_changed_without_spawn':'no_matching_notification',elapsedMs:now-r.at},32);}
@@ -226,9 +230,19 @@ class Observations{
    const delta=BigInt(a.id)-BigInt(r.prediction.after);
    r.prediction.matched=delta>0n&&delta<=BigInt(r.prediction.count);
    this.ca.notePrediction?.(r.prediction.matched,idOf(a),r.prediction);
+   const p=this.ca.predictState;
+   if(p&&r.prediction.sentIds?.length){
+    const hit=r.prediction.sentIds.includes(idOf(a));
+    p.exactMisses=hit?0:(p.exactMisses||0)+1;
+    if(p.exactMisses>=3){p.exactPauseUntil=Date.now()+2000;p.exactMisses=0;}
+    p.attempts=(p.attempts||0)+1;p.exact=(p.exact||0)+Number(hit);
+    push(p.results??=[],{at:r.at,serial:r.serial,expected:r.prediction.sentIds,actual:idOf(a),
+     hit,spawnMs:Date.now()-r.at,result:hit?'spawn_match':'miss_normal_ca'},24);
+   }
   }
   if(r.retiring?.length&&this.ca.counters)this.ca.counters.replaceConfirmed++;
   if(this.ca.counters&&r.retiring?.length)this.ca.replaceMisses=0;
+  (this.placed??=new WeakSet()).add(a);
   this.complete(r,'actor_added',idOf(a));
   for(const lane of this.ca.pipeline.lanes)lane.sent.delete(r.base);
   if(this.ca.pendingCrystal?.position.distanceTo(p)<.85)this.ca.pendingCrystal=null;
@@ -242,6 +256,11 @@ class Observations{
  gone(a){
   if(!isCrystal(a))return;
   const id=idOf(a);
+  const outcome=this.ca.predictState?.results?.findLast(x=>x.actual===id&&!x.removeAt);
+  if(outcome){
+   outcome.removeAt=Date.now();outcome.removeMs=outcome.removeAt-outcome.at;
+   outcome.result=!outcome.hit?'removed_after_miss':outcome.normal?'removed_mixed':'removed_without_followup';
+  }
   this.ca.pipeline.unconfirmed.delete(id);
   if(this.ca.pendingBreak?.id===id){
    this.ca.record('ca_entities_removed',{ids:[id],elapsedMs:Date.now()-this.ca.pendingBreak.at});
@@ -257,6 +276,8 @@ class Observations{
   }
  }
  sentAttack(ids,target,estimate){
+  const predicted=this.ca.predictState?.results?.findLast(x=>x.actual===ids[0]&&!x.removeAt);
+  if(predicted)predicted.normal=true;
   const row=this.send('break',{id:ids[0],target,selfHP:estimate?.selfHP??estimate?.own});
   // v0.3.36: KillAura reads this to avoid sending a sword hit into the
   // invulnerability window that this explosion is about to start.

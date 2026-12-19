@@ -37,6 +37,9 @@ function report(manager,ids){
    connection:manager.connectionKeeper?.snapshot(id),lastExit:s.lastConnectionExit?{kind:s.lastConnectionExit.kind,reason:s.lastConnectionExit.reason,at:s.lastConnectionExit.at,packets:packets(s.lastConnectionExit.packets),packetIssue:s.lastConnectionExit.packetIssue,requests:s.lastConnectionExit.requests,evidence:s.lastConnectionExit.evidence}:null,
    packets:packets(exit?.packets),requests:exit?.requests,evidence:exit?.evidence,packetIssue:exit?.issue,rejectedBlockActions:b?.rejectedBlockActions||0,runtimeErrors:w?.runtime?.featureErrors});
   if(w?.runtime)row.combat=clean({
+   battle:w.runtime.tactics?.snapshot?.(),noWeb:b?.webMovement,
+   jetpack:{enabled:!!w.runtime.config.jetpack,reason:w.runtime.crystals?.jetpackReason||w.runtime.tactics?.report.jetpack||null,active:!!w.runtime.travel?.flight?.jetpack,allowed:!!b?.creativeFlightAllowed,pausedUntil:w.runtime.travel?.blockFlightUntil},
+   jump:w.runtime.travel?.jumpReason,escapePath:w.runtime.travel?.exitLock,
    autoTrap:w.runtime.lastTrapBatch,pendingInventory:b?.pendingStackRequest,anvilExit:w.runtime.travel?.anvilExit,
    // v0.3.35: who currently controls each shared resource, and per-module state.
    controllers:(()=>{const r=w.runtime,t=r.travel,st=b?.lastInventoryStage;return {

@@ -45,6 +45,21 @@ function escapeOverlap(bot,p,check){
  return true;
 }
 function guardPenetration(bot){const p=bot.entity?.position;if(!p)return false;const check=inspect(bot,p);if(!check.overlaps.length){if(bot.collisionState?.escaping){bot.desiredMoveWorld=null;bot.desiredMoveSpeed=undefined;if(bot.controlState)bot.controlState.forward=false;}bot.collisionState={held:false};return false;}
+ // An already embedded anvil may be exited upwards, never through a ceiling.
+ const exit=bot.motion?.anvilExit;
+ if(exit?.jumping&&exit.origin&&Date.now()-exit.at<350&&check.known&&depthSafe()){
+  if(!exit.started){exit.started=true;bot.setControlState('jump',true);bot.entity.onGround=true;}
+  return false;
+ }
+ function depthSafe(){
+  const q=exit.origin;
+  if(!/anvil$/.test(bot.blockAt(q)?.name)||check.overlaps.some(s=>s.maxY>q.y+1.001))return false;
+  for(const dy of [1,1.3]){
+   const next=inspect(bot,new Vec3(p.x,q.y+dy,p.z));
+   if(!next.known||next.overlaps.length)return false;
+  }
+  return check.support;
+ }
  if(bot.collisionState?.escaping&&escapeOverlap(bot,p,check))return false;
  // Spawn/correction can arrive before its terrain. Re-evaluate that same pose
  // once the received floor proves which coordinate frame the server sent.
