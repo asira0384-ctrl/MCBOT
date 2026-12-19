@@ -3,9 +3,15 @@ const {rayClear,facePoint}=require('../../../src/shared/geometry');
 const {explosionDamage}=require('../targeting/tactics');
 const {profiles}=require('./damage');
 
+// v0.3.43: Battle's defensive modes lower the self-damage limit for as long
+// as they last, without touching the saved setting.
+const temporary=new WeakMap();
+function temporaryCap(config,cap){if(!config)return;if(cap==null)temporary.delete(config);else temporary.set(config,cap);}
 function limit(config){
  const n=config?.crystalSelfDamage;
- return Number.isFinite(n)&&n<160?Math.max(0,n):Infinity;
+ const base=Number.isFinite(n)&&n<160?Math.max(0,n):Infinity;
+ const t=config?temporary.get(config):undefined;
+ return t==null?base:Math.min(base,t);
 }
 
 // A yellow heart can be consumed by either blast. Use damage after armor
@@ -106,4 +112,4 @@ function visiblePoint(b,p,low=false){
  c.rows.set(key,found);
  return found;
 }
-module.exports={visiblePoint,permits,limit,directSafe,faceStatus,usableFace,wallOutcome};
+module.exports={temporaryCap,visiblePoint,permits,limit,directSafe,faceStatus,usableFace,wallOutcome};

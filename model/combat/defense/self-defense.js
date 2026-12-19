@@ -54,8 +54,29 @@ class SelfDefense{
    r.holePosition?.plan||!grounded||b.settling&&b._physicsInterval||
    Math.hypot(v?.x||0,v?.z||0)>.045||Math.abs(v?.y||0)>.12;
  }
+ // v0.3.43: four batches in a row where the server confirmed none of the
+ // blocks (spawn protection, a claim, a plugin) mark the area as refusing
+ // placement; FeetTrap stops trying there for 15 s, doubling up to 2 min.
+ noteBatch(center,rows){
+  if(!rows?.length)return;
+  const ok=rows.some(r=>r.ok),now=Date.now(),a=this.refusal;
+  if(ok){this.refusal=null;this.refusedArea=null;return;}
+  const same=a&&a.dimension===this.bot.dimensionId&&center.distanceTo(a.center)<=4;
+  const next=this.refusal=same?{...a,batches:a.batches+1,last:now}:{center:center.clone(),dimension:this.bot.dimensionId,batches:1,since:now,last:now,level:a?.level||0};
+  if(next.batches>=4){
+   next.level=(next.level||0)+1;next.batches=0;
+   const ms=Math.min(120000,15000*2**(next.level-1));
+   this.refusedArea={center:{x:center.x,y:center.y,z:center.z},dimension:next.dimension,until:now+ms,level:next.level,reason:'no_server_confirmation_x4'};
+  }
+ }
+ refused(q){
+  const a=this.refusedArea;if(!a)return false;
+  if(a.until<=Date.now()||a.dimension!==this.bot.dimensionId){if(a.until<=Date.now())this.refusedArea=null;return false;}
+  return Math.abs(q.x-a.center.x)<=4&&Math.abs(q.y-a.center.y)<=4&&Math.abs(q.z-a.center.z)<=4;
+ }
  skip(q){
   const b=this.bot,id=key(q);
+  if(this.refused(q))return 'placement_refused_area';
   if(b.pendingPlacementCells?.has(b.dimensionId+':'+id))return 'pending';
   if(this.runtime.travel?.defenseLocked?.(q))return 'escape_corridor';
   if(this.retry.get(id)?.until>Date.now())return 'confirmation_backoff';
@@ -106,7 +127,10 @@ class SelfDefense{
   (a.dimension==null||a.dimension===this.bot.dimensionId)&&a.position.y<p.y+1&&a.position.y+(a.height||1.8)>p.y&&
   Math.abs(a.position.x-p.x-.5)<.5+(a.width||(a.player ? .6 : 2))/2&&Math.abs(a.position.z-p.z-.5)<.5+(a.width||(a.player ? .6 : 2))/2);}
  nearest(p){let best=null,score=Infinity;for(let x=-4;x<=4;x++)for(let z=-4;z<=4;z++)for(const y of [0,-1,1]){const q=p.offset(x,y,z);if(this.occupied(q)||!protectedHole(this.bot,q))continue;const distance=this.pose().distanceTo(q.offset(.5,0,.5));if(distance<score&&distance<=4.5){score=distance;best=q;}}return best;}
- enabled(enemy){const r=this.runtime,b=this.bot;return !r.tactics?.active&&!r.travel?.defenseLocked?.()&&!this.destroyed&&!!enemy&&(this.required||r.config.feettrap)&&!r.paused&&!r.travel.route&&!r.pendingMove&&!r.follower?.config.enabled&&!r.travel.flight&&!b.dead&&!b.manualInventoryBusy&&!b.handUse&&!r.needsFood()&&this.pose().distanceTo(enemy.position)<=r.config.range*.85&&(typeof r.canSeeEnemy!=='function'||r.canSeeEnemy(enemy));}
+ // v0.3.43: while Battle is fortifying (low HP, no reachable hole) FeetTrap
+ // builds even though healing is wanted and the enemy is not in sight.
+ enabled(enemy){const r=this.runtime,b=this.bot,fortify=!!r.tactics?.fortify;return !r.tactics?.active&&!r.travel?.defenseLocked?.()&&!this.destroyed&&!!enemy&&(this.required||r.config.feettrap)&&!r.paused&&!r.travel.route&&!r.pendingMove&&!r.follower?.config.enabled&&!r.travel.flight&&!b.dead&&!b.manualInventoryBusy&&!b.handUse&&(fortify||!r.needsFood())&&(fortify?this.pose().distanceTo(enemy.position)<=12:this.pose().distanceTo(enemy.position)<=r.config.range*.85&&(typeof r.canSeeEnemy!=='function'||r.canSeeEnemy(enemy)));}
+ inactiveReason(enemy){const r=this.runtime,b=this.bot;return r.tactics?.active?'tactical_move':r.travel?.defenseLocked?.()?'escape_corridor':!enemy?'no_target':!(this.required||r.config.feettrap)?'disabled':r.travel.flight?'flight':b.handUse?'hand_busy':!r.tactics?.fortify&&r.needsFood()?'healing':this.pose().distanceTo(enemy.position)>r.config.range*.85?'enemy_far':'enemy_not_visible';}
  motion(enemy){
   const started=performance.now();
   try{return this.runMotion(enemy);}
@@ -122,7 +146,7 @@ class SelfDefense{
   this.goal=null;
  }
  runMotion(enemy){
-  if(!this.enabled(enemy)){if(this.task&&(!enemy||this.moving()||this.runtime.paused))this.controller?.abort();this.stopAdjust();this.progress=null;this.releaseRoute('inactive');if(!this.task){this.state='移動・回復中、または対象が遠いため待機';}return false;}
+  if(!this.enabled(enemy)){this.inactive=this.inactiveReason(enemy);if(this.task&&(!enemy||this.moving()||this.runtime.paused))this.controller?.abort();this.stopAdjust();this.progress=null;this.releaseRoute('inactive');if(!this.task){this.state='移動・回復中、または対象が遠いため待機';}return false;}
   const b=this.bot,r=this.runtime,p=this.pose().floored(),now=Date.now();
   const scope=[b.dimensionId,b.worldGeneration,b.positionEpoch,key(p)].join('/');
   if(this.scope!==scope){
@@ -248,11 +272,13 @@ class SelfDefense{
      return {position:q,ok:true,actual};
     }
     const misses=(this.retry.get(id)?.misses||0)+1;
-    const until=Date.now()+Math.min(5000,Math.max(250,b.rttMs||0)*2**Math.min(misses-1,4));
+    // v0.3.43: up to 5 s for the first misses, then up to 30 s.
+    const until=Date.now()+Math.min(misses>=6?30000:5000,Math.max(250,b.rttMs||0)*2**Math.min(misses-1,misses>=6?7:4));
     this.retry.set(id,{misses,until});
     return {position:q,ok:false,actual,reason:result.reason||'unconfirmed_block',misses,until};
    });
    this.walls=this.walls.slice(-32);
+   this.noteBatch(center,this.lastBatch);
    this.inspection=inspectHole(b,center);
    const rearNeeded=this.runtime.config.feettrap&&this.runtime.worker.state.desktopSettings?.FeetTrap?.['Rear Upper'];
    const complete=protectedHole(b,center,{anvil:true})&&(!rearNeeded||this.rear?.center.equals(center)&&full(b.blockAt(this.rear.positions[0])));
@@ -261,7 +287,7 @@ class SelfDefense{
    .finally(()=>{this.task=null;this.controller=null;});
  }
  stop(){this.stopAdjust();this.progress=null;this.rear=null;this.controller?.abort();if(this.runtime.travel.following?.kind==='self-hole')this.runtime.travel.stopFollowing();this.goal=null;this.state='OFF';}
- snapshot(){return {routeReason:this.routeReason,inspection:this.inspection,lastScanMs:this.lastScanMs,lastMs:this.lastMs,skipped:this.skipped,history:this.history,required:this.required,state:this.state,goal:this.goal,placing:!!this.task,lastBatch:this.lastBatch,walls:this.walls};}
+ snapshot(){return {routeReason:this.routeReason,inactive:this.inactive||null,refused:this.refusedArea||null,inspection:this.inspection,lastScanMs:this.lastScanMs,lastMs:this.lastMs,skipped:this.skipped,history:this.history,required:this.required,state:this.state,goal:this.goal,placing:!!this.task,lastBatch:this.lastBatch,walls:this.walls};}
  destroy(){this.destroyed=true;this.stop();}
 }
 module.exports={inspectHole,SelfDefense,protectedHole,isAnvil};

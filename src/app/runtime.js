@@ -364,6 +364,10 @@ class Runtime {
   startUse(kind, item) {
     if(!item)return null;
     if(kind==='力のポーション'){
+      // v0.3.43: every caller (pending retry, manager command, combat) checks
+      // the active effect, not only the combat path.
+      const active=this.bot.effects?.get(5);
+      if(active&&active.expires>Date.now()+1000){if(this.tactics)this.tactics.report.potion='effect_active';return null;}
       if(this.tactics&&!this.tactics.potion())return null;
       if(this.needsFood()||this.consumeTask||this.bot.actionHandBusy||this.bot.pendingStackRequest||this.bot.urgentOffhandPending){
         this.pendingStrengthUntil=Date.now()+2000;
@@ -433,6 +437,8 @@ class Runtime {
       } finally {
         this.consumeTask = null;this.consumeKind=null;
         this.consumeAbort = null;
+        try{this.tactics?.afterConsume(kind,this.bot.lastItemUse?.status||'unknown');this.noteConsume?.(kind);}catch{}
+        this.emptyCombatUntil=0;queueMicrotask(()=>this.wakeCombat());
         this.bot.urgentFoodPending = false;
         this.bot.emit('handAvailable');
       }
@@ -474,18 +480,56 @@ class Runtime {
   followingOwnsMovement() {
     return !!(this.follower?.config.enabled && !['killaura', 'crystalaura', 'pistoncrystal', 'pvp'].includes(this.latestFeature));
   }
+  // v0.3.43: null when a forward sprint is (or stays) possible this tick,
+  // otherwise the reason. Used by movement speed caps before the sprint
+  // flag itself is updated in applyInputSprint.
+  // v0.3.43: KA without any hurt notice for 12 attacks in a row, on a target
+  // that neither moves nor hurts the bot (spawn protection, a ghost actor), is
+  // skipped for 20 s instead of being attacked every 1.25 s indefinitely.
+  noteMeleeResult(id,hit){
+    id=String(id);const now=Date.now(),m=this.meleeMisses??=new Map();
+    if(hit){m.delete(id);this.unhittable?.delete(id);return;}
+    const a=this.bot.actors.get(id),row=m.get(id)||{misses:0,since:now,pos:a?.position?.clone?.()};
+    row.misses++;m.set(id,row);if(m.size>32)m.delete(m.keys().next().value);
+    const moved=a?.position&&row.pos?a.position.distanceTo(row.pos)>.75:true;
+    const hurtUs=now-(this.tactics?.lastHit??-Infinity)<10000;
+    if(row.misses>=12&&!moved&&!hurtUs){
+      (this.unhittable??=new Map()).set(id,{until:now+20000,misses:row.misses,name:a?.name||null,at:now});
+      (this.unhittableLog??=[]).push({at:now,id,name:a?.name||null,misses:row.misses});if(this.unhittableLog.length>8)this.unhittableLog.shift();
+      m.delete(id);this.targetCache=null;if(String(this.target?.id)===id)this.target=null;
+    }else if(moved||hurtUs){row.misses=Math.min(row.misses,6);row.pos=a?.position?.clone?.();}
+  }
+  sprintPossible(){
+    const b=this.bot,c=b.controlState||{};
+    const {isInWater,isInLava}=require('../../vendor/bedrockflayer/lib/physics/collision');
+    const grounded=!!b.entity?.onGround;
+    if(this.worker.state.desktopSettings?.Speed?.['Input Sprint']===false)return 'input_sprint_setting_off';
+    if(!(this.config.chaseSpeed>0))return 'speed_off';
+    if(!grounded&&!this.inputSprintOwned)return 'airborne_not_sprinting';
+    if(b.handUse)return 'item_use';
+    if(b.shieldSneaking||c.sneak)return 'sneaking';
+    if(Number.isFinite(b.food)&&b.food<=6)return 'food_6_or_less';
+    if(b.entity&&(isInWater(b,b.entity)||isInLava(b,b.entity)))return 'liquid';
+    if(this.travel.flight||b.gliding)return 'flight';
+    return null;
+  }
   applyInputSprint() {
     const b=this.bot, c=b.controlState;
     if(!c)return;
     const {isInWater,isInLava}=require('../../vendor/bedrockflayer/lib/physics/collision');
+    // v0.3.43: a sprint continues through a jump or a drop (vanilla); only
+    // starting one needs the ground. Stopping it in the air while still moving
+    // at sprint speed was answered with position corrections on HoleSnap /
+    // TargetTP routes with steps (Debug: corrections with sprint:false).
+    const grounded=!!b.entity?.onGround,keepAirborne=!grounded&&!!this.inputSprintOwned&&!!c.forward;
     const active=!!(this.config.chaseSpeed>0&&this.worker.state.desktopSettings?.Speed?.['Input Sprint']!==false&&
-      !this.paused&&b.connected&&!b.dead&&!b.pilotApply&&b.entity?.onGround&&!isInWater(b,b.entity)&&
+      !this.paused&&b.connected&&!b.dead&&!b.pilotApply&&(grounded||keepAirborne)&&!isInWater(b,b.entity)&&
       !isInLava(b,b.entity)&&!b.gliding&&!this.travel.flight&&!b.handUse&&!b.shieldSneaking&&!c.sneak&&c.forward&&!c.back&&
       // Bedrock allows sprinting only above 6 hunger points.
       !(Number.isFinite(b.food)&&b.food<=6));
     // v0.3.37: why sprint is off, for Debug (moving at sprint speed without
     // sprint is reverted by the server; the engine now caps it at walking).
-    if(!active&&c.forward){const ds=this.worker.state.desktopSettings?.Speed;this.sprintBlockedBy=ds?.['Input Sprint']===false?'input_sprint_setting_off':!b.entity?.onGround?'airborne':b.handUse?'item_use':b.shieldSneaking||c.sneak?'sneaking':Number.isFinite(b.food)&&b.food<=6?'food_6_or_less':isInWater(b,b.entity)||isInLava(b,b.entity)?'liquid':this.travel.flight||b.gliding?'flight':c.back?'moving_back':'other';this.sprintBlockedCount=(this.sprintBlockedCount||0)+1;}
+    if(!active&&c.forward){const ds=this.worker.state.desktopSettings?.Speed;this.sprintBlockedBy=ds?.['Input Sprint']===false?'input_sprint_setting_off':!b.entity?.onGround?'airborne_not_sprinting':b.handUse?'item_use':b.shieldSneaking||c.sneak?'sneaking':Number.isFinite(b.food)&&b.food<=6?'food_6_or_less':isInWater(b,b.entity)||isInLava(b,b.entity)?'liquid':this.travel.flight||b.gliding?'flight':c.back?'moving_back':'other';this.sprintBlockedCount=(this.sprintBlockedCount||0)+1;}
     else if(active)this.sprintBlockedBy=null;
     if(active&&!c.sprint){b.setControlState('sprint',true);this.inputSprintOwned=true;}
     if(!active&&this.inputSprintOwned){b.setControlState('sprint',false);this.inputSprintOwned=false;}
@@ -563,6 +607,7 @@ class Runtime {
     return (!enemy||this.meleeMayReach(enemy))&&!!cfg?.enabled&&cfg.HoleLock!==false&&require('../../model/movement/navigation/hole-position').hardHole(this.bot,this.selfDefense.pose().floored());
   }
   motionTick() {
+    try{this.travel.sampleSpeed?.();}catch{}
     const b = this.bot;
     this.telemetry.sample();
     // Manual pilot owns the input while its lease is active.
@@ -1077,13 +1122,26 @@ class Runtime {
       !this.canFight()?'combat_disabled':this.restock.running||this.receiving||b.manualInventoryBusy?'inventory':null;
     if(blocked){this.crystals?.obs?.blockedBy(blocked);return;}
     const low = this.needsFood();
-    if (low || b.handUse || this.consumeTask || b.pilotApply || b.pilotHandAction){
-      this.crystals.obs.blockedBy(low?'healing':b.handUse||this.consumeTask?'consuming':'manual');
+    if (b.handUse || this.consumeTask || b.pilotApply || b.pilotHandAction){
+      this.crystals.obs.blockedBy(b.handUse||this.consumeTask?'consuming':'manual');
       return;
     }
-    if(this.tactics?.cautious()||this.travel.escaping||this.travel.anvilExit?.jumping){
+    // v0.3.43: wanting food used to stop the whole pulse even when eating
+    // could not start (hand or inventory busy, failed use, latch). Start it
+    // if possible; otherwise keep fighting defensively and record why.
+    if (low) {
+      const task=this.startUse('体力回復', apple(b));
+      if (task || this.consumeTask || b.handUse) { this.crystals.obs.blockedBy('healing'); return; }
+      this.healUnavailable={at:Date.now(),reason:b.urgentOffhandPending?'offhand_pending':b.actionHandBusy?'hand_busy':
+        b.manualInventoryBusy?'inventory':this.featureErrors?.['体力回復']?.retryAt>Date.now()?'retry_after_failure':'not_started'};
+    }
+    if(this.travel.escaping||this.travel.anvilExit?.jumping){
       this.crystals.obs.blockedBy(this.travel.escaping?'escape':'recovery');return;
     }
+    this.combatMode=low&&this.tactics?.combatMode()==='normal'?'defensive':this.tactics?.combatMode?.()||'normal';
+    require('../../model/combat/crystalaura/safety').temporaryCap(this.config,
+      this.combatMode==='normal'?null:this.combatMode==='defensive'?require('../../model/combat/defense/battle').DEFENSIVE_SELF:
+      this.combatMode==='retreat'?Math.max(0,b.health+(b.absorption||0)-8):0);
     if(this.holePosition.plan&&!this.config.crystalaura)return;
     const observations=this.crystals.obs;
     observations.pulseNotice();
@@ -1140,8 +1198,10 @@ class Runtime {
       if(crystalPending)this.tactics.report.potion='crystal_pending';
       else this.tactics.potion();
     }
-    if (potion && !crystalPending && (!effect || effect.expires <= Date.now()) && Date.now() - this.lastStrength > 10000) this.startUse('力のポーション', potion);
+    const mode=this.combatMode||'normal';
+    if (mode==='normal' && potion && !crystalPending && (!effect || effect.expires <= Date.now()) && Date.now() - this.lastStrength > 10000) this.startUse('力のポーション', potion);
     if (signal?.aborted || !b.actors.has(String(enemy.id)) || !require('../../model/combat/targeting/tactics').eligible(this, enemy)) return;
+    if (mode!=='normal') return this.restrictedCombat(enemy, mode, signal);
     if (this.consumeTask || b.handUse) {
       this.combatWaiting = '飲食しながら追尾中';
       return;
@@ -1249,6 +1309,32 @@ class Runtime {
     await syncedCrystals();
     if (!manualFollow && (this.config.feettrap || this.selfDefense.required) && !b.handUse && !this.consumeTask) this.selfDefense.motion(enemy);
 
+  }
+  // v0.3.43: combat while Battle is in escape/recover. Melee only in reach
+  // (no chase), FeetTrap/SelfAnvil for the hole, CA only in a hard hole with
+  // the defensive self-damage cap (safety.temporaryCap).
+  async restrictedCombat(enemy, mode, signal) {
+    const b=this.bot;
+    this.combatWaiting='防御モード: '+mode;
+    if (this.consumeTask || b.handUse) return;
+    const sword=this.config.killaura&&this.meleeDistance(enemy)<=this.config.range&&this.canSeeEnemy(enemy)?this.combatSword():null;
+    if (sword) { if(this.meleeTask)await this.meleeTask;else await this.performMelee(enemy,signal); }
+    if (signal?.aborted || this.consumeTask || b.handUse) return;
+    const goal=this.tactics?.goal;
+    if (mode==='retreat' && this.config.jetpack && goal && this.tactics.owner==='HoleSnap' && b.entity.position.distanceTo(goal)>6 &&
+        !b.settling && Date.now()>=(this.travel.blockFlightUntil||0)) {
+      await this.maintenance('Jetpack', () => this.crystals.jetpackTick({position:goal,player:true}, signal), signal);
+      return;
+    }
+    if (mode==='defensive') {
+      if (blockTactics.modules.some(name => blockTactics.enabled(this, name))) {
+        let used=false;
+        await this.maintenance('Block tactics', async () => { used = await blockTactics.tick(this, enemy, signal); }, signal);
+        if (used) return;
+      }
+      if (this.config.crystalaura && !this.crystals.piston) await this.maintenance('Crystal/PA', () => this.crystals.tick(enemy, signal, {allowPiston:false}), signal);
+      if ((this.config.feettrap || this.selfDefense.required) && !b.handUse && !this.consumeTask) this.selfDefense.motion(enemy);
+    }
   }
   async receiveBox(signal) {
     const b = this.bot,

@@ -5,6 +5,11 @@ function sameRealm(a,b){return a.dimensionId===b.dimensionId&&a.config?.host===b
 function friend(runtime,name){const n=norm(name);return [...(runtime.manager.names?.values()||[])].some(v=>norm(v)===n)||(runtime.manager.store?.data?.friends||[]).some(v=>norm(v.name||v)===n)||(runtime.manager.store?.data?.admins||[]).some(v=>norm(v.name)===n);}
 function eligible(runtime,actor){
  if(!actor?.player||!actor.position||actor.dimension!==runtime.bot.dimensionId||String(actor.id)===String(runtime.bot._runtimeEntityId)||friend(runtime,actor.name))return false;
+ // v0.3.43: an actor carrying the bot's own name is the bot (a second
+ // runtime id after a respawn/transfer), and a target the server has shown
+ // to be unhittable (no hurt for many hits while idle) is skipped for a while.
+ if(runtime.bot.username&&norm(actor.name)===norm(runtime.bot.username))return false;
+ if((runtime.unhittable?.get(String(actor.id))?.until||0)>Date.now())return false;
  const entry=(runtime.manager.store?.data?.enemies||[]).find(e=>norm(e.name)===norm(actor.name));
  if(entry)return !entry.xuid||runtime.bot.players.get(norm(actor.name))?.xuid===entry.xuid;
  if(runtime.config.attackAll&&actor.position.distanceTo(runtime.bot.entity.position)<=30)return true;

@@ -53,7 +53,7 @@ const extraSettings={KillAura:[R('Chase Range',30,5,64,.5),R('Chase Speed',.27,0
 Object.assign(runtimeFields,{'Chase Range':['chaseRange',5,64],'Chase Speed':['chaseSpeed',0,.5],'Block Reach':['blockReach',2,6],'Predict Packets':['crystalPredict',0,10]});
 for(const [name,settings]of Object.entries(extraSettings)){catalog[name].settings.push(...settings);allowedRuntime[name]??=[];allowedRuntime[name].push(...settings.map(x=>x[0]));}
 for(const [name,cmd,key,settings]of [
- ['Speed','speed','chaseSpeed',[R('Speed',.27,0,.5,.01)]],['Timer','timer','straightTimer',[R('Multiplier',.24,0,.5,.01)]],['LavaWalk','lava','lavaWalk',[R('Lava Speed',.24,.05,.5,.01)]],['NoSlow','noslow','noSlow',[R('Eat Speed',.12,.01,.3,.01)]],
+ ['Speed','speed','chaseSpeed',[R('Speed',5.4,0,10,.1)]],['Timer','timer','straightTimer',[R('Multiplier',.24,0,.5,.01)]],['LavaWalk','lava','lavaWalk',[R('Lava Speed',.24,.05,.5,.01)]],['NoSlow','noslow','noSlow',[R('Eat Speed',.12,.01,.3,.01)]],
  ['AutoRespawn','respawn',null,[]],['AutoKit','autokit',null,[T('Kit')]],['AutoBack','autoback',null,[]],['AutoWorld','autoworld',null,[T('World')]]
  ])catalog[name]={group:['AutoRespawn','AutoKit','AutoBack','AutoWorld'].includes(name)?'Player':'Movement',cmd,key,settings};
 catalog.Speed.key=null;catalog.Timer.key=null;
@@ -73,9 +73,9 @@ for(const n of ['KillAura','CrystalAura','PistonCrystal']){catalog[n].settings.p
 
 catalog.Offhand={...catalog.AutoTotem,settings:[E('Item','Totem',['Totem','Shield','Auto']),E('Mode','Packet',['Packet','Normal','2b2e']),B('Spam',true),R('Delay',0,0,1000)]};delete catalog.AutoTotem;
 const positionModules=['WallHold','TacticalStep','AutoHole','HoleSnap','TargetTP','NoWeb'];
-const routeFields=()=>[R('Speed',5.4,.1,10,.1),B('Phase',false),B('Rotate',true),B('Obstacle Logic',true),R('Timeout Ticks',60,10,200)];
+const routeFields=(speed=5.4)=>[R('Speed',speed,.1,10,.1),B('Phase',false),B('Rotate',true),B('Obstacle Logic',true),R('Timeout Ticks',60,10,200)];
 catalog.HoleSnap={group:'Movement',settings:[R('Range',10,2,24),R('Vertical Range',3,0,8),...routeFields()]};
-catalog.TargetTP={group:'Movement',settings:[E('Mode','Smart',['Smart','Attack','Escape']),...routeFields()]};
+catalog.TargetTP={group:'Movement',settings:[E('Mode','Smart',['Smart','Attack','Escape']),...routeFields(10)]};
 catalog.NoWeb={group:'Movement',settings:[]};
 catalog.WallHold={group:'Movement',settings:[R('Offset',.17,.01,.25,.01),B('CornerPriority',true),B('BackWallPriority',true)]};
 catalog.TacticalStep={group:'Movement',settings:[E('Mode','Smart',['Attack','Escape','Smart']),R('Range',3.5,1,3.5,.1),R('Cooldown',500,350,5000,50),B('DamageTrigger',true),B('KnockbackTrigger',true)]};
@@ -104,7 +104,7 @@ function snapshot(m){return [...m.names.keys()].map(id=>{const s=m.store.bot(id)
  for(const n of ['Circle','Orbit']){const c=m.circles?.[m.realm(id)];states[n]=!!c&&!!c.orbit===(n==='Orbit')&&!c.excluded.has(id);if(c)values[n]={Center:c.centerMode||'Player',Target:c.name||'',X:String(c.x??0),Y:String(c.y??64),Z:String(c.z??0),Radius:c.radius,'Angular Speed':c.speed||.5,Direction:c.direction===-1?'Counterclockwise':'Clockwise',Jump:!!c.jump};}
  values.CrystalAura.PlaceRange=cfg.crystalPlaceRange??cfg.blockReach;values.CrystalAura.BreakRange=cfg.crystalBreakRange??cfg.blockReach;
  Object.assign(values.AutoEat,{Health:cfg.healHearts*2});Object.assign(values.AutoLog,{Health:cfg.logHearts*2,Condition:cfg.logMode||'empty-health',Absorption:!!cfg.logAbsorption});
- values.Speed={Speed:cfg.chaseSpeed,'Input Sprint':s.desktopSettings?.Speed?.['Input Sprint']!==false,'Rollback Slowdown':s.desktopSettings?.Speed?.['Rollback Slowdown']??300};values.Timer={Multiplier:cfg.straightTimer};values.LavaWalk={'Lava Speed':cfg.lavaSpeed};values.NoSlow={'Eat Speed':cfg.eatSpeed};values.AutoKit={Kit:s.ignActions?.kitName||''};values.AutoWorld={World:s.ignActions?.worldName||''};values.ElytraFly={...values.ElytraFly,Horizontal:cfg.flyHorizontal,Vertical:cfg.flyVertical};values.AutoEmote={Interval:s.cosmetic?.seconds||10,'Emote ID':s.cosmetic?.emoteId||''};states.EmoteStealer=!!s.cosmetic?.observeEmote;values.EmoteStealer={Player:s.cosmetic?.observeEmotePlayer||'','Last Emote ID':w?.bot?.lastObservedEmote?.id||''};values.FeetTrap['Rear Upper']=s.desktopSettings?.FeetTrap?.['Rear Upper']===true;values.SkinStealer={Player:s.cosmetic?.target||''};values.Follow={Target:s.follow?.name||'',Mode:s.follow?.mode||'direct',Distance:s.follow?.distance||2};
+ values.Speed={Speed:+((cfg.chaseSpeed??.27)*20).toFixed(1),'Input Sprint':s.desktopSettings?.Speed?.['Input Sprint']!==false,'Rollback Slowdown':s.desktopSettings?.Speed?.['Rollback Slowdown']??300};values.Timer={Multiplier:cfg.straightTimer};values.LavaWalk={'Lava Speed':cfg.lavaSpeed};values.NoSlow={'Eat Speed':cfg.eatSpeed};values.AutoKit={Kit:s.ignActions?.kitName||''};values.AutoWorld={World:s.ignActions?.worldName||''};values.ElytraFly={...values.ElytraFly,Horizontal:cfg.flyHorizontal,Vertical:cfg.flyVertical};values.AutoEmote={Interval:s.cosmetic?.seconds||10,'Emote ID':s.cosmetic?.emoteId||''};states.EmoteStealer=!!s.cosmetic?.observeEmote;values.EmoteStealer={Player:s.cosmetic?.observeEmotePlayer||'','Last Emote ID':w?.bot?.lastObservedEmote?.id||''};values.FeetTrap['Rear Upper']=s.desktopSettings?.FeetTrap?.['Rear Upper']===true;values.SkinStealer={Player:s.cosmetic?.target||''};values.Follow={Target:s.follow?.name||'',Mode:s.follow?.mode||'direct',Distance:s.follow?.distance||2};
  states.MobAura=!!s.mobAura?.enabled;values.MobAura={Range:s.mobAura?.range??4,'Chase Range':s.mobAura?.chaseRange??16,'Attack Delay':s.mobAura?.delay??500,Weapon:s.mobAura?.weapon||'Auto',Targets:s.mobAura?.targets||'Hostile'};
  values.Nuke=require('../../model/world/nuke').values(s);
  for(const n of ['PearlEscape','AutoGG','AutoBreak','AntiPiston',...positionModules]){const settings=s.desktopSettings?.[n]||{};states[n]=!!settings.enabled;values[n]={...settings};delete values[n].enabled;}
@@ -202,7 +202,9 @@ async function apply(web,session,d){
   if(w?.runtime){w.runtime.config.anticrystal=false;w.runtime.prioritize('anticrystal',false);}
   lines.push('IGN: AntiCrystal OFF');
  }else if(c.cmd&&on!==null&&!['Speed','Timer','NoSlow','AutoKit','AutoWorld'].includes(n)){let text=c.cmd+' '+(on?'on':'off');if(n==='AntiCrystal'&&on)text='anticrystal '+v.Depth;if(n==='Velocity')text+=' '+v.Horizontal+' '+v.Vertical;if(n==='ChatLog')text='gamelogs all '+(on?'on':'off');lines.push(await cmd(id,text));}
- if(n==='Speed')lines.push(await cmd(id,'speed '+(on===false?'off':on===null&&!((s.runtime?.chaseSpeed??.27)>0)?'off':v.Speed)));
+ // v0.3.43: the Speed module is shown in blocks per second (max 10). The
+ // runtime keeps blocks per tick; a value <= 0.5 is an old blocks/tick value.
+ if(n==='Speed'){const perTick=v.Speed<=.5?v.Speed:+(v.Speed/20).toFixed(4);lines.push(await cmd(id,'speed '+(on===false?'off':on===null&&!((s.runtime?.chaseSpeed??.27)>0)?'off':perTick)));}
  if(n==='Timer')lines.push(await cmd(id,'timer '+(on===false?'off':on===null&&!((s.runtime?.straightTimer??.24)>0)?'off':v.Multiplier)));
  if(n==='NoSlow'){const active=on===null?(s.runtime?.noSlow??true):on;lines.push(await cmd(id,'eatspeed '+v['Eat Speed']));lines.push(await cmd(id,'noslow '+(active?'on':'off')));}
  if(n==='EatStop'){const cfg=s.runtime??=Object.assign({},require('../../src/app/runtime').defaults);cfg.eatStop=on===null?(cfg.eatStop!==false):on;if(w?.runtime)w.runtime.config.eatStop=cfg.eatStop;lines.push('EatStop '+(cfg.eatStop?'ON':'OFF'));}

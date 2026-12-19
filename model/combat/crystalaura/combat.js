@@ -535,10 +535,24 @@ class CrystalCombat{
   if(row)row.prediction={after:window.after,count:window.count};
   return true;
  }
+ noteBoost(result,extra={}){
+  const s=this.boostStats??={attempts:0,knockback:0,failed:0,log:[]};
+  if(result==='knockback_confirmed')s.knockback++;else s.failed++;
+  const k=extra.knockback;
+  s.log.push({at:Date.now(),result,knockback:k?{x:+(+k.x).toFixed(2),y:+(+k.y).toFixed(2),z:+(+k.z).toFixed(2)}:null,
+   goal:extra.goal?{x:+extra.goal.x.toFixed(1),y:+extra.goal.y.toFixed(1),z:+extra.goal.z.toFixed(1)}:null,mode:this.runtime.tactics?.combatMode?.()||null});
+  if(s.log.length>10)s.log.shift();
+ }
  async jetpackTick(enemy,signal){
   const r=this.runtime,b=this.bot,now=Date.now();
   if(r.travel.flight?.jetpack){this.jetpackReason='active';return true;}
-  if(r.tactics?.cautious()){this.jetpackReason='unsafe_to_self_boost';return false;}
+  // v0.3.43: during a retreat to a far hole a blast boost is allowed when
+  // the bot keeps 8 HP after the estimated own damage (or holds a Totem with
+  // the SelfDamage limit respected); otherwise the walk continues.
+  if(r.tactics?.cautious()){
+   const t=r.tactics,goal=t.goal,far=goal&&b.entity.position.distanceTo(goal)>6;
+   if(!(t.combatMode?.()==='retreat'&&t.owner==='HoleSnap'&&far)){this.jetpackReason='unsafe_to_self_boost';return false;}
+  }
   if(now<r.travel.blockFlightUntil){this.jetpackReason='correction_backoff';return false;}
   if(!this.boost&&r.tactics?.jet(enemy.position,now,Math.min(1.4,r.config.jetpackSpeed??1.4),true)){
    this.jetpackReason='received_lift';return true;
@@ -562,9 +576,11 @@ class CrystalCombat{
      const cfg=r.worker.state.desktopSettings?.[r.tactics.owner]||{};
      Object.assign(r.travel.flight,{tactical:true,rotate:cfg.Rotate!==false,speed:Math.min(.5,(cfg.Speed??5.4)/20)});
     }
+    if(!boost.noted){boost.noted=true;this.noteBoost('knockback_confirmed',{knockback:boost.knockback,goal:r.travel.flight?.goal});}
     this.state='Jetpack: 爆風確認・最長1秒';return true;
    }
    if(now-boost.at<1800){this.state='Jetpack: 起爆・ノックバック確認待ち';return false;}
+   this.noteBoost(boost.knockbackAt?'knockback_without_flight':boost.crystalId?'no_knockback':'crystal_not_seen');
    this.boost=null;this.boostRetryAt=now+2000;return false;
   }
   if(now<(this.boostRetryAt||0)||b.handUse||b.health+(b.absorption||0)<(r.config.jetpackHealth??12)||!b.name(b.offhand?.[0]).includes('totem')){this.state='Jetpack: Totem・体力・クールダウン確認待ち';return false;}
@@ -592,6 +608,7 @@ class CrystalCombat{
   const center=plan.q.offset(.5,1,.5),base=b.blockAt(plan.q);
   if(!base||!['obsidian','bedrock'].includes(base.name)||!await this.placeCrystal(base,signal))return false;
   this.boost=boost={at:Date.now(),position:center,crystalId:null};
+  (this.boostStats??={attempts:0,knockback:0,failed:0,log:[]}).attempts++;
   // Actor and knockback events continue the sequence on the next pulse.
   // Waiting here used to block melee and other crystal actions for a second.
   const crystal=[...b.actors.values()].find(a=>/end(?:er)?_crystal/.test(a.name)&&a.position.distanceTo(center)<.8);

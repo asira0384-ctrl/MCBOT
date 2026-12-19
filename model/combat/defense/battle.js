@@ -39,12 +39,20 @@ class Battle {
   this.hp=life;this.losses=this.losses.filter(x=>now-x.at<1600).slice(-32);
  }
  reset(reason){
+  this.fortify=null;this.fortifyFails=0;this.fortifyFailUntil=0;
   this.release(reason);this.cool.clear();this.state='idle';this.until=this.nextScan=0;this.lastSense=this.lastHit=this.retreat=this.retreatAt=this.usedImpulse=null;this.arrived=false;
   this.losses=[];this.hp=this.life();this.sampleAt=null;this.report={};this.blockUntil=0;
  }
  correction(){
   this.retreat=this.r.retreatGoal=null;this.retreatAt=this.r.retreatAt=0;
-  const now=Date.now();this.report.lastCorrection={at:now,owner:this.owner,reason:this.b.lastCorrection?.kind};
+  const now=Date.now();this.report.lastCorrection={at:now,owner:this.owner,reason:this.b.lastCorrection?.kind,phase:this.phaseMode||null,
+   distance:Number.isFinite(this.b.lastCorrection?.distance)?+this.b.lastCorrection.distance.toFixed(2):null,
+   requestedBps:this.report.requestBps??null,limitBps:this.r.travel?.speedLimit?.bps??null};
+  if(this.phaseMode==='straight'){
+   this.phaseCorrections=(this.phaseCorrections||[]).filter(t=>now-t<6000);this.phaseCorrections.push(now);
+   if(this.phaseCorrections.length>=2){this.phaseBlockedUntil=now+10000;this.phaseCorrections=[];this.log('phase','correction_backoff');}
+  }
+  this.phaseMode=null;
   if(this.goal)this.cool.set(key(this.goal),now+2200);
   this.blockUntil=now+650;this.nextScan=0;this.sampleAt=null;this.release('position_correction');
  }
@@ -95,6 +103,35 @@ class Battle {
   if(this.cautious()&&r.consumeKind==='力のポーション'){r.consumeAbort?.abort();this.report.potion='interrupted_risk';}
  }
  cautious(){return this.state==='escape'||this.state==='recover';}
+ // v0.3.43: escape/recover used to stop the whole combat pulse (no KA, no
+ // FeetTrap, no CA) so a bot in a hole after a Gapple stood still. Now:
+ //  normal    - everything
+ //  defensive - in a hard hole: KA without chasing, FeetTrap/SelfAnvil, CA
+ //              only with at most DEFENSIVE_SELF HP own damage
+ //  fortify   - no reachable hole: stand and let FeetTrap build one, KA in reach
+ //  retreat   - moving away: KA only if already in reach
+ combatMode(){
+  if(!this.cautious())return 'normal';
+  if(this.fortify)return 'fortify';
+  return this.state==='recover'||this.report.input?.hard?'defensive':'retreat';
+ }
+ afterConsume(kind,result){
+  const now=Date.now();
+  this.lastSense=0;this.until=Math.min(this.until,now);this.nextScan=0;
+  this.report.lastConsume={at:now,kind,result,health:this.b.health,absorption:this.b.absorption||0,
+   strengthLeftMs:Math.max(0,(this.b.effects?.get(5)?.expires||0)-now)||null,confirmedBy:this.b.lastItemUse?.confirmedBy||null};
+  if(kind==='力のポーション'){(this.potionLog??=[]).push({at:now,decision:'drink_'+result,confirmedBy:this.b.lastItemUse?.confirmedBy||null});if(this.potionLog.length>12)this.potionLog.shift();}
+  this.log('consume',result,{kind});
+ }
+ canFortify(enemy,now){
+  const r=this.r,b=this.b,i=this.report.input;
+  const why=!(r.config.feettrap||r.selfDefense?.required)?'feettrap_off':!b.find?.('obsidian')?'no_obsidian':
+   i?.hazardous?'hazard':this.report.holes&&this.report.holes.selection!=='no_reachable_hole'?'hole_reachable':
+   enemy&&b.entity.position.distanceTo(enemy.position)>9?'enemy_far':
+   (this.fortifyFailUntil||0)>now?'recent_failure':b.handUse?'hand_busy':null;
+  this.report.fortify=why?{state:'skipped',reason:why}:this.report.fortify?.state==='building'?this.report.fortify:{state:'eligible'};
+  return !why;
+ }
  wantFood(){const i=this.report.input;return this.cautious()&&i?.predictedPop&&i.health<20&&!i.regenerating;}
  potion(now=Date.now()){
   const b=this.b,r=this.r;
@@ -104,7 +141,9 @@ class Battle {
    r.needsFood()?'heal_first':now-r.lastStrength<10000?'reuse_delay':
    b.urgentOffhandPending||b.manualInventoryBusy||b.pendingStackRequest?'inventory':
    b.handUse||b.actionHandBusy||r.consumeTask?'hand_busy':null;
-  this.report.potion=reason||'safe';return !reason;
+  this.report.potion=reason||'safe';
+  if(this.report.potion!==this.potionLast){this.potionLast=this.report.potion;(this.potionLog??=[]).push({at:now,decision:this.report.potion});if(this.potionLog.length>12)this.potionLog.shift();}
+  return !reason;
  }
  threat(p,points=this.crystals){
   let damage=0;
@@ -163,7 +202,7 @@ class Battle {
   this.owner=owner;this.goal=goal;this.active=true;this.report.stop=null;
   this.r.noteMovementOwner(owner);
  }
- snapshot(){return {state:this.state,reason:this.reason,owner:this.owner,goal:this.goal,...this.report,
+ snapshot(){return {state:this.state,reason:this.reason,mode:this.combatMode(),owner:this.owner,goal:this.goal,...this.report,potionLog:this.potionLog||[],
   history:this.history,units:'blocks/s, 20 ticks/s; local displacement is not server confirmation'};}
  jet(goal,now,speed,rotate){
   const b=this.b,r=this.r,t=r.travel,m=b.lastServerMotion;
@@ -185,8 +224,9 @@ class Battle {
   r.holePosition?.cancel();
   if(r.selfDefense.task||r.selfDefense.adjust)r.selfDefense.stop();
   this.set(owner,goal);
-  const bps=clamp(cfg.Speed??5.4,.1,10),speed=bps/20;
+  const bps=clamp(cfg.Speed??(owner==='TargetTP'?10:5.4),.1,10),speed=bps/20;
   this.report.requestBps=bps;
+  this.report.limitBps=t.speedLimit?.bps??null;
   if(!this.progress||this.progress.goal.distanceTo(goal)>.75||this.progress.dist>p.distanceTo(goal)+.09){
    this.progress={goal:goal.clone(),dist:p.distanceTo(goal),at:now};
   }
@@ -196,8 +236,14 @@ class Battle {
   }
   if(t.flight?.combat){this.report.jetpack='active';return true;}
   if(this.jet(goal,now,speed,cfg.Rotate!==false))return true;
-  const shortcut=(cfg.Phase||cfg['Obstacle Logic']===false)&&direct(b,p,goal);
-  this.report.phase=cfg.Phase?shortcut?'clear_corridor':'blocked_or_uneven':'off';
+  // v0.3.43 Phase: the straight line is used only while it is clear; a
+  // blocked line goes back to the ground path (which digs through with
+  // AutoBreak when no path exists). Two corrections while going straight
+  // switch the shortcut off for 10 s instead of repeating it.
+  const phaseBackoff=(this.phaseBlockedUntil||0)>now;
+  const shortcut=!phaseBackoff&&(cfg.Phase||cfg['Obstacle Logic']===false)&&direct(b,p,goal);
+  this.report.phase=!cfg.Phase?'off':phaseBackoff?'correction_backoff':shortcut?'clear_corridor':t.escaping?'dig_through':'blocked_use_path';
+  this.phaseMode=shortcut?'straight':null;
   if(shortcut){
    const d=goal.minus(p),length=Math.hypot(d.x,d.z);
    t.stopFollowing();
@@ -271,6 +317,23 @@ class Battle {
     if(candidate){r.travel.startEnclosureEscape(candidate.goal,.25);if(t.escaping)return true;}
    }
   }
+  if(risk&&enemy&&!i.hard&&this.canFortify(enemy,now)){
+   if(this.active)this.release('fortify');
+   if(t.following)t.stopFollowing();
+   if(!this.fortify){this.fortify={at:now,cell:p.floored()};this.log('fortify','no_reachable_hole',{cell:this.fortify.cell});}
+   r.noteMovementOwner('fortify');
+   const sd=r.selfDefense;sd.motion(enemy);
+   const st=sd.state;
+   this.report.fortify={state:'building',feetTrap:st,ms:now-this.fortify.at};
+   if(st==='no_placeable_wall'||now-this.fortify.at>4000||!p.floored().equals(this.fortify.cell)){
+    this.fortifyFails=(this.fortifyFails||0)+1;
+    this.fortifyFailUntil=now+Math.min(12000,2500*this.fortifyFails);
+    this.report.fortify={state:'failed',reason:st==='no_placeable_wall'?'no_placeable_wall':now-this.fortify.at>4000?'timeout':'moved',retryInMs:this.fortifyFailUntil-now};
+    this.log('fortify_failed',this.report.fortify.reason);this.fortify=null;
+   }
+   return true;
+  }
+  if(this.fortify){this.fortify=null;if(i.hard){this.fortifyFails=0;this.log('fortify','hole_built');this.report.fortify={state:'built'};}}
   if(tp.enabled&&enemy&&(risk?tp.Mode!=='Attack':tp.Mode!=='Escape')){
    const stop=risk?.35:Math.max(.85,Math.min(3.6,r.config.range*.75));
    const d=enemy.position.distanceTo(p);
@@ -297,4 +360,5 @@ class Battle {
   return false;
  }
 }
-module.exports={Battle,apple,direct};
+const DEFENSIVE_SELF=2;
+module.exports={Battle,apple,direct,DEFENSIVE_SELF};

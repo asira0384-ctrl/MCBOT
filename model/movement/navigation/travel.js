@@ -55,7 +55,7 @@ class Travel{
   // bot, speed and what was active, so repeated corrections can be traced.
   {const c=this.bot.lastCorrection,r=this.runtime,v=this.bot.entity?.velocity;
    const row={at:Date.now(),kind:c?.kind||null,distance:Number.isFinite(c?.distance)?+c.distance.toFixed(2):null,owner:r.movementDebug?.owner||null,horizontalSpeed:v?+Math.hypot(v.x,v.z).toFixed(3):null,
-    sprint:!!this.bot.controlState?.sprint,sneak:!!this.bot.controlState?.sneak,following:!!this.following,walking:!!this.walking,flight:!!this.flight,escaping:this.escaping?.phase||null,speedCap:this.recovery?.until>Date.now()?this.recovery.speed:null};
+    sprint:!!this.bot.controlState?.sprint,sneak:!!this.bot.controlState?.sneak,following:!!this.following,walking:!!this.walking,flight:!!this.flight,escaping:this.escaping?.phase||null,speedCap:this.recovery?.until>Date.now()?this.recovery.speed:null,airborne:this.bot.entity?.onGround===false,requestedBps:this.speedStats?.last?.requestedBps??null,appliedBps:this.speedStats?.last?.appliedBps??null,limitBps:this.speedLimit?.bps??null};
    (this.correctionLog??=[]).push(row);if(this.correctionLog.length>16)this.correctionLog.shift();
    const by=this.correctionsByOwner??={};by[row.owner||'none']=(by[row.owner||'none']||0)+1;}
   // Forward/back loop: the server keeps correcting the same step, and the
@@ -268,12 +268,63 @@ class Travel{
   if(pending?.size){const x=Math.floor(c.x),y=Math.floor(c.y),z=Math.floor(c.z),d=this.bot.dimensionId,now=Date.now();
    for(const yy of [y,y+1]){const k=`${d}:${x},${yy},${z}`,until=pending.get(k);if(until){if(until>now)return true;pending.delete(k);}}}
   if(!this.avoidCells?.size)return false;const k=`${this.bot.dimensionId}:${Math.floor(c.x)},${Math.floor(c.y)},${Math.floor(c.z)}`,until=this.avoidCells.get(k);if(!until)return false;if(until<=Date.now()){this.avoidCells.delete(k);return false;}return true;}
+ // v0.3.43: the horizontal speed the server accepts now, in blocks/tick:
+ // walking 0.216, sprinting 0.2806 (vanilla), scaled by Speed/Slowness or a
+ // raised movement attribute. Requests above it are clipped here instead of
+ // being corrected by the server (each correction also starts a slowdown).
+ speedCap(){
+  const b=this.bot,now=Date.now(),eff=id=>{const e=b.effects?.get(id);return e&&e.expires>now?(e.amplifier||0)+1:0;};
+  let factor=Math.max(.1,(1+.2*eff(1))*(1-.15*eff(2)));
+  const sprint=!this.runtime?.sprintPossible?.();
+  const a=b.movementAttribute;
+  if(a?.current>0&&a.default>0&&now-a.at<60000){
+   let ratio=a.current/a.default;
+   if(sprint&&ratio>=factor*1.29)ratio/=1.3;
+   if(ratio>factor)factor=ratio;
+  }
+  const blocks=(sprint?.2806:.216)*factor;
+  this.speedLimit={sprint,factor:+factor.toFixed(3),blocks:+blocks.toFixed(4),bps:+(blocks*20).toFixed(2),reason:sprint?null:this.runtime?.sprintPossible?.()};
+  return blocks;
+ }
  movementSpeed(speed){
-  // v0.3.37: when sprint cannot be on (item use, sneaking, Input Sprint off,
-  // hunger <= 6), the server allows walking speed only; chasing at 0.28
-  // without sprint is reverted. Cap at 0.216 blocks/tick then.
-  if(this.runtime?.sprintBlockedBy&&this.runtime.sprintBlockedBy!=='airborne'&&(speed||0)>.216)speed=.216;
+  // v0.3.37 capped only when sprint was off for a reason other than being
+  // airborne; v0.3.43 caps every request at speedCap().
+  if(Number.isFinite(speed)&&speed>0){
+   const cap=typeof this.speedCap==='function'?this.speedCap():Infinity,requested=speed;
+   if(speed>cap)speed=cap;
+   this.noteSpeedRequest?.(requested,speed);
+  }
   const r=this.recovery;if(r&&r.until>Date.now()&&r.generation===this.bot.worldGeneration)return Math.min(speed||.21,r.speed);if(r&&(r.until<=Date.now()||r.generation!==this.bot.worldGeneration))this.recovery=null;return speed;}
+ noteSpeedRequest(requested,applied){
+  const s=this.speedStats??={requests:0,clipped:0};
+  s.requests++;if(applied<requested-1e-6)s.clipped++;
+  s.last={at:Date.now(),requestedBps:+(requested*20).toFixed(2),appliedBps:+(applied*20).toFixed(2),owner:this.runtime?.movementDebug?.owner||null};
+ }
+ // Measured displacement in 500 ms windows. A window counts as accepted
+ // by the server once 1 s has passed without a position correction.
+ sampleSpeed(){
+  const b=this.bot,p=b.entity?.position,now=Date.now();if(!p)return;
+  const s=this.speedStats??={requests:0,clipped:0},w=s.window;
+  if(!w||w.epoch!==b.positionEpoch||w.dimension!==b.dimensionId){s.window={at:now,pos:p.clone(),epoch:b.positionEpoch,dimension:b.dimensionId};return;}
+  if(now-w.at<500)return;
+  const bps=Math.hypot(p.x-w.pos.x,p.z-w.pos.z)*1000/(now-w.at);
+  (s.pending??=[]).push({end:now,bps,epoch:w.epoch,ground:!!b.entity.onGround,sprint:!!b.controlState?.sprint});
+  s.window={at:now,pos:p.clone(),epoch:b.positionEpoch,dimension:b.dimensionId};
+  s.pending=s.pending.filter(x=>{
+   if(x.epoch!==b.positionEpoch){s.rejected=(s.rejected||0)+1;s.lastRejectedBps=+x.bps.toFixed(2);return false;}
+   if(now-x.end<1000)return true;
+   if(x.bps>.5){s.accepted=(s.accepted||0)+1;s.maxAcceptedBps=Math.max(s.maxAcceptedBps||0,+x.bps.toFixed(2));s.lastAcceptedBps=+x.bps.toFixed(2);}
+   return false;
+  });
+ }
+ speedReport(){
+  const s=this.speedStats||{},r=this.recovery,now=Date.now();
+  return {units:'blocks/s; accepted = 500 ms window followed by 1 s without a position correction (server-side check, not a guarantee)',
+   limit:this.speedLimit||null,last:s.last||null,requests:s.requests||0,clipped:s.clipped||0,
+   maxAcceptedBps:s.maxAcceptedBps??null,lastAcceptedBps:s.lastAcceptedBps??null,acceptedWindows:s.accepted||0,
+   correctedWindows:s.rejected||0,lastCorrectedBps:s.lastRejectedBps??null,
+   slowdown:r&&r.until>now&&r.generation===this.bot.worldGeneration?{bps:+(r.speed*20).toFixed(2),remainingMs:r.until-now,corrections:r.corrections}:null};
+ }
  dropLimit(){const n=Number(this.runtime.worker.state.maxDrop??64);return Number.isInteger(n)?Math.max(0,Math.min(384,n)):64;}
  lavaAllowed(){const w=this.runtime.worker;return !(w.running||w.cleanupRequested)&&this.runtime.config.lavaWalk!==false&&((this.bot.effects?.get(12)?.expires||0)>Date.now()+8000||!!this.bot.find?.('enchanted_golden_apple'));}
  groundOptions(extra={}){return {bridgeLava:this.runtime.worker.running&&this.runtime.worker.state.nukeLavaMode!==false,allowLava:this.lavaAllowed(),maxDrop:this.dropLimit(),canDig:block=>this.canDig(block),blocked:(a,c)=>this.edgeBlocked(a,c),...extra};}

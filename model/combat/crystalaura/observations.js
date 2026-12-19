@@ -61,6 +61,7 @@ class Observations{
     (this.hurtSources??={blast:0,ka:0,other:0})[source]++;
     if(source==='blast'){bestB.judged=true;this.blastHurtRate=(this.blastHurtRate??0)*.8+.2;}
     if(row&&source==='ka')this.complete(row,'hurt_notification');
+    if(source==='ka'||source==='other')try{this.ca.runtime?.noteMeleeResult?.(id,true);}catch{}
    }
   };
   this.health=new Map();this.samples=[];
@@ -137,6 +138,7 @@ class Observations{
  prune(now){
   this.pending=this.pending.filter(r=>{
    if(!r.expired&&now>=r.until){r.expired=true;this.stats[r.kind].expired++;
+    if(r.kind==='ka')try{this.ca.runtime?.noteMeleeResult?.(r.id,false);}catch{}
     if(['place','break'].includes(r.kind))require('./constraints').note(this.ca,r.kind,
       r.kind==='break'?'removal_unconfirmed':r.baseEcho&&r.baseEcho.runtime!==r.blockRuntime?'base_changed_without_spawn':
       r.slotEcho&&r.slotEcho.count<r.count?'stock_changed_without_spawn':'spawn_unconfirmed');
