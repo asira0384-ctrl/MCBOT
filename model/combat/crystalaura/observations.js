@@ -31,17 +31,27 @@ class Observations{
     const id=String(p.runtime_entity_id);
     if(this.lastHurt.size>=64&&!this.lastHurt.has(id))this.lastHurt.delete(this.lastHurt.keys().next().value);
     this.lastHurt.set(id,Date.now());
-    // Does a requested explosion on this target actually hurt it? Learned per
-    // session so KillAura only waits for explosions that do.
-    // A sword hit still waiting for its answer makes the notification
-    // ambiguous; it is not counted for the explosion then.
-    {const bl=this.lastBlast?.get(id);if(bl&&!bl.judged&&Date.now()-bl.at<1000&&!this.pending.some(r=>r.kind==='ka'&&String(r.id)===id)){bl.judged=true;this.blastHurtRate=(this.blastHurtRate??0)*.8+.2;}}
-    // v0.3.36: match the send whose expected answer time is closest (the
-    // newest send used to take every notification, so KA latency in Debug
-    // was too low and the earlier, really ignored send was never counted).
-    const cands=this.pending.filter(x=>x.kind==='ka'&&x.id===id),cm=this.ca.runtime?.kaIframe?.confirmMs,t=Date.now();
-    const row=cm?cands.reduce((a,x)=>!a||Math.abs(t-x.at-cm)<Math.abs(t-a.at-cm)?x:a,null):cands[0];
-    if(row)this.complete(row,'hurt_notification');
+    // v0.3.37: decide what caused this notification: one of our explosions
+    // (expected about one break answer after the break request), one of our
+    // sword hits (expected one KA answer after the send), or something else.
+    // A notification is given to whichever expectation it is closest to;
+    // one far from both is "other" (another player, fall, potion...).
+    const ki=this.ca.runtime?.kaIframe,own=(ki?.confirmSamples||[]).length>=3?ki.confirmMs:0,known=this.b.combatResponseMs||this.b.inventoryEchoMs||own||0;
+    const t=Date.now(),ref=known||300,floor=known*.6,cm=ki?.confirmMs||ref;
+    const blasts=(this.blasts?.get(id)||[]).filter(x=>!x.judged&&t-x.at>=floor&&t-x.at<=ref+500);
+    const cands=this.pending.filter(x=>x.kind==='ka'&&x.id===id&&t-x.at>=floor&&t-x.at<=(known?Math.max(ref*1.6+100,own*1.3):1500));
+    const bestB=blasts.reduce((a,x)=>!a||Math.abs(t-x.at-ref)<Math.abs(t-a.at-ref)?x:a,null);
+    const row=cands.reduce((a,x)=>!a||Math.abs(t-x.at-cm)<Math.abs(t-a.at-cm)?x:a,null);
+    const dB=bestB?Math.abs(t-bestB.at-ref):Infinity,dK=row?Math.abs(t-row.at-cm):Infinity;
+    // Both plausible: the server applies them in send order, so the earlier
+    // request made the damage and the later one landed in its window.
+    const tolB=known?Math.max(150,ref*.5):Infinity,tolK=known||ki?.confirmMs?Math.max(150,cm*.5):Infinity;
+    let source=dB<=tolB&&dB<=dK?'blast':dK<=tolK?'ka':dB<=tolB?'blast':'other';
+    if(bestB&&row&&dB<=tolB&&dK<=tolK)source=bestB.at<=row.at?'blast':'ka';
+    (this.hurtSource??=new Map()).set(id,{at:t,source});if(this.hurtSource.size>64)this.hurtSource.delete(this.hurtSource.keys().next().value);
+    (this.hurtSources??={blast:0,ka:0,other:0})[source]++;
+    if(source==='blast'){bestB.judged=true;this.blastHurtRate=(this.blastHurtRate??0)*.8+.2;}
+    if(row&&source==='ka')this.complete(row,'hurt_notification');
    }
   };
   this.health=new Map();this.samples=[];
@@ -192,8 +202,13 @@ class Observations{
   const row=this.send('break',{id:ids[0],target});
   // v0.3.36: KillAura reads this to avoid sending a sword hit into the
   // invulnerability window that this explosion is about to start.
-  if(target!=null){const prev=this.lastBlast?.get(String(target));if(prev&&!prev.judged&&row.at-prev.at>=500)this.blastHurtRate=(this.blastHurtRate??0)*.8;
-   (this.lastBlast??=new Map()).set(String(target),{at:row.at,enemy:estimate?.enemy??null,judged:false});if(this.lastBlast.size>64)this.lastBlast.delete(this.lastBlast.keys().next().value);}
+  if(target!=null){const key=String(target),ref=this.b.combatResponseMs||300,list=((this.blasts??=new Map()).get(key)||[]);
+   // Explosions whose answer time passed without any notification: they did
+   // not hurt the target (out of range, blocked, already invulnerable).
+   for(const x of list)if(!x.judged&&row.at-x.at>ref+500){x.judged=true;this.blastHurtRate=(this.blastHurtRate??0)*.8;}
+   const entry={at:row.at,enemy:estimate?.enemy??null,judged:false};
+   this.blasts.set(key,[...list.filter(x=>row.at-x.at<3000),entry].slice(-8));if(this.blasts.size>64)this.blasts.delete(this.blasts.keys().next().value);
+   (this.lastBlast??=new Map()).set(key,entry);if(this.lastBlast.size>64)this.lastBlast.delete(this.lastBlast.keys().next().value);}
   if(estimate){
     const before=this.health.get(target);
     const entry={serial:row.serial,target,estimate,sent:row.at,

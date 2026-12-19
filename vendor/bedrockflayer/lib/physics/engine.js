@@ -96,7 +96,14 @@ function physicsPlugin(bot) {
             if (mode !== 'rotation' && packet.position && packet.position.x !== undefined && bot.entity) {
                 bot.serverPosition = { ...packet.position }
                 const pos = require('../../../../src/bedrock/positions').serverPosition(bot, packet.position, 'move_player')
-                if (mode === 'reset' || mode === 'teleport') { const q = bot.entity.position; bot.lastCorrection = { at: Date.now(), kind: mode, distance: Math.hypot(pos.x - q.x, pos.y - q.y, pos.z - q.z), from: { x: q.x, y: q.y, z: q.z }, to: { x: pos.x, y: pos.y, z: pos.z } } }
+                // v0.3.37: a reset to where we already are (field Debug 11:49:
+                // bursts of 7 resets 50 ms apart, distance 0) moved nothing.
+                // It is still applied and counted here; the runtime/travel
+                // handlers see kind 'reset-echo' and skip the rollback
+                // reaction (stop chase, abort combat, slowdown).
+                const q0 = bot.entity.position, echo = mode === 'reset' && Math.hypot(pos.x - q0.x, pos.z - q0.z) < 0.05 && Math.abs(pos.y - q0.y) < 0.1
+                if (mode === 'reset' || mode === 'teleport') { const q = bot.entity.position; bot.lastCorrection = { at: Date.now(), kind: echo ? 'reset-echo' : mode, distance: Math.hypot(pos.x - q.x, pos.y - q.y, pos.z - q.z), from: { x: q.x, y: q.y, z: q.z }, to: { x: pos.x, y: pos.y, z: pos.z } } }
+                if (echo) bot.positionEchoes = (bot.positionEchoes || 0) + 1
                 bot.entity.position.x = pos.x
                 bot.entity.position.y = pos.y
                 bot.entity.position.z = pos.z

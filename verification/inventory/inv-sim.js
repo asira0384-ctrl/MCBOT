@@ -16,7 +16,7 @@ const names={1:'obsidian',2:'netherite_leggings',3:'diamond_leggings',4:'end_cry
 function rng(seed){let s=seed>>>0;return()=>{s=(s*1664525+1013904223)>>>0;return s/4294967296;};}
 
 function make({oneWay=125,background=700,seed=7,wear=false}={}){
- const random=rng(seed),bot=new EventEmitter(),client=new EventEmitter();
+ const random=rng(seed),bot=new EventEmitter(),client=new EventEmitter(),opts={ignoreMismatch:false};
  Object.assign(bot,{connected:true,ended:false,items:Array(36).fill(null),armor:[null,null,null,null],offhand:[null],window:null,inventoryOpen:true,
   inventoryOpenRequests:0,requestId:-1,abortVersion:0,inventoryMode:'auto',serverAuthoritativeInventory:false,client,inventoryResyncs:0,
   rttMs:oneWay*2,name:i=>names[i?.network_id]||'x',array:t=>t==='inventory'?bot.items:t==='armor'?bot.armor:t==='offhand'?bot.offhand:null});
@@ -33,7 +33,7 @@ function make({oneWay=125,background=700,seed=7,wear=false}={}){
   if(name!=='inventory_transaction')return;
   const tx=p.transaction;
   up(()=>{
-   if(tx.transaction_type==='inventory_mismatch'){snapshot();return;}
+   if(tx.transaction_type==='inventory_mismatch'){if(!opts.ignoreMismatch)snapshot();return;}
    if(tx.transaction_type!=='normal')return;
    const ok=tx.actions.every(a=>same(server[arrays[a.window_id]]?.[a.slot],a.old_item));
    if(!ok){server.rejected++;server.corrections++;snapshot();return;}
@@ -49,13 +49,13 @@ function make({oneWay=125,background=700,seed=7,wear=false}={}){
   if(wear)for(let i=0;i<4;i++){const a=server.armor[i];if(a?.network_id){a.metadata=(a.metadata||0)+1;a.extra={has_nbt:true,nbt:{type:'compound',name:'',value:{Damage:{type:'int',value:a.metadata}}}};}}
   snapshot();timer=setTimeout(tick,background*(.5+random()));};timer=setTimeout(tick,background*random());}
  const set=(where,slot,value)=>{server[where][slot]=value&&structuredClone(value);bot[where==='items'?'items':where][slot]=value&&structuredClone(value);};
- return {bot,server,set,snapshot,stop:()=>clearTimeout(timer)};
+ return {bot,server,set,snapshot,opts,stop:()=>clearTimeout(timer)};
 }
 const ref=(type,slot)=>({slot_type:type==='inventory'?'hotbar_and_inventory':type,slot,stack_id:0});
-async function swap(bot,a,b){
+async function swap(bot,a,b,confirmed=false){
  const arr=t=>bot.array(t);
  const x=arr(a.type)[a.slot],y=arr(b.type)[b.slot];
- return transact(bot,{type_id:'swap',source:ref(a.type,a.slot),destination:ref(b.type,b.slot)},
+ return transact(bot,{type_id:'swap',source:ref(a.type,a.slot),destination:ref(b.type,b.slot),...(confirmed?{confirmed:true}:{})},
   [{type:a.type,slot:a.slot,item:y?structuredClone(y):null},{type:b.type,slot:b.slot,item:x?structuredClone(x):null}]);
 }
 const scenarios={
@@ -71,16 +71,21 @@ const scenarios={
   env.onOp=(n,oneWay)=>{if(n===0)setTimeout(()=>{env.server.items[25].count++;env.snapshot();},oneWay*.5);};
   return [[{type:'inventory',slot:25},{type:'inventory',slot:5}]];},
  // Leggings into hotbar 5 holding obsidian (native armor equip step), then back.
+ // The 11:49 field case: equip (positive proof requested) anvil inventory[16]
+ // -> hotbar 5 and back, on a server that never answers a resync request.
+ 'equip-silent':async env=>{env.opts.ignoreMismatch=true;env.set('items',16,item(7,61));env.set('items',5,item(1,44));return [[{type:'inventory',slot:16},{type:'inventory',slot:5},true],[{type:'inventory',slot:5},{type:'inventory',slot:16}],[{type:'inventory',slot:16},{type:'inventory',slot:5},true]];},
+ // Same moves as the placement path does them (no positive proof required).
+ 'place-equip-silent':async env=>{env.opts.ignoreMismatch=true;env.set('items',16,item(7,61));env.set('items',5,item(1,44));return [[{type:'inventory',slot:16},{type:'inventory',slot:5}],[{type:'inventory',slot:5},{type:'inventory',slot:16}],[{type:'inventory',slot:16},{type:'inventory',slot:5}]];},
  'armor-hotbar':async env=>{env.set('items',5,item(1,19));env.set('items',15,item(2,1,10));return [[{type:'inventory',slot:15},{type:'inventory',slot:5}],[{type:'inventory',slot:5},{type:'inventory',slot:15}]];},
 };
 async function run(name,oneWay,background,wear=false){
  const env=make({oneWay,background,wear});const {bot,server}=env;
  const ops=await scenarios[name](env);
  const durations=[];let failures=0,falseRejections=0;const errors=[];
- for(const [a,b] of ops){
+ for(const [a,b,confirmed] of ops){
   const before={a:structuredClone(server[a.type==='inventory'?'items':a.type][a.slot]),b:structuredClone(server[b.type==='inventory'?'items':b.type][b.slot])};
   const appliedBefore=server.applied,started=Date.now();env.onOp?.(ops.indexOf(ops.find(o=>o[0]===a)),oneWay);
-  try{await swap(bot,a,b);}catch(e){failures++;errors.push(e.message.slice(0,60));
+  try{await swap(bot,a,b,confirmed);}catch(e){failures++;errors.push(e.message.slice(0,60));
    // Wait for the server to settle, then check whether it actually applied the move.
    await new Promise(r=>setTimeout(r,oneWay*3));if(server.applied>appliedBefore)falseRejections++;
    bot.items=structuredClone(server.items);bot.armor=structuredClone(server.armor);bot.offhand=structuredClone(server.offhand);}

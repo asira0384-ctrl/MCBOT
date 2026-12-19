@@ -220,6 +220,9 @@ class Runtime {
     };
     this.listen('handAvailable', this.onHandAvailable);
     this.listen('forcedMove', () => {
+      // v0.3.37: a reset to the position we already have moved nothing; it
+      // must not stop the chase, abort combat or start the slowdown.
+      if (this.bot.lastCorrection?.kind === 'reset-echo') { (this.travel.stats ??= {}).echoes = (this.travel.stats.echoes || 0) + 1; return; }
       this.holePosition?.cancel();
       this.targetCache=null;this.retreatGoal=null;this.postMelee=null;
       this.combatAbort?.abort();
@@ -460,7 +463,13 @@ class Runtime {
     const {isInWater,isInLava}=require('../../vendor/bedrockflayer/lib/physics/collision');
     const active=!!(this.config.chaseSpeed>0&&this.worker.state.desktopSettings?.Speed?.['Input Sprint']!==false&&
       !this.paused&&b.connected&&!b.dead&&!b.pilotApply&&b.entity?.onGround&&!isInWater(b,b.entity)&&
-      !isInLava(b,b.entity)&&!b.gliding&&!this.travel.flight&&!b.handUse&&!b.shieldSneaking&&!c.sneak&&c.forward&&!c.back);
+      !isInLava(b,b.entity)&&!b.gliding&&!this.travel.flight&&!b.handUse&&!b.shieldSneaking&&!c.sneak&&c.forward&&!c.back&&
+      // Bedrock allows sprinting only above 6 hunger points.
+      !(Number.isFinite(b.food)&&b.food<=6));
+    // v0.3.37: why sprint is off, for Debug (moving at sprint speed without
+    // sprint is reverted by the server; the engine now caps it at walking).
+    if(!active&&c.forward){const ds=this.worker.state.desktopSettings?.Speed;this.sprintBlockedBy=ds?.['Input Sprint']===false?'input_sprint_setting_off':!b.entity?.onGround?'airborne':b.handUse?'item_use':b.shieldSneaking||c.sneak?'sneaking':Number.isFinite(b.food)&&b.food<=6?'food_6_or_less':isInWater(b,b.entity)||isInLava(b,b.entity)?'liquid':this.travel.flight||b.gliding?'flight':c.back?'moving_back':'other';this.sprintBlockedCount=(this.sprintBlockedCount||0)+1;}
+    else if(active)this.sprintBlockedBy=null;
     if(active&&!c.sprint){b.setControlState('sprint',true);this.inputSprintOwned=true;}
     if(!active&&this.inputSprintOwned){b.setControlState('sprint',false);this.inputSprintOwned=false;}
   }

@@ -59,6 +59,15 @@ class ShieldSwap{
   const lowHealth=hearts<=heart||this.lastReason==='low_health'&&hearts<=heart+1;
   const reason=cooldown?'shield_cooldown':!inHole?(holeShape?(inside?'moving_in_hole':'not_fully_in_hole'):'unsafe_hole'):cfg.RequireBackWall&&!backWall?'missing_back_wall':
    !this.usableShield()?'shield_missing_or_worn':lowHealth?'low_health':this.threat()?'nearby_threat':null;
+  // v0.3.37: leaving the shield for a positional reason (a small move inside
+  // the hole from WallHold, the "back" side turning as the target walks
+  // around) waits ShieldLeaveMs (600 ms) to persist. These made 19 switches
+  // revert within 3 s in the 11:49 Debug. Threat, low health, no shield and
+  // leaving the hole switch at once as before.
+  const positional=['moving_in_hole','not_fully_in_hole','missing_back_wall'];
+  if(positional.includes(reason)&&this.lastResult==='shield'){this.positionalSince??=now;
+   if(now-this.positionalSince<(cfg.ShieldLeaveMs??600)){this.decision.reason='pending_'+reason;this.held=(this.held||0)+1;return 'shield';}}
+  else this.positionalSince=null;
   // Totem is chosen at once; the shield only after its conditions have held
   // for 800 ms and 1.5 s after the last threat. Without this the offhand
   // flipped 61 times in 15 min at full health (Debug 2026-12-19 09:20).
@@ -87,11 +96,16 @@ class ShieldSwap{
   const b=this.bot, r=this.runtime;
   const shield=b.name(b.offhand?.[0])==='shield';
   const wasSneaking=b.shieldSneaking;
-  b.shieldSneaking=!!(this.enabled&&(this.settings.AutoSneak??r.worker.state.desktopSettings?.AutoSneak?.enabled??true)&&shield&&b.connected&&!b.dead&&!b.pilotApply);
+  // v0.3.37: sneak as soon as the shield is chosen, not after the offhand
+  // swap is confirmed (~350 ms later): the shield is then raised the moment
+  // it arrives. Only in the hole, standing, so movement is not slowed.
+  b.shieldSneaking=!!(this.enabled&&(this.settings.AutoSneak??r.worker.state.desktopSettings?.AutoSneak?.enabled??true)&&(shield||desired==='shield'&&this.decision?.inHole)&&b.connected&&!b.dead&&!b.pilotApply);
   if(b.shieldSneaking||wasSneaking)b.setControlState('sneak',b.shieldSneaking);
   {const tl=this.timeline,now=Date.now();
    if(tl&&shield&&!tl.shieldAt)tl.shieldAt=now;
-   if(b.shieldSneaking&&!wasSneaking){if(tl&&!tl.requestAt)tl.requestAt=now;else if(!tl)this.timeline={requestAt:now};}
+   if(b.shieldSneaking&&!wasSneaking){if(tl&&!tl.requestAt)tl.requestAt=now;else if(!tl)this.timeline={requestAt:now};
+    // Already sneaking on the wire (e.g. a placement crouched): nothing new to send.
+    if(b.lastSneak)b.lastSneakSentAt=now;}
    const t=this.timeline;
    if(t?.requestAt&&!t.sentAt&&b.lastSneakSentAt>=t.requestAt){t.sentAt=b.lastSneakSentAt;
     const row={conditionsToWantedMs:t.conditionsAt&&t.wantedAt?t.wantedAt-t.conditionsAt:null,wantedToShieldMs:t.wantedAt&&t.shieldAt?t.shieldAt-t.wantedAt:null,shieldToRequestMs:t.shieldAt?t.requestAt-t.shieldAt:null,requestToSendMs:t.sentAt-t.requestAt,totalMs:t.sentAt-(t.conditionsAt||t.wantedAt||t.requestAt),at:t.sentAt};

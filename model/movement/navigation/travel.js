@@ -252,7 +252,12 @@ class Travel{
   if(pending?.size){const x=Math.floor(c.x),y=Math.floor(c.y),z=Math.floor(c.z),d=this.bot.dimensionId,now=Date.now();
    for(const yy of [y,y+1]){const k=`${d}:${x},${yy},${z}`,until=pending.get(k);if(until){if(until>now)return true;pending.delete(k);}}}
   if(!this.avoidCells?.size)return false;const k=`${this.bot.dimensionId}:${Math.floor(c.x)},${Math.floor(c.y)},${Math.floor(c.z)}`,until=this.avoidCells.get(k);if(!until)return false;if(until<=Date.now()){this.avoidCells.delete(k);return false;}return true;}
- movementSpeed(speed){const r=this.recovery;if(r&&r.until>Date.now()&&r.generation===this.bot.worldGeneration)return Math.min(speed||.21,r.speed);if(r&&(r.until<=Date.now()||r.generation!==this.bot.worldGeneration))this.recovery=null;return speed;}
+ movementSpeed(speed){
+  // v0.3.37: when sprint cannot be on (item use, sneaking, Input Sprint off,
+  // hunger <= 6), the server allows walking speed only; chasing at 0.28
+  // without sprint is reverted. Cap at 0.216 blocks/tick then.
+  if(this.runtime?.sprintBlockedBy&&this.runtime.sprintBlockedBy!=='airborne'&&(speed||0)>.216)speed=.216;
+  const r=this.recovery;if(r&&r.until>Date.now()&&r.generation===this.bot.worldGeneration)return Math.min(speed||.21,r.speed);if(r&&(r.until<=Date.now()||r.generation!==this.bot.worldGeneration))this.recovery=null;return speed;}
  dropLimit(){const n=Number(this.runtime.worker.state.maxDrop??64);return Number.isInteger(n)?Math.max(0,Math.min(384,n)):64;}
  lavaAllowed(){const w=this.runtime.worker;return !(w.running||w.cleanupRequested)&&this.runtime.config.lavaWalk!==false&&((this.bot.effects?.get(12)?.expires||0)>Date.now()+8000||!!this.bot.find?.('enchanted_golden_apple'));}
  groundOptions(extra={}){return {bridgeLava:this.runtime.worker.running&&this.runtime.worker.state.nukeLavaMode!==false,allowLava:this.lavaAllowed(),maxDrop:this.dropLimit(),canDig:block=>this.canDig(block),blocked:(a,c)=>this.edgeBlocked(a,c),...extra};}

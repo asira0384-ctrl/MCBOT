@@ -76,30 +76,49 @@ module.exports = {
       // the simulator). Sends are now kept in order and each hurt
       // notification is matched to the oldest unanswered send.
       const q = st.outstanding = (st.outstanding || []).filter(o => o.id === id);
-      const rtt = st.confirmMs ? Math.min(450, st.confirmMs) : Math.min(400, b.combatResponseMs || b.rttMs || 150);
-      if (hurt && hurt !== st.attributedHurt && q.length && hurt > q[0].at) {
+      // v0.3.37: a hurt notification is only ours when it arrives a plausible
+      // time after a send. Field Debug 2026-12-19 11:49 showed notifications
+      // 14-66 ms after sends (explosions, other damage) taken as KA answers:
+      // confirmMs fell to 120 ms (real ~300 ms), the in-flight window became
+      // too short, and every mis-attributed send raised the margin and the
+      // gap until KA sent once every 1.7 s (gapWaits 10543, margin 250).
+      // The floor comes from CrystalAura's place/break answers when known.
+      // Reference round trip: CrystalAura's place/break answers, else the
+      // inventory echo, else our own median once three answers are known.
+      const own = (st.confirmSamples || []).length >= 3 ? st.confirmMs : 0;
+      const ref = b.combatResponseMs || b.inventoryEchoMs || own || 0, minC = ref * .6, maxC = ref ? Math.max(ref * 1.6 + 100, own * 1.3) : 1500;
+      const rtt = st.confirmMs ? Math.min(450, Math.max(minC, st.confirmMs)) : Math.min(400, ref || b.rttMs || 150);
+      if (hurt && hurt !== st.seenHurt) {
+        st.seenHurt = hurt;
+        let k = -1;
         // The send whose expected answer time (sent + confirm) is closest to
         // this notification caused it; older ones were ignored by the server.
-        let k = 0;
-        if (st.confirmMs) { let best = Infinity; q.forEach((o, i) => { const d = Math.abs(hurt - (o.at + st.confirmMs)); if (hurt > o.at && d < best) { best = d; k = i; } }); }
-        for (const o of q.splice(0, k)) { st.expired = (st.expired || 0) + 1; st.ignored++; st.margin = Math.min(250, st.margin + 30); }
-        const o = q.shift(), c = hurt - o.at; st.attributedHurt = hurt;
-        st.confirmed++; if (c > 0 && c < 1500) { st.confirmMs = st.confirmMs ? st.confirmMs * .8 + c * .2 : c; st.lastConfirmMs = c; }
-        if (o.sinceHurt < 650) st.margin = Math.max(0, st.margin - 5);
-        st.minGap = Math.max(0, (st.minGap || 0) - 25);
+        const src = this.crystals?.obs?.hurtSource?.get(id);
+        if (!(src && src.at === hurt && src.source !== 'ka')) q.forEach((o, i) => { const c = hurt - o.at; if (c < minC || c > maxC) return; if (k < 0 || (st.confirmMs && Math.abs(c - st.confirmMs) < Math.abs(hurt - q[k].at - st.confirmMs))) k = i; });
+        if (k >= 0) {
+          for (const o of q.splice(0, k)) { st.expired = (st.expired || 0) + 1; st.ignored++; if (o.sinceHurt < 650) st.margin = Math.min(150, st.margin + 15); }
+          const o = q.shift(), c = hurt - o.at;
+          // Median of recent answers: one late or early notification cannot
+          // drag the estimate (an EMA reached 514 ms in the simulator).
+          st.confirmed++; st.lastConfirmMs = c; const ss = st.confirmSamples = [...(st.confirmSamples || []), c].slice(-9); st.confirmMs = [...ss].sort((x, y) => x - y)[ss.length >> 1];
+          if (o.sinceHurt < 650) st.margin = Math.max(0, st.margin - 10);
+          st.minGap = Math.max(0, (st.minGap || 0) - 40);
+        } else st.foreignHurts = (st.foreignHurts || 0) + 1;
         // Sends still in flight that reach the server less than 500 ms after
-        // this hit are inside its invulnerability window: they will not be
-        // answered, so they must not hold the in-flight gate.
-        for (let i = q.length - 1; i >= 0; i--) if (q[i].at - hurt + st.confirmMs < 500) { q.splice(i, 1); st.doomed = (st.doomed || 0) + 1; st.expired = (st.expired || 0) + 1; }
+        // this hurt (ours or not) are inside its invulnerability window: they
+        // will not be answered and must not hold the in-flight gate.
+        const cm = st.confirmMs || rtt;
+        for (let i = q.length - 1; i >= 0; i--) if (q[i].at < hurt + 500 - cm && q[i].at > hurt - cm) { q.splice(i, 1); st.doomed = (st.doomed || 0) + 1; st.expired = (st.expired || 0) + 1; }
       }
       const window = Math.min(1200, Math.max(rtt * 2 + 150, (st.confirmMs || 0) * 1.6 + 150));
       while (q.length && now - q[0].at > window) {
         const o = q.shift(); st.expired = (st.expired || 0) + 1;
-        if (o.sinceHurt < 650 || o.sinceBlast < 650) { st.ignored++; st.margin = Math.min(250, st.margin + 30); }
-        // Without any hurt notification from this target an unanswered send
-        // cannot be told apart from a server that does not report hits, so
-        // it does not widen the gap.
-        if (hurt || o.sinceBlast < 650) st.minGap = Math.min(800, (st.minGap || 0) + 60);
+        // A send explained by an invulnerability window (any hurt shortly
+        // before it) is not a reason to slow down further: the hurt gate
+        // already handles that. Only a send with no hurt at all around it
+        // (shield block, rejected hit) widens the gap, and only slightly.
+        if (o.sinceHurt < 650 || o.sinceBlast < 650) { st.ignored++; st.margin = Math.min(150, st.margin + 15); }
+        else if (hurt && !(hurt > o.at)) { st.silentMisses = (st.silentMisses || 0) + 1; st.minGap = Math.min(300, (st.minGap || 0) + 40); }
       }
       st.last = q[q.length - 1] || null;
       if (st.minGap && st.sentAt && st.sentId === id && now - st.sentAt < 500 + st.minGap - rtt) {
@@ -110,7 +129,14 @@ module.exports = {
       // Earliest useful send after a hurt seen at the client: the server
       // applied it confirm - (send->server) earlier, so the next hit lands
       // 500 ms after it when sent 500 - confirm (+ margin) after the notice.
-      const wait = Math.max(0, 500 - rtt + st.margin);
+      // A notification for one of our hits comes back one KA answer after the
+      // send (it includes the server's extra delay before the hurt event);
+      // any other notification only travelled server -> client, so the
+      // server applied it about one plain round trip minus the uplink before
+      // we saw it. Using the KA answer time for those sent the next hit
+      // ~100 ms too early (into the window).
+      const srcNow = this.crystals?.obs?.hurtSource?.get(id), ours = srcNow && srcNow.at === hurt && srcNow.source === 'ka';
+      const wait = Math.max(0, 500 - (ours ? rtt : Math.min(rtt, ref || rtt)) + st.margin);
       // A hit still in flight: a second send before its hurt notification lands
       // inside the same invulnerability window on the server.
       const inflight = Math.min(900, Math.max(rtt + 80, (st.confirmMs || 0) * 1.25 + 40));

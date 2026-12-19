@@ -33,7 +33,9 @@ function escapeOverlap(bot,p,check){
    for(let i=0;i<16;i++){const a=i*Math.PI/8,q=new Vec3(p.x+Math.cos(a)*r,p.y,p.z+Math.sin(a)*r),c=inspect(bot,q);if(c.known&&!c.overlaps.length&&c.support){best=q;break;}}
    if(best){exit=best;break;}
   }
-  if(!exit){stats.escapeFailures++;return false;}
+  // v0.3.37: counted once per hold (it was counted every tick, so one 8 s
+  // hold inside our own anvil showed up as 166 "escape failures").
+  if(!exit){const key=state?.since||0;if(stats.lastFailedHold!==key){stats.lastFailedHold=key;stats.escapeFailures++;}stats.failedTicks=(stats.failedTicks||0)+1;return false;}
   stats.escapes++;stats.last={at:now,from:{x:p.x,y:p.y,z:p.z},exit:{x:exit.x,y:exit.y,z:exit.z}};
  }
  const dx=exit.x-p.x,dz=exit.z-p.z,l=Math.hypot(dx,dz);

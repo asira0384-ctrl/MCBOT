@@ -350,7 +350,13 @@ class CrystalCombat{
   this.state=crystal?'Jetpack: 自分のCrystalを起爆':'Jetpack: 自分のCrystal受信待ち';return true;
  }
 
- plan(enemy){const b=this.bot,p=enemy.position.floored(),eye=b.entity.position.offset(0,1.62,0),now=Date.now();
+ // v0.3.37: plan() runs from canPiston() on every runtime tick; since
+ // 0.3.36 it evaluates all four sides with ray checks. Reuse the result for
+ // the same target cell, own position and world revision for 150 ms.
+ plan(enemy){const b=this.bot,now=Date.now(),key=[String(enemy.id),...['x','y','z'].map(k=>Math.floor(enemy.position[k])),...['x','y','z'].map(k=>Math.round(b.entity.position[k]*4)),b.worldGeneration,b.worldMirror?.revision,b.inventoryRevision,this.paBadSpots?.size||0].join('|');
+  const c=this.paPlanCache;if(c&&c.key===key&&now-c.at<150){this.paPlanCacheHits=(this.paPlanCacheHits||0)+1;return c.plan;}
+  const plan=this.planUncached(enemy);this.paPlanCache={key,at:now,plan};return plan;}
+ planUncached(enemy){const b=this.bot,p=enemy.position.floored(),eye=b.entity.position.offset(0,1.62,0),now=Date.now();
   // v0.3.36: all four sides are evaluated and the best one is used (the
   // first valid side in a fixed order was used before). Every side's
   // rejection is kept for Debug, and a spot whose piston came back with the

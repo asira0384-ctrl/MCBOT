@@ -202,6 +202,8 @@ async function runScenario(name,o={}){
   },10);
   t.after(()=>clearInterval(digPoll));
  }
+ if(o.foreignHurtMs){const tick=()=>{const now=Date.now();{server.enemyHurtAt=now;stats.foreignHurts=(stats.foreignHurts||0)+1;laterOrdered(()=>c.emit('entity_event',{runtime_entity_id:enemy.id,event_id:'hurt_animation',data:0}));}
+   const h=setTimeout(tick,o.foreignHurtMs*(.5+Math.random()));jobs.push(h);};jobs.push(setTimeout(tick,o.foreignHurtMs));}
  const start=Date.now(),cpu0=process.cpuUsage();
  r.config.crystalaura=!o.caOff;r.wakeCombat();
  const trace=[];
@@ -224,14 +226,14 @@ async function runScenario(name,o={}){
  const result={scenario:name,seconds:+elapsed.toFixed(1),latencyMs:latency,
   placeSent:stats.placeSent,placeAccepted:stats.placeOk,placeRejected:stats.placeRejected,
   breakSent:stats.breakSent,breakAccepted:stats.breakOk,breakIgnored:stats.breakIgnored,blindIdAttacks:stats.predictedBlind,
-  removed:stats.removed,digs:stats.digs,chainLinks:stats.links,kaSent:stats.kaSent,kaHit:stats.kaHit,kaWastedInIframe:stats.kaIframe,explosionHurts:stats.explosionHurts||0,
+  removed:stats.removed,digs:stats.digs,chainLinks:stats.links,kaSent:stats.kaSent,kaHit:stats.kaHit,kaWastedInIframe:stats.kaIframe,explosionHurts:stats.explosionHurts||0,foreignHurts:stats.foreignHurts||0,
   cpuPercent:+((cpu.user+cpu.system)/10/(elapsed*1000)).toFixed(1),
   crystalsPerSecond:+(stats.removed/elapsed).toFixed(2),
   placeSuccessRate:stats.placeSent?+(stats.placeOk/stats.placeSent).toFixed(3):null,
   breakSuccessRate:stats.breakSent?+(stats.breakOk/stats.breakSent).toFixed(3):null,
   spawnToRemoveMs:{p50:pct(.5),p95:pct(.95)},maxGapMs:maxGap,stallsOver1s:stalls,badAngle:stats.badAngle,
   timing:Object.fromEntries(Object.entries(obs.timing||{}).map(([k,v])=>[k,+(v.averageMs||0).toFixed(2)])),
-  kaIframe:r.kaIframe?{margin:r.kaIframe.margin,skips:r.kaIframe.skips,ignored:r.kaIframe.ignored,confirmed:r.kaIframe.confirmed,inflight:r.kaIframe.inflight}:null,
+  hurtSources:r.crystals.obs.hurtSources||null,blastHurtRate:r.crystals.obs.blastHurtRate??null,kaIframe:r.kaIframe?{confirmMs:Math.round(r.kaIframe.confirmMs||0),doomed:r.kaIframe.doomed||0,foreign:r.kaIframe.foreignHurts||0,margin:r.kaIframe.margin,skips:r.kaIframe.skips,ignored:r.kaIframe.ignored,confirmed:r.kaIframe.confirmed,inflight:r.kaIframe.inflight}:null,
   highPlacements:stats.highPlacements||0,maxAboveGround:stats.maxAboveGround??null,
   linkedGroupDetonations:r.crystals.chain?.groupDetonations||0,
   featureErrors:Object.keys(r.featureErrors||{}),notices:[...new Set(notices)].slice(0,6),
@@ -256,6 +258,11 @@ const scenarios={
  // KA alone (CrystalAura off) on the same link, to separate KA's own losses
  // from contention with CrystalAura.
  'ka-only-field':{ka:true,caOff:true,latency:120,jitter:15,hurtDelay:80},
+ // Another source hurts the target (a stronger hit or explosion, so it
+ // lands even inside the invulnerability window) (field Debug 2026-12-19 11:49: hurt
+ // notifications 14-66 ms after our sends were taken as KA confirmations).
+ 'ka-only-foreign':{ka:true,caOff:true,latency:120,jitter:15,hurtDelay:80,foreignHurtMs:1500},
+ 'ka-field-foreign':{ka:true,latency:120,jitter:15,hurtDelay:80,explosionIframe:true,foreignHurtMs:1500},
  'ka-only-explosions':{ka:true,caOff:true,latency:120,jitter:15,hurtDelay:80,explosionIframe:true},
  // Jumping target: placements must stay relative to the ground it lands on.
  'jumping-target':{jump:true},

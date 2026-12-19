@@ -48,6 +48,12 @@ const scenarios={
  // Speed + rollback: the server corrects the bot back 0.4 blocks once every
  // 2 s while it chases a far target. Measures the time spent slowed down.
  'speed-rollback':{ticks:240,sword:true,enemy:[[13.5,64,.5]],config:{killaura:true,chaseSpeed:.27},rollbackEvery:40},
+ // Field 2026-12-19 11:49: the target strafes around the bot's hole at 3-7
+ // blocks with AutoHole/WallHold and CrystalAura on (owner switches 116 -> 348).
+ 'hole-strafe':{ticks:400,hole:true,enemy:[[4.5,64,.5],[3.5,64,3.5],[.5,64,4.5],[-3.5,64,3.5],[-5.5,64,.5],[-3.5,64,-3.5],[.5,64,-6.5],[3.5,64,-3.5]],moveEvery:25,config:{crystalaura:true},settings:{AutoHole:{enabled:true,HoleLock:true},WallHold:{enabled:true,Offset:.17}}},
+ // Server re-sends our own position (move_player reset, distance 0) in bursts
+ // of 7 every 2 s while we chase: these are not rollbacks.
+ 'zero-resets':{ticks:240,sword:true,enemy:[[13.5,64,.5]],config:{killaura:true},zeroResetsEvery:40},
  // Static target diagonally away: straightness of the chase path.
  'chase-shallow':{ticks:160,sword:true,enemy:[[13.5,64,5.5]],config:{killaura:true}},
  // Target on an unreachable pillar while it shuffles: no route exists.
@@ -100,6 +106,7 @@ function run(name,o,t){
  const positions=[],reasons={};let headingChanges=0,maxYawStep=0,prevYaw=b.entity.yaw,heldTicks=0,slowTicks=0;
  for(let i=0;i<o.ticks;i++){
   if(o.moveEvery&&i%o.moveEvery===0){const s=o.enemy[(i/o.moveEvery)%o.enemy.length];enemy.position=new Vec3(...s);}
+  if(o.zeroResetsEvery&&i>0&&i%o.zeroResetsEvery<7){const q=b.entity.position;c.emit('move_player',{runtime_id:BigInt(b._runtimeEntityId??1),position:{x:q.x,y:q.y+1.62,z:q.z},pitch:0,yaw:0,head_yaw:0,mode:'reset',on_ground:true,ridden_runtime_id:0n,tick:BigInt(i+1)});corrections++;}
   if(o.rollbackEvery&&i>0&&i%o.rollbackEvery===0){const q=b.entity.position;c.emit('correct_player_move_prediction',{prediction_type:0,position:{x:q.x-.4,y:q.y+1.62,z:q.z},delta:{x:0,y:0,z:0},on_ground:true,tick:BigInt(i+1)});corrections++;}
   if(r.travel.recovery&&r.travel.recovery.until>Date.now())slowTicks++;
   if(o.spawnBlock&&i===o.spawnBlock.tick)solid.add(k(...o.spawnBlock.cell));
@@ -108,7 +115,7 @@ function run(name,o,t){
   if(o.lease==='inventory'){const inv=i%30<8;b.manualInventoryBusy=inv;b.pendingStackRequest=inv?{id:-(i+1),at:Date.now()}:null;}
   const before=b.entity.position.clone();
   lastDriver=null;
-  r.motionTick();
+  r.motionTick();r.applyInputSprint?.();
   t.mock.timers.tick(50);
   if(lastDriver){if(owner&&lastDriver!==owner)switches++;owner=lastDriver;}
   const p=b.entity.position;
@@ -245,7 +252,7 @@ async function runEscape(name,o,t){
  const ticks=600;
  for(let i=0;i<ticks;i++){
   if(o.lease)b.actionHandBusy=i%5!==4&&Date.now()-(r.travel.handWantedAt||0)>=400&&r.travel.escaping?.phase!=='digging'?{kind:'crystal',at:Date.now()}:null;
-  r.motionTick();
+  r.motionTick();r.applyInputSprint?.();
   if(!recovering){recovering=true;Promise.resolve(r.travel.recoverCollision?.(new AbortController().signal)).catch(e=>errors.push(e.message)).finally(()=>{recovering=false;});}
   t.mock.timers.tick(50);for(let j=0;j<3;j++)await new Promise(res=>setImmediate(res));
   if(movedAt==null&&b.entity.position.distanceTo(start)>2)movedAt=(i+1)*50;
