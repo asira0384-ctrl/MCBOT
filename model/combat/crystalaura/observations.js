@@ -21,6 +21,7 @@ class Observations{
   this.correction=p=>{
    if(!p.position)return;
    const {x,y,z}=p.position;
+   if(!p.layer)require('./constraints').invalidate(this.b,p.position);
    for(const row of this.pending)if(row.kind==='place'&&row.base===[x,y,z].join(',')){
      row.baseEcho={at:Date.now(),runtime:p.block_runtime_id};
    }
@@ -85,6 +86,7 @@ class Observations{
     this.health.set(id,{value,at:Date.now()});
   };
   this.clear=()=>{
+    this.ca.caDiagnostics=null;this.ca.lastDispatch=null;
     this.lastHurt.clear();this.lastBlast?.clear();this.blasts?.clear();this.hurtSource?.clear();
     this.blastHurtRate=0;this.ca.runtime.kaIframe=null;this.ca.runtime.postMelee=null;
     this.ca.failedBases?.clear();this.ca.misses?.clear();this.ca.predictState={enabled:false,windows:0,matched:0,missed:0};
@@ -135,6 +137,9 @@ class Observations{
  prune(now){
   this.pending=this.pending.filter(r=>{
    if(!r.expired&&now>=r.until){r.expired=true;this.stats[r.kind].expired++;
+    if(['place','break'].includes(r.kind))require('./constraints').note(this.ca,r.kind,
+      r.kind==='break'?'removal_unconfirmed':r.baseEcho&&r.baseEcho.runtime!==r.blockRuntime?'base_changed_without_spawn':
+      r.slotEcho&&r.slotEcho.count<r.count?'stock_changed_without_spawn':'spawn_unconfirmed');
     if(r.kind==='place')require('./safety').wallOutcome(this.b,r,false);
     push(this.history,{...r,reason:r.baseEcho&&r.baseEcho.runtime!==r.blockRuntime?'base_changed_without_spawn':
         r.slotEcho&&r.slotEcho.count<r.count?'stock_changed_without_spawn':'no_matching_notification',elapsedMs:now-r.at},32);}
@@ -148,6 +153,7 @@ class Observations{
     r.count=this.b.items[r.slot]?.count;
     const pos=this.b.entity?.position;
     if(pos&&r.point)r.distance=Math.hypot(r.point[0]-pos.x,r.point[1]-pos.y-1.62,r.point[2]-pos.z);
+    if(pos&&r.point&&this.b.blockAt)r.reach=require('./constraints').measure(this.b,r.point);
     const window=this.ca.predictWindow?.();
     if(window)r.prediction={after:window.after,count:window.count};
     const maxPrediction=!this.ca.predictWindow&&Math.trunc(Math.max(0,Math.min(10,this.ca.runtime.config.crystalPredict||0)));
@@ -172,10 +178,12 @@ class Observations{
   this.pending.splice(i,1);
   const s=this.stats[row.kind],ms=Math.max(0,now-row.at);
   s.observed++;s.totalMs+=ms;push(s.events,now,128);
+  if(row.kind==='ka')push(this.kaLatencies??=[],ms,128);
   if(row.expired)s.late++;
   if(row.kind==='place')require('./safety').wallOutcome(this.b,row,true);
   if(row.kind==='place'&&Number.isFinite(row.distance)){
    this.observedMax??={};
+   if(row.reach)for(const [field,n] of Object.entries(row.reach))if(Number.isFinite(n)&&n>(this.observedMax[field]?.max||0))this.observedMax[field]={max:n,at:now};
    if(row.distance>(this.observedMax.place?.max||0))this.observedMax.place={max:row.distance,measure:'eye_to_top_center',at:now};
   }
   if(row.kind==='break'){
@@ -289,7 +297,7 @@ class Observations{
   return {counters,noticeExpired:this.noticeExpired||0,prediction:{...this.ca.predictState,removals:this.extra.predictedRemovals||0},
    rotationSkipped:this.extra.rotationSkipped,lastWait:this.lastWait,waiting:this.waitReasons,noticeAgeMs:this.lastNotice==null?null:performance.now()-this.lastNotice,lastRotation:this.lastRotation,lastMeleeLook:this.lastMeleeLook,damageWindows:this.samples,damageAccuracy:this.damageSummary(),effectiveRanges,pipeline:this.ca.pipeline.snapshot(),blocked:this.blocked,timing:this.timing,pending:this.pending.slice(-8),history:this.history.slice(-24),
    confirmationWindowMs:this.timeout(),proof:'actor_added/removal, hurt and paired removals are observations, not kill or damage attribution',
-   config:Object.fromEntries(Object.entries(this.ca.runtime.config).filter(([k])=>/^(chain|crystal|maxMyChain|rotate|killaura|range|attackDelay|blockReach|chase|attackAll)/.test(k)))};
+   config:Object.fromEntries(Object.entries(this.ca.runtime.config).filter(([k])=>/^(chain|crystal|maxMyChain|rotate|killaura|range|kaCps|attackDelay|blockReach|chase|attackAll)/.test(k)))};
  }
 }
 module.exports={Observations};

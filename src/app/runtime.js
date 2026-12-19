@@ -50,6 +50,7 @@ const defaults = {
   crystalSync: 'Off',
   crystalPostDelay: 2,
   attackDelay: 75,
+  kaCps: 0,
   crystalPlaceDelay: 50,
   crystalBreakDelay: 25,
   attackAll: false,
@@ -103,7 +104,10 @@ class Runtime {
       worker.state.tacticsRevision = 37;
     }
     if ((worker.state.tacticsRevision || 0) < 38) {
-      this.config.attackDelay = Math.min(75, this.config.attackDelay);
+      // Config may have been imported while the worker was offline, before
+      // the initial migration. Preserve an explicit interval, including zero.
+      if (!Number.isFinite(this.config.attackDelay) || this.config.attackDelay < 0 ||
+          this.config.attackDelay > 1000) this.config.attackDelay = defaults.attackDelay;
       this.config.crystalPlaceDelay = Math.min(50, this.config.crystalPlaceDelay);
       this.config.crystalBreakDelay = Math.min(25, this.config.crystalBreakDelay);
       this.config.noSlow = true;

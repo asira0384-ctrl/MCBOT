@@ -199,6 +199,7 @@ async function selfAnvil(r,signal){
     temporary=[];
     for(const position of steps){
      await b.place(position,b.find(name),signal,{timeout:1400,beforeSend:guard});
+     require('../crystalaura/constraints').mark(b,position,'self_anvil_support');
      temporary.push(position);(r.selfAnvilStats??={placed:0,failed:0,supportPlaced:0}).supportPlaced++;
      if(settings['Reuse Support']===false)(r.anvilSupport??=[]).push({position,center:p,stateId:b.blockAt(position)?.stateId,generation:b.worldGeneration,dimension:b.dimensionId});
     }
@@ -208,6 +209,7 @@ async function selfAnvil(r,signal){
   }
   r.selfAnvilLast={id,at:Date.now()};
   await b.place(q,b.find(item.name),signal,{timeout:Math.max(1000,(b.rttMs||150)*4),beforeSend:guard,confirmPlacement:()=>column.some(pos=>selfDefense.isAnvil(b.blockAt(pos)))});
+  for(const cell of column)if(selfDefense.isAnvil(b.blockAt(cell)))require('../crystalaura/constraints').mark(b,cell,'self_anvil');
   r.ownAnvil={cell:p,dimension:b.dimensionId,generation:b.worldGeneration,phase:selfDefense.isAnvil(b.blockAt(p))?'landed':'awaiting_fall'};
   r.selfAnvilLast.pendingUntil=Date.now()+Math.max(300,(b.rttMs||100)*3);
   (r.selfAnvilStats??={placed:0,failed:0,supportPlaced:0}).placed++;

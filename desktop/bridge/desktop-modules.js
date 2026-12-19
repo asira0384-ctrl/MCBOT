@@ -39,8 +39,9 @@ const runtimeFields={'Reach':['range',2,6],'Attack Delay':['attackDelay',0,1000]
 const allowedRuntime={KillAura:['Reach','Attack Delay'],CrystalAura:['Reach','Place Delay','Break Delay','PlaceRange','BreakRange'],PistonCrystal:['Reach'],AntiCrystal:['Depth'],Velocity:['Horizontal','Vertical']};
 
 catalog.CrystalAura.settings.push(E('Swap','Silent',['Silent','Switch']));
-catalog.KillAura.settings.push(E('CrystalSync','Off',['Off','PostPlace']),R('PostDelay',2,0,1000));
-allowedRuntime.KillAura.push('CrystalSync','PostDelay');
+catalog.KillAura.settings.push(R('CPS',0,0,20),E('CrystalSync','Off',['Off','PostPlace']),R('PostDelay',2,0,1000));
+runtimeFields.CPS=['kaCps',0,20];
+allowedRuntime.KillAura.push('CPS','CrystalSync','PostDelay');
 runtimeFields.CrystalSync=['crystalSync'];runtimeFields.PostDelay=['crystalPostDelay'];
 const chainFields={SelfDamage:'crystalSelfDamage',WallPlace:'crystalWallPlace',Pipeline:'crystalPipeline',Swap:'crystalSwap',"Chain": "chain", "ChainRange": "chainRange", "ChainTriggerRange": "chainTriggerRange", "MaxMyChainDamage": "maxMyChainDamage", "ChainFastPlace": "chainFastPlace", "ChainKAFirst": "chainKAFirst", "Instant Replace": "crystalInstantReplace"};
 catalog.CrystalAura.settings.push(...[["SelfDamage","range",160,0,160,0.1],["WallPlace","checkbox",true],["Pipeline","range",1,1,8,1],["Chain", "checkbox", false], ["ChainRange", "range", 3.07, 1, 6, 0.01], ["ChainTriggerRange", "range", 3.74, 1, 6, 0.01], ["MaxMyChainDamage", "range", 14, 0, 160, 0.1], ["ChainFastPlace", "checkbox", true], ["ChainKAFirst", "checkbox", true], ["Instant Replace", "checkbox", true]]);
@@ -121,7 +122,7 @@ function snapshot(m){return [...m.names.keys()].map(id=>{const s=m.store.bot(id)
  values.AutoTPA=s.desktopSettings?.AutoTPA||{Target:''};values.ChatQueue={'Send Interval':s.desktopChatQueue?.interval||5,Maximum:s.desktopChatQueue?.maximum||6};
  values.Jetpack={Speed:cfg.jetpackSpeed??1.4,'Minimum Health':cfg.jetpackHealth??12,Rotate:s.desktopSettings?.Jetpack?.Rotate!==false};
  for(const n of ['KillAura','CrystalAura','PistonCrystal'])values[n].Targets=cfg.attackAll?'All Players':'Enemies';for(const n of ['KillAura','CrystalAura','PistonCrystal']){values[n].Rotate=cfg[n==='KillAura'?'rotateKA':n==='CrystalAura'?'rotateCA':'rotatePA']!==false;values[n]['Rotation Delay']=cfg[n==='KillAura'?'rotateDelayKA':n==='CrystalAura'?'rotateDelayCA':'rotateDelayPA']??0;}const live=w?.runtime?.config;
- const combatEffective=live?Object.fromEntries(['crystalPlaceRange','crystalBreakRange','blockReach','crystalPipeline','rotateDelayCA','crystalSync','crystalPostDelay','chainRange','chainTriggerRange','maxMyChainDamage','crystalSelfDamage','crystalWallPlace'].map(k=>[k,live[k]??(k==='crystalBreakRange'?live.blockReach:undefined)])):null;
+ const combatEffective=live?Object.fromEntries(['kaCps','attackDelay','crystalPlaceRange','crystalBreakRange','blockReach','crystalPipeline','rotateDelayCA','crystalSync','crystalPostDelay','chainRange','chainTriggerRange','maxMyChainDamage','crystalSelfDamage','crystalWallPlace'].map(k=>[k,live[k]??(k==='crystalBreakRange'?live.blockReach:undefined)])):null;
  return {id,states,values,combatEffective};});}
 async function apply(web,session,d){
  if(typeof d.module!=='string'||!Object.hasOwn(catalog,d.module)||!(typeof d.enabled==='boolean'||d.enabled===null))throw fail('Specify a module and its ON/OFF state');

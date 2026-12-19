@@ -1,5 +1,4 @@
 'use strict';
-const {air} = require('../../../src/shared/util');
 const {rayClear,facePoint} = require('../../../src/shared/geometry');
 const {lineOfSight} = require('../../../src/bedrock/actors');
 const {eligible,friend,explosionDamage} = require('../targeting/tactics');
@@ -29,20 +28,8 @@ const canHit = (b,c,p) => p.distanceTo(b.entity.position)<=(c.crystalBreakRange?
 function raisedPayload(enemy,point,enemyHole){
   return !enemyHole&&point.y>=enemy.position.y+1.5;
 }
-function placementReason(b,c,q,actors){
-  const base=b.blockAt(q),p=center(q);
-  if(!baseName(base))return 'base_changed';
-  if(!air(b.blockAt(q.offset(0,1,0)))||!air(b.blockAt(q.offset(0,2,0))))return 'blocked_space';
-  if(!b.reach(base,c.crystalPlaceRange))return 'place_range';
-  if(actors.some(a=>crystal(a)&&Math.abs(a.position.x-p.x)<2&&Math.abs(a.position.y-p.y)<2&&
-      Math.abs(a.position.z-p.z)<2))return 'crystal_overlap';
-  if(actors.some(a=>Math.abs(a.position.x-p.x)<.8&&Math.abs(a.position.z-p.z)<.8&&
-    a.position.y<p.y+2&&a.position.y+1.8>p.y))return 'actor_collision';
-  const face=safety.faceStatus(b,c,base);
-  if(face!=='clear'&&face!=='covered')return face;
-  return null;
-}
-const vacant=(...args)=>!placementReason(...args);
+const checks=require('./constraints');
+const placementReason=checks.testBase;
 function linked(b,c,u,v) {
   const d=u.distanceTo(v);
   return d>=1 && d<=c.chainRange && rayClear(b,aim(u),aim(v));
@@ -144,6 +131,7 @@ class Chain {
   evaluate(trigger,payload,ctx) {
     const {c,enemy,actors,hole,stock}=ctx,b=this.b,u=trigger.point,v=payload?.point;
     const reject=reason=>{
+      if(!payload)checks.note(this.ca,trigger.actor?'break':'place',reason,u);
       if(ctx.reasons){
         ctx.reasons[reason]=(ctx.reasons[reason]||0)+1;
         if(payload)trigger.pairs[key(v)]=reason;
@@ -259,16 +247,17 @@ class Chain {
     const ctx=this.context(enemy,now),{actors,c,stock,allies,future}=ctx,b=this.b;
     const me=b.entity.position, nodes=[],raw=[],excluded=[];
     ctx.reasons={};
-    const exclude=(p,reason)=>{
+    const exclude=(p,reason,stage='place')=>{
+      checks.note(this.ca,stage,reason,p);
       ctx.reasons[reason]=(ctx.reasons[reason]||0)+1;
       if(excluded.length<32)excluded.push({point:p,reason});
     };
     for(const actor of actors){
       if(!crystal(actor)||String(actor.id)===this.ca.boost?.crystalId)continue;
       const point=actor.position;
-      if(point.distanceTo(enemy.position)>4&&point.distanceTo(me)>c.chainTriggerRange){exclude(point,'unrelated_live_crystal');continue;}
-      if(this.ca.pipeline.reserved(this,point)){exclude(point,'reserved');continue;}
-      const why=this.restriction(point,ctx,true);if(why){exclude(point,why);continue;}
+      if(point.distanceTo(enemy.position)>4&&point.distanceTo(me)>c.chainTriggerRange){exclude(point,'unrelated_live_crystal','break');continue;}
+      if(this.ca.pipeline.reserved(this,point)){exclude(point,'reserved','break');continue;}
+      const why=this.restriction(point,ctx,true);if(why){exclude(point,why,'break');continue;}
       nodes.push({point,actor,hit:canHit(b,c,point)});
     }
     if(stock&&me.distanceTo(enemy.position)<=4+Math.max(c.crystalBreakRange??5,c.chainTriggerRange+c.chainRange))for(const q of this.bases(enemy,c,now)){
@@ -277,8 +266,7 @@ class Chain {
       if(!c.chain&&dist>(c.crystalBreakRange??c.blockReach??5)){exclude(point,'break_range');continue;}
       if(this.ca.pipeline.reserved(this,point)){exclude(point,'reserved');continue;}
       const why=this.restriction(point,ctx,true);if(why){exclude(point,why);continue;}
-      if(actors.some(a=>crystal(a)&&Math.abs(a.position.x-point.x)<2&&Math.abs(a.position.y-point.y)<2&&
-          Math.abs(a.position.z-point.z)<2)){exclude(point,'crystal_overlap');continue;}
+
       if(dist>(c.crystalBreakRange??c.blockReach??5)&&this.ca.pipeline.pauseRemote>now){exclude(point,'remote_backoff');continue;}
       if(this.ca.failedBases.get(key(q))>now){exclude(point,'base_cooldown');continue;}
       if(this.sent.has(key(q))){exclude(point,'pending_spawn');continue;}
@@ -338,8 +326,11 @@ class Chain {
     // rewarded adding a second crystal even for negligible extra damage.
     const decision=selectPlan(direct,pair,enemy);
     best=decision.plan;
+    const reason=c.chain?decision.reason:(best?'chain_disabled':'no_direct_plan');
+    checks.note(this.ca,'decisions',reason);
+    if(best)best.reason=reason;
     const targetHole=ctx.targetHole;
-    this.debug={decision:decision.reason,removal:this.debug.removal,phase:best?'planned':'no_viable_plan',candidates:nodes.length,
+    this.debug={decision:reason,removal:this.debug.removal,phase:best?'planned':'no_viable_plan',candidates:nodes.length,
       holes:{own:shape(b,me.floored()),target:shape(b,enemy.position.floored())},
       reasons:ctx.reasons,excluded,details:nodes.slice(0,24).map(n=>({
         point:n.point,range:n.range,actor:n.actor?String(n.actor.id):null,damage:n.damage,self:n.self,
@@ -364,7 +355,13 @@ class Chain {
     if(plan.linkedGroup?.length)ctx.allowGroups=true;
     const update=node=>{
       const actor=match(ctx.actors,node.point);
-      if(!actor&&(node.actor||!node.q||!vacant(b,ctx.c,node.q,ctx.actors)))return;
+      if(!actor){
+        const why=node.actor?'entity_removed':!node.q?'missing_base':placementReason(b,ctx.c,node.q,ctx.actors);
+        if(why){
+          checks.note(this.ca,node.actor?'break':'place',why,node.point);
+          return null;
+        }
+      }
       const point=actor?.position||node.point;
       if(actor&&String(actor.id)===this.ca.boost?.crystalId)return;
       return this.score({...node,point,actor,hit:canHit(b,ctx.c,point)},enemy,ctx.future,ctx.allies);
@@ -479,16 +476,23 @@ class Chain {
         if(!this.live(enemy,signal))break;
         await ca.rotate(b,node.point,false,false,signal,require('./combat').blockBox(node.q));
         const current=this.live(enemy,signal),base=b.blockAt(node.q);
-        if(!current||!this.refresh(plan,current,Date.now())||!baseName(base)||
-          !valid(b,lease)||!ca.lookGuard(node.point,'chain_place')||
-          ca.failedBases.get(key(node.q))>Date.now()||
-          !vacant(b,{...defaults,...c},node.q,this.actors()))break;
+        const reason=!current?'target_changed':placementReason(b,{...defaults,...c},node.q,this.actors())||
+          (!this.refresh(plan,current,Date.now())?this.refreshFail:
+           !valid(b,lease)?'stack_changed':!ca.lookGuard(node.point,'chain_place')?'rotation_changed':
+           ca.failedBases.get(key(node.q))>Date.now()?'base_cooldown':null);
+        if(reason){
+          checks.note(ca,'place',reason,node.point);
+          ca.stopReason=reason;this.plan=null;this.cache=null;this.miss=null;break;
+        }
         if(!safety.directSafe(ca,plan.trigger.point,'chain_dispatch',plan.payload?.point)){
           ca.stopReason='self_damage';this.plan=null;break;
         }
         const at=Date.now(),id=key(node.q);
         const source=b.items[lease.crystalSlot];
-        if(!dispatch(b,base,this.retiring?[...this.retiring]:undefined))break;
+        if(!dispatch(b,base,this.retiring?[...this.retiring]:undefined)){
+          ca.stopReason=ca.obs.blocked||'dispatch_not_sent';checks.note(ca,'place',ca.stopReason,node.point);this.plan=null;break;
+        }
+        ca.lastDispatch={at:Date.now(),action:'place',mode:plan.kind,reason:plan.reason,position:node.point};
         // Only a refreshed server stack can fund an early repeat. A
         // spawn proves placement but not the remaining local item count.
         plan.source=source;
@@ -548,18 +552,24 @@ class Chain {
     try{
       restoreSword(this.r,enemy);
       const exposed=safety.visiblePoint(b,plan.trigger.point);
-      if(!exposed){ca.stopReason='attack_occluded';return false;}
+      if(!exposed){ca.stopReason='attack_occluded';checks.note(ca,'break',ca.stopReason,plan.trigger.point);this.plan=null;return false;}
       const box=lineOfSight(b,plan.trigger.point.offset(0,.08,0))?require('./combat').crystalBox(plan.trigger.point):null;
       await ca.rotate(b,exposed,false,false,signal,box);
       const current=this.live(enemy,signal);
-      if(!current||!this.refresh(plan,current,Date.now())||plan.missing)return false;
+      if(!current||!this.refresh(plan,current,Date.now())||plan.missing){
+        ca.stopReason=!current?'target_changed':this.refreshFail||'awaiting_spawn';
+        checks.note(ca,'break',ca.stopReason,plan.trigger.point);this.plan=null;return false;
+      }
       const a=plan.trigger.actor;
       if(!safety.directSafe(ca,plan.trigger.point,'chain_attack',plan.payload?.point)){
         ca.stopReason='self_damage';this.plan=null;return false;
       }
       const queued=performance.now();
-      if(!a||b.actors.get(String(a.id))!==a||!crystal(a)||!lineOfSight(b,exposed)||!ca.lookGuard(exposed,'chain_break')||
-         b.actionHandBusy!==lease||b.attack(a)===false)return false;
+      const failure=!a||b.actors.get(String(a.id))!==a||!crystal(a)?'entity_removed':
+        !lineOfSight(b,exposed)?'attack_occluded':!ca.lookGuard(exposed,'chain_break')?'rotation_changed':
+        b.actionHandBusy!==lease?'hand_changed':b.attack(a)===false?'attack_not_sent':null;
+      if(failure){checks.note(ca,'break',failure,plan.trigger.point);ca.stopReason=failure;this.plan=null;return false;}
+      ca.lastDispatch={at:Date.now(),action:'break',mode:plan.kind,reason:plan.reason,position:a.position};
       ca.obs.time('breakQueue',queued);
       const ids=[String(a.id)];
       if(plan.payload)ids.push(String(plan.payload.actor.id));

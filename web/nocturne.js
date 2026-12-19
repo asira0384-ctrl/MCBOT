@@ -4,7 +4,7 @@ const remoteCatalog={"KillAura": {"group": "Combat", "cmd": "killaura", "key": "
 remoteCatalog.CrystalAura.settings.push(...[["SelfDamage","range",160,0,160,0.1],["WallPlace","checkbox",true],["Pipeline","range",1,1,8,1],["Chain", "checkbox", false], ["ChainRange", "range", 3.07, 1, 6, 0.01], ["ChainTriggerRange", "range", 3.74, 1, 6, 0.01], ["MaxMyChainDamage", "range", 14, 0, 160, 0.1], ["ChainFastPlace", "checkbox", true], ["ChainKAFirst", "checkbox", true]]);
 remoteCatalog.CrystalAura.settings.push(['Swap','select','Silent',['Silent','Switch']],
  ['PlaceRange','range',8,2,8,.1],['BreakRange','range',5,2,6,.1]);
-remoteCatalog.KillAura.settings.push(['CrystalSync','select','Off',['Off','PostPlace']],['PostDelay','range',2,0,1000,1]);
+remoteCatalog.KillAura.settings.push(['CPS','range',0,0,20,1],['CrystalSync','select','Off',['Off','PostPlace']],['PostDelay','range',2,0,1000,1]);
 for(const n of ['KillAura','CrystalAura']){
  remoteCatalog[n].settings.push(['Targets','select','Enemies',['Enemies','All Players']],['Rotation Delay','range',0,0,500,5]);
 }
@@ -18,7 +18,7 @@ const defs={
 ClickGUI:[R('Scale',100,60,150),R('Opacity',77,0,100),R('Panel Blur',4,0,24),R('Background Blur',0,0,24),R('Background Dim',15,0,80),R('Row Height',25,20,38),R('Animation Speed',1,.2,3,.1),C('Accent','#c393f4'),C('Panel Color','#161520'),C('On Fill','#8c5abf'),C('Off Fill','#161520'),C('On Text','#ffffff'),C('Off Text','#dbd5e4'),B('Shader Mode',true),E('Shader Style','Galaxy',modes),E('Shader Target','Both',['Border','Fill','Both','Active Rows']),R('Shader Speed',1,.2,4,.1),R('Shader Opacity',22,0,80),R('Shader Glow',10,0,30),C('Shader Color','#ad75f5')],
 ToggleSound:[E('Mode','click',Object.keys(soundBank)),R('Volume',45,0,100)],
 Snow:[R('Density',65,0,160),R('Fall Speed',1,.2,3,.1)],
-KillAura:[R('Reach',4.5,1,6,.1),E('Priority','Distance',['Distance','Health']),R('CPS',12,1,20),B('Ignore Friends',true),B('Ignore Bots',true),B('Rotate',true)],
+KillAura:[R('Reach',4.5,1,6,.1),E('Priority','Distance',['Distance','Health']),R('CPS',0,0,20),B('Ignore Friends',true),B('Ignore Bots',true),B('Rotate',true)],
 CrystalAura:[R('Range',5,1,7,.1),R('Break Delay',.1,0,1,.05),R('Place Delay',.1,0,1,.05),R('Place Range',4.5,1,6,.1),R('Min Damage',4,0,20),R('Max Self Damage',8,0,20),B('AutoPlace',true)],
 PistonCrystal:[R('Range',4.5,1,6,.1),R('Delay',.2,0,2,.05),B('Rotate',true)],
 AntiCrystal:[R('Range',5.5,1,6,.1),R('Delay',.05,0,1,.05)],
@@ -300,7 +300,7 @@ for(const [label,value] of Object.entries(applied)){
 Object.assign(S.val,applied);for(let[k,v]of Object.entries(data.positions||{}))if(panels.some(x=>x[0]===k)&&Array.isArray(v)&&v.length===2&&v.every(x=>Number.isFinite(x)&&x>=0))S.pos[k]=v;for(let[k,v]of Object.entries(data.hud||{}))if(k.endsWith('HUD')&&Array.isArray(v)&&v.length===2&&v.every(x=>Number.isFinite(x)&&x>=0))S.hudPos[k]=v;for(let m of localModules)if(typeof data.localEnabled?.[m]==='boolean')S.on[m]=data.localEnabled[m];saved();appearance();layout();paint();renderHUD();status('プレビュー中。まだ未反映です。「選択Botに適用・照合」を押してください');return applied}
 async function readConfig(file){if(!file||file.size>1048576)throw Error('1MB以下の設定JSONを指定してください');return importConfig(JSON.parse(await file.text()))}
 function verifyCombatSettings(rows,ids,wanted){
- const keys={CrystalAura:{PlaceRange:'crystalPlaceRange',BreakRange:'crystalBreakRange','Block Reach':'blockReach',Pipeline:'crystalPipeline','Rotation Delay':'rotateDelayCA',ChainRange:'chainRange',ChainTriggerRange:'chainTriggerRange',SelfDamage:'crystalSelfDamage',WallPlace:'crystalWallPlace',MaxMyChainDamage:'maxMyChainDamage'},KillAura:{CrystalSync:'crystalSync',PostDelay:'crystalPostDelay'}};
+ const keys={CrystalAura:{PlaceRange:'crystalPlaceRange',BreakRange:'crystalBreakRange','Block Reach':'blockReach',Pipeline:'crystalPipeline','Rotation Delay':'rotateDelayCA',ChainRange:'chainRange',ChainTriggerRange:'chainTriggerRange',SelfDamage:'crystalSelfDamage',WallPlace:'crystalWallPlace',MaxMyChainDamage:'maxMyChainDamage'},KillAura:{CPS:'kaCps','Attack Delay':'attackDelay',CrystalSync:'crystalSync',PostDelay:'crystalPostDelay'}};
  const same=(x,y)=>x===y||typeof x==='number'&&typeof y==='number'&&Math.abs(x-y)<1e-6;
  const errors=[];let active=0;
  for(const id of ids){

@@ -236,7 +236,7 @@ class SelfDefense{
     const q=result.position,id=key(q),actual=b.blockAt(q)?.name;
     if(actual==='obsidian'){
      this.retry.delete(id);
-     if(result.ok)this.walls.push({x:q.x,y:q.y,z:q.z});
+     if(result.ok){this.walls.push({x:q.x,y:q.y,z:q.z});require('../crystalaura/constraints').mark(b,q,'feettrap');}
      return {position:q,ok:true,actual};
     }
     const misses=(this.retry.get(id)?.misses||0)+1;

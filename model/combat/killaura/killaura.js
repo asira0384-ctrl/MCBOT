@@ -5,6 +5,25 @@ const {
 } = require('../../../src/bedrock/actors');
 // Methods use Runtime as `this`; lifecycle and scheduling stay in runtime.js.
 module.exports = {
+  meleeInterval(){
+    const cps=this.config.kaCps;
+    return Number.isFinite(cps)&&cps>0?Math.ceil(1000/Math.min(20,Math.max(1,cps))):(this.config.attackDelay??100);
+  },
+  meleeReport(){
+    const s=this.kaCadence||{},obs=this.crystals?.obs,ka=obs?.stats?.ka;
+    const summary=xs=>{
+      if(!xs?.length)return {samples:0};
+      const sorted=xs.slice().sort((a,b)=>a-b);
+      return {samples:xs.length,lastMs:xs.at(-1),meanMs:xs.reduce((a,b)=>a+b,0)/xs.length,
+        medianMs:sorted[xs.length>>1],p95Ms:sorted[Math.ceil(xs.length*.95)-1]};
+    };
+    return {configuredCps:this.config.kaCps??0,mode:this.config.kaCps>0?'cps':'legacy_delay',
+      configuredDelayMs:this.config.attackDelay,minimumIntervalMs:this.meleeInterval(),
+      checks:summary(s.checks),sendIntervals:summary(s.gaps),sameTargetIntervals:summary(s.same),
+      requestsLastSecond:ka?.requestTimes.filter(t=>t>Date.now()-1000).length??0,
+      hurtNoticeLatency:summary(obs?.kaLatencies),waitChecks:s.waits,lastGate:s.gate,
+      lastSentAt:s.sentAt||null,proof:'Hurt matched by time and target. Includes network and server processing. Attribution uncertain.'};
+  },
   meleeDistance(enemy){
     const eye=this.bot.entity.position.offset(0,1.62,0), feet=enemy.position;
     const half=(enemy.width>0?enemy.width:.6)/2,height=enemy.height>0?enemy.height:1.8;
@@ -37,11 +56,23 @@ module.exports = {
     return task;
   },
   async performMelee(enemy, signal) {
-    const start=performance.now();
+    const start=performance.now(),s=this.kaCadence??={checks:[],gaps:[],same:[],waits:{}};
+    if(s.at!=null){s.checks.push(start-s.at);if(s.checks.length>128)s.checks.shift();}
+    s.at=start;
     try {return await this.runMelee(enemy,signal);}
     catch(e){this.meleeState=e.rotation||e.code||'attack_error';throw e;}
     finally{
       this.crystals?.obs?.time?.('meleeInternal',start);
+      if(this.lastAttack!==s.sentAt&&this.lastAttack){
+        if(s.sentAt){
+          s.gaps.push(this.lastAttack-s.sentAt);if(s.gaps.length>128)s.gaps.shift();
+          if(s.id===String(enemy.id)){s.same.push(s.gaps.at(-1));if(s.same.length>128)s.same.shift();}
+        }
+        s.id=String(enemy.id);s.sentAt=this.lastAttack;
+      }else{
+        const reason=this.meleeState||'unknown';
+        s.waits[reason]=(s.waits[reason]||0)+1;
+      }
       const history=this.kaHistory??=[];
       if(history.at(-1)?.state!==this.meleeState){
         history.push({at:Date.now(),state:this.meleeState,ms:+(performance.now()-start).toFixed(2)});
@@ -68,7 +99,12 @@ module.exports = {
       this.meleeState = '壁で遮られています';
       return false;
     }
-    if (Date.now() - this.lastAttack < (this.config.attackDelay ?? 100)) {this.meleeState='attack_delay';return false;}
+    const remaining=this.meleeInterval()-(Date.now()-this.lastAttack);
+    if (remaining>0) {
+      this.meleeState=this.config.kaCps>0?'cps_limit':'attack_delay';
+      if(this.kaCadence)this.kaCadence.gate={at:Date.now(),reason:this.meleeState,remainingMs:remaining};
+      return false;
+    }
     // Invulnerability window: after a server-confirmed hit the target ignores
     // equal-damage hits for 10 ticks (500 ms). Sending into that window was
     // ~87% of KA traffic in the field Debug (expired / no_matching_notification)
@@ -155,6 +191,9 @@ module.exports = {
       // A hit still in flight: a second send before its hurt notification lands
       // inside the same invulnerability window on the server.
       const inflight = Math.min(900, Math.max(rtt + 80, (st.confirmMs || 0) * 1.25 + 40));
+      if(this.kaCadence)this.kaCadence.gate={at:now,estimatedResponseMs:rtt,
+        inflightRemainingMs:q.length?Math.max(0,inflight-now+q.at(-1).at):0,
+        hurtRemainingMs:hurt?Math.max(0,hurt+wait-now):0};
       if (q.length && now - q[q.length - 1].at < inflight) {
         st.inflight = (st.inflight || 0) + 1;
         this.meleeState = '攻撃の確認待ち（無敵時間対策）';
@@ -170,10 +209,23 @@ module.exports = {
       // deals more than a sword hit, so a hit inside it is ignored and only
       // takes the hand from CrystalAura.
       const blast = this.crystals?.obs?.lastBlast?.get(id);
-      const blastTrust = this.crystals?.obs?.blastHurtRate ?? 0;
-      if (blast && !blast.judged && blastTrust >= .3 && !(hurt > blast.at) && (blast.enemy == null || blast.enemy >= 4) && now - blast.at < 500 + st.margin) {
-        st.blastWaits = (st.blastWaits || 0) + 1;
-        this.meleeState = 'CA爆発の無敵時間を待機';
+      // A blast fired before the prior hurt window ended cannot explain
+      // a new window. Do not extend the gate for each CA request. After
+      // observing blast damage, allow one bounded wait for an actual hurt
+      // notice. An unanswered request must release the sword even if CA
+      // keeps firing, until another hurt is observed.
+      const blastTrust=this.crystals?.obs?.blastHurtRate??0;
+      const hurtSend=ours&&st.sentAt&&st.sentAt<=hurt?st.sentAt:hurt-Math.max(ref,rtt);
+      const plausible=blast&&!blast.judged&&hurt&&blast.at>hurt&&blast.at>=hurtSend+460;
+      const observedBlast=srcNow?.source==='blast'||blastTrust>=.15;
+      if(st.blastGate?.hurt!==hurt)st.blastGate=null;
+      if(plausible&&observedBlast&&!st.blastGate){
+        st.blastGate={hurt,at:blast.at,until:blast.at+Math.min(500,Math.max(rtt,ref)+120)};
+      }
+      if(st.blastGate&&now<st.blastGate.until&&this.config.crystalaura){
+        st.blastWaits=(st.blastWaits||0)+1;
+        if(this.kaCadence)this.kaCadence.gate={at:now,reason:'blast_notice',remainingMs:st.blastGate.until-now};
+        this.meleeState='CA爆発の無敵時間を待機';
         return false;
       }
       st.pending = { id, sinceHurt: hurt ? now - hurt : Infinity, sinceBlast: blast ? now - blast.at : Infinity };
@@ -227,6 +279,7 @@ module.exports = {
           this.meleeState='rotation_mismatch';return false;
         }
       }
+      if(Date.now()-this.lastAttack<this.meleeInterval()){this.meleeState='interval_changed';return false;}
       if (b.attack(current) === false) {this.meleeState='send_failed';return false;}
       { const t2 = Date.now(), a = .2; timing.samples++; timing.equipMs = timing.equipMs * (1 - a) + (t1 - t0) * a; timing.rotateMs = timing.rotateMs * (1 - a) + (t2 - t1) * a; timing.totalMs = timing.totalMs * (1 - a) + (t2 - t0) * a; timing.maxTotalMs = Math.max(timing.maxTotalMs, t2 - t0); if (this.lastAttack) timing.intervalMs = timing.intervalMs ? timing.intervalMs * .8 + (t2 - this.lastAttack) * .2 : t2 - this.lastAttack; }
       const receipt=this.crystals?.obs?.send('ka',{id:String(current.id),slot:b.quickBarSlot});
