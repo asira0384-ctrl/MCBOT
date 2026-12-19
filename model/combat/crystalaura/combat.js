@@ -347,6 +347,12 @@ class CrystalCombat{
    if(!base||!['obsidian','bedrock'].includes(base.name)||!air(b.blockAt(base.position.offset(0,1,0)))||!air(b.blockAt(base.position.offset(0,2,0)))||!(solid(support)||pedestal)||!(air(b.blockAt(pistonPos))||['piston','sticky_piston'].includes(b.blockAt(pistonPos)?.name))||!b.reach(support)||!b.reach(base)||!b.reach({position:pistonPos}))continue;
    if(pedestal&&!placementSupport(b,pistonPos.offset(0,-1,0)))continue;
    const existing=b.blockAt(pistonPos),facing=x===1?4:x===-1?5:z===1?2:3;
+   // v0.3.34: within one block horizontally, Nukkit/Bedrock servers turn a
+   // placed piston UP when the eye is more than 2 blocks above it and DOWN
+   // when the block is above the eye, whatever the look direction. Such a
+   // piston was then dug and placed again in the same spot (or the facing
+   // mode was "learned" wrongly). Skip those spots.
+   if(air(existing)){const own=b.entity.position,eyeY=own.y+1.62;if(Math.abs(Math.floor(own.x)-pistonPos.x)<=1&&Math.abs(Math.floor(own.z)-pistonPos.z)<=1&&(eyeY-pistonPos.y>2||pistonPos.y-eyeY>0))continue;}
    if(['piston','sticky_piston'].includes(existing?.name)&&pistonDirection(b,existing)!==facing)continue;
    if(air(b.blockAt(pistonPos))&&!placementSupport(b,pistonPos,pedestal?[pistonPos.offset(0,-1,0)]:[]))continue;
    // A piston between us and the base makes the next crystal click impossible.
@@ -392,6 +398,7 @@ class CrystalCombat{
   const block=b.blockAt(p.pistonPos),facing=pistonDirection(b,block);p.receivedFacing=Number.isFinite(facing)?facing:null;
   if(!Number.isFinite(facing)&&['piston','sticky_piston'].includes(block?.name)){this.state='PA: 向きの確定待ち';this.paRetryAt=Date.now()+150;this.record('pa_direction_unknown',{properties:block.properties||{},wanted:p.facing});return false;}
   if(!['piston','sticky_piston'].includes(block?.name)||Number.isFinite(facing)&&facing!==p.facing){this.paRetryAt=Date.now()+600;p.error='ピストンが敵を向いていません';const opposite={2:3,3:2,4:5,5:4};
+   if([0,1].includes(facing))this.record('pa_vertical_piston',{wanted:p.facing,received:facing,eyeY:+(b.entity.position.y+1.62).toFixed(2),pistonY:p.pistonPos.y});
    if(p.ownedPiston&&!p.learnedFacing&&facing===opposite[p.facing]){p.learnedFacing=true;b.pistonFacingMode=b.pistonFacingMode==='look'?'opposite':'look';const w=this.runtime.worker;if(w){w.state.pistonFacingMode=b.pistonFacingMode;this.runtime.manager.store?.save();}this.record('pa_orientation_learned',{wanted:p.facing,received:facing,mode:b.pistonFacingMode});}
    if(p.ownedPiston&&b.tool()&&!p.power&&['piston','sticky_piston'].includes(block?.name)){await b.dig(block,signal,undefined,{timeout:2500});this.piston=null;this.state='PA: 自分の逆向きピストンを回収して配置を再試行';return false;}if(p.ownedPiston&&!b.tool()){this.record('pa_stopped',{stage:p.stage,reason:'回収用ピッケル不足'});this.piston=null;}this.state='PA: ピストンが敵を向いていません。回収用ピッケルが必要です';return false;}
   delete p.error;const actualPower=b.blockAt(p.powerPos);

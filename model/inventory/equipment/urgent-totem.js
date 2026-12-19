@@ -25,7 +25,11 @@ class UrgentTotem {
       unconfirmedPops:0, history:[], failures:{}, packetsPerSecond:0};
     this.sent = [];
     this.samples = [];
-    this.uncertain = new Set();
+    // slot -> {until, spent, after, before}. v0.3.34: a Set without expiry; on
+    // the field server the source slot echo never came, so every totem slot
+    // used once stayed "unconfirmed" and the offhand stayed empty with three
+    // totems left (Debug 2026-12-19: awaitingSource [31,32,33], totemStock 0).
+    this.uncertain = new Map();
     this.onChange = update => {
       if (update && (update.window === 0 || update.window === 'inventory' || update.type === 'inventory')) {
         if (update.full) this.uncertain.clear();
@@ -71,6 +75,28 @@ class UrgentTotem {
     this.pulse.unref();
   }
 
+  // A legacy transaction is applied atomically: once the offhand shows the
+  // item we moved, the source slot holds what we sent for it. Wait for the
+  // server's own echo first; if none arrives within ~2.5 RTT, apply it
+  // locally. An unconfirmed (failed) source is released without changes:
+  // if it is stale, the server rejects the next use and corrects the slot.
+  markUncertain(op, spent) {
+    this.uncertain.set(op.slot, {until: now() + Math.max(500, 2.5 * (this.bot.rttMs || 150)), spent,
+      after: op.sourceAfter ?? null, before: op.sourceBefore ?? null});
+  }
+  expireUncertain() {
+    const b = this.bot, time = now();
+    for (const [slot, u] of this.uncertain) {
+      if (time < u.until) continue;
+      this.uncertain.delete(slot);
+      this.state.uncertainExpired = (this.state.uncertainExpired || 0) + 1;
+      if (u.spent && u.before && b.items?.[slot] && b.items[slot].network_id === u.before.network_id && b.items[slot].count === u.before.count) {
+        b.items[slot] = u.after ? structuredClone(u.after) : null;
+        this.state.sourceAppliedLocally = (this.state.sourceAppliedLocally || 0) + 1;
+      }
+      this.stock = null;
+    }
+  }
   reserved(slot) {
     return this.active?.slot === slot || this.uncertain.has(slot);
   }
@@ -107,7 +133,7 @@ class UrgentTotem {
     if (!sourceUpdated) {
       // A legacy equipment echo can precede its inventory echo by several ticks.
       // Never spend that same source twice or locally manufacture an empty slot.
-      this.uncertain.add(op.slot);
+      this.markUncertain(op, true);
       this.scheduleSync();
     }
     op.emptyMs = elapsed(op.emptyAt, op.confirmedAt);
@@ -143,6 +169,7 @@ class UrgentTotem {
     const state = this.state;
     const time = now();
     this.sent = this.sent.filter(at => time - at < 1000);
+    if (this.uncertain.size) this.expireUncertain();
     const current = kind(b.name(b.offhand?.[0]));
     if (!b.offhand?.[0]) this.emptyAt ??= time;
     else if (!this.active) this.emptyAt = null;
@@ -165,7 +192,7 @@ class UrgentTotem {
       delay:Math.min(1000, Math.max(0, Number(config.offhandInterval) || 0)),
       totemStock:total, packetsPerSecond:this.sent.length, eating:b.handUse?.kind === 'food',
       shieldSwapOverride:override || false, inventoryQueue:b.inventoryQueue?.length || 0,
-      awaitingSource:[...this.uncertain], emptySince:this.emptyAt ?? null
+      awaitingSource:[...this.uncertain.keys()], emptySince:this.emptyAt ?? null
     });
     const candidates = stock.filter(i => kind(i.name) === desired &&
       (desired !== 'Shield' || !b.damage || b.damage(i.raw) < 333));
@@ -250,7 +277,8 @@ class UrgentTotem {
       this.direct = state.mode === 'Packet';
       if (!this.direct) b.urgentOffhandPending = true;
       const op = this.active = state.active = {
-        slot:source.slot, desired:state.desired, startAt, queueMs, openMs:elapsed(openingAt,now()), mode:state.mode, popAt:this.popAt ?? null,
+        slot:source.slot, sourceBefore:b.items?.[source.slot] ? structuredClone(b.items[source.slot]) : null,
+        sourceAfter:b.offhand?.[0] ? structuredClone(b.offhand[0]) : null, desired:state.desired, startAt, queueMs, openMs:elapsed(openingAt,now()), mode:state.mode, popAt:this.popAt ?? null,
         emptyAt:this.emptyAt ?? null, eating:state.eating, sentAt:null, responseAt:null, confirmedAt:null
       };
       state.phase = 'sent';
@@ -301,7 +329,7 @@ class UrgentTotem {
     op.reason = reason;
     if (op.sentAt && error.inventoryUnconfirmed) this.late = op;
     if (op.sentAt && (op.consumed || error.inventoryUnconfirmed) && kind(b.name(b.items[op.slot])) === op.desired) {
-      this.uncertain.add(op.slot);
+      this.markUncertain(op, false);
       this.scheduleSync();
     }
     state.failures[reason] = (state.failures[reason] || 0) + 1;

@@ -32,11 +32,16 @@ class ShieldSwap{
  desired(){
   if(!this.enabled||!this.bot.entity||!this.bot.connected||this.bot.dead)return null;
   const b=this.bot,cfg=this.settings, p=this.runtime.selfDefense.pose().floored();
-  const hard=block=>block?.solid&&['obsidian','bedrock'].includes(block.name);
+  // Same blast-proof set as the hole check (crying obsidian used to pass
+  // protectedHole but fail here, so such holes never counted as safe).
+  const hard=block=>block?.solid&&['obsidian','bedrock','crying_obsidian'].includes(block.name);
   const inHole=protectedHole(b,p,{anvil:true})&&hard(b.blockAt(p.offset(0,-1,0)))&&
    [[1,0],[-1,0],[0,1],[0,-1]].every(([x,z])=>hard(b.blockAt(p.offset(x,0,z))));
   const rear=this.runtime.selfDefense.rear;
-  const yaw=b.entity.yaw||0, dx=Math.sin(yaw), dz=-Math.cos(yaw);
+  // "Behind" is the side away from the current target; the camera often faces
+  // a crystal or a block for CA/FeetTrap, which used to rotate the wall check.
+  const enemy=this.runtime.target?.position,away=enemy?{x:p.x+.5-enemy.x,z:p.z+.5-enemy.z}:null;
+  const yaw=b.entity.yaw||0, dx=away&&Math.hypot(away.x,away.z)>.1?away.x:Math.sin(yaw), dz=away&&Math.hypot(away.x,away.z)>.1?away.z:-Math.cos(yaw);
   const rearBlock=rear?.center.equals(p)?rear.positions[0]:
    p.offset(Math.abs(dx)>Math.abs(dz)?Math.sign(dx):0,1,Math.abs(dx)>Math.abs(dz)?0:Math.sign(dz));
   const backWall=hard(b.blockAt(rearBlock))&&hard(b.blockAt(rearBlock.offset(0,-1,0)));

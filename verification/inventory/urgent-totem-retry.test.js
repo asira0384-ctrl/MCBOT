@@ -24,9 +24,10 @@ test('empty offhand retries a rejected inventory change without another pop', as
  };
  const feature = new UrgentTotem({ bot, config: { autototem: true }, worker: {} });
  t.after(() => feature.destroy());
- const first = once(bot, 'handAvailable');
+ // v0.3.34: the controller no longer emits 'handAvailable' after a failure
+ // (Packet mode does not own the main hand); wait for the first attempt.
  feature.request();
- await first;
+ for (let i = 0; i < 50 && attempts < 1; i++) await new Promise(resolve => setTimeout(resolve, 10));
  assert.equal(attempts, 1);
  const timer = setTimeout(() => finish(), 600);
  try { await done; } finally { clearTimeout(timer); }

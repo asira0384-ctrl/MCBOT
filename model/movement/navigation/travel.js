@@ -52,7 +52,14 @@ class Travel{
     const near=this.correctionSpots.filter(c=>c.position.distanceTo(here)<=1.5).length;
     this.correctionSpots.push({at:now,position:here.clone()});
     const step=this.lastStep;
-    if(near>=1&&step&&now-step.at<3000&&step.dimension===this.bot.dimensionId){this.failedStep(step.from,step.to,'同じ区間で位置補正が繰り返されたため回避',15000);stats.correctionAvoided++;this.lastStep=null;}
+    if(near>=1&&step&&now-step.at<3000&&step.dimension===this.bot.dimensionId){
+     this.failedStep(step.from,step.to,'同じ区間で位置補正が繰り返されたため回避',15000);stats.correctionAvoided++;this.lastStep=null;
+     // v0.3.34: steps are merged into straight segments, so the rejected
+     // edge may span many cells. Avoid the cell the body was entering when
+     // the server corrected it (first cell ahead along the attempted line).
+     const target=step.to.offset(.5,0,.5),dx=target.x-here.x,dz=target.z-here.z,l=Math.hypot(dx,dz);
+     if(l>.05){const own=here.floored();for(const d of [.35,.7,1.05]){const c=new Vec3(Math.floor(here.x+dx/l*d),own.y,Math.floor(here.z+dz/l*d));if(!c.equals(own)){(this.avoidCells??=new Map()).set(`${this.bot.dimensionId}:${c.x},${c.y},${c.z}`,now+15000);this.lastAvoidCell={...c,at:now};break;}}}
+    }
    }
   }
   if(this.elytra)require('../../world/survey/elytra').finish(this,'位置補正を受信');
@@ -169,6 +176,8 @@ class Travel{
      else f.emptyPlans=0;}
   }
   while(f.path?.length&&(f.path[0].action==='swim'?Math.hypot(pose.x-f.path[0].position.x-.5,pose.z-f.path[0].position.z-.5)<.35:pose.distanceTo(f.path[0].position.offset(.5,0,.5))<.3))f.path.shift();
+  if(f.path?.length&&f.path.slice(0,3).some(step=>this.avoidCell(step.position))){f.path=null;f.plannedAt=0;b.clearControlStates();b.desiredMoveWorld=null;this.recordMovement('wait','pending_placement',destination);return false;}
+  this.shortcut(pose,f.path);
   const gap=kind==='chase'&&Date.now()>=(this.blockFlightUntil||0)?this.gapGoal(destination):null;if(gap&&(!f.path?.length||f.path.length>pose.distanceTo(gap)*1.8)){this.flight={goal:gap,gap:true,combat:true,landing:true,expires:Date.now()+4000};this.waiting='約4ブロック以内の隙間を低速GLIDEで追尾';return true;}
   const next=f.path?.[0];if(next){const point=next.position.offset(.5,0,.5),remaining=pose.distanceTo(point);if(!f.progress||f.progress.key!==require('../../../src/shared/util').key(next.position)||remaining<f.progress.remaining-.06){f.progress={key:require('../../../src/shared/util').key(next.position),remaining,at:Date.now(),origin:pose.floored()};}else if(b.entity.onGround!==false&&Date.now()-f.progress.at>1600){this.failedStep(f.progress.origin,next.position,'追従中の段差・障害物で進めないため迂回');(this.stats||{}).stuck++;f.path=null;f.plannedAt=0;f.progress=null;this.bot.clearControlStates();this.recordMovement('replan','waypoint_stalled',point);return false;}}if(!next||next.action==='scaffold'){b.clearControlStates();b.desiredMoveSpeed=undefined;b.desiredMoveWorld=null;this.waiting='移動経路を再確認中';
    const floor=b.blockAt(pose.offset(0,-.1,0));
@@ -176,9 +185,36 @@ class Travel{
    this.recordMovement('wait',reason,destination);return false;}
   // Turning or changing hands does not cancel a world-space walking direction.
   this.lastStep={from:pose.floored(),to:next.position.clone(),at:Date.now(),dimension:b.dimensionId};
-  const point=next.position.offset(.5,0,.5),direction=point.minus(pose),length=Math.hypot(direction.x,direction.z)||1;b.desiredMoveWorld={x:direction.x/length,z:direction.z/length};if(!b.actionHandBusy&&!this.runtime.paOwnsHand?.())b.lookAt(point.offset(0,1.62,0),false);b.setControlState('forward',true);b.setControlState('jump',require('./navigation').water(b.blockAt(pose.offset(0,1.62,0)))||(['jump','shore'].includes(next.action)&&point.y-pose.y>.1&&point.y-pose.y<=1.05));b.setControlState('sprint',false);b.desiredMoveSpeed=this.movementSpeed(speed)>0?Math.min(this.movementSpeed(speed),Math.hypot(point.x-pose.x,point.z-pose.z)):undefined;
+  const point=next.position.offset(.5,0,.5),direction=point.minus(pose),length=Math.hypot(direction.x,direction.z)||1;b.desiredMoveWorld={x:direction.x/length,z:direction.z/length};this.moveLook(point.offset(0,1.62,0));b.setControlState('forward',true);b.setControlState('jump',require('./navigation').water(b.blockAt(pose.offset(0,1.62,0)))||(['jump','shore'].includes(next.action)&&point.y-pose.y>.1&&point.y-pose.y<=1.05));b.setControlState('sprint',false);b.desiredMoveSpeed=this.movementSpeed(speed)>0?Math.min(this.movementSpeed(speed),Math.hypot(point.x-pose.x,point.z-pose.z)):undefined;
   this.recordMovement('moving',next.action,point);
   this.waiting=kind==='chase'?`敵を追尾中${speed?' / 速度'+speed:''}`:'徒歩移動中';return true;
+ }
+ // v0.3.34: steer to the farthest upcoming path cell reachable in a straight
+ // line (see navigation.straightWalk) instead of every 4-connected grid cell.
+ // Skipped cells are removed from the path; only plain walk steps on the
+ // current level are merged, so jumps, drops, digging, swimming and
+ // scaffolding still happen at their own cells.
+ shortcut(pose,path,max=16){
+  const kind=path?.[0]?.action;if(kind!=='walk'&&kind!=='swim')return 0;
+  const nav=require('./navigation'),memo=new Map(),level=Math.floor(pose.y+1e-3),liquid=kind==='swim';let best=-1;
+  for(let i=0;i<Math.min(path.length,max);i++){
+   const step=path[i];if(step.action!==kind||step.position.y!==level)break;
+   if(this.edgeBlocked(i?path[i-1].position:pose.floored(),step.position))break;
+   if(nav.straightWalk(this.bot,pose,step.position,{memo,liquid,avoid:(x,y,z)=>this.avoidCell({x,y,z}),edge:(a,c)=>(this.failedEdges?.get(this.edgeKey(a,c))||0)>Date.now()}))best=i;
+  }
+  if(best>0){path.splice(0,best);(this.stats??={}).shortcuts=(this.stats.shortcuts||0)+1;this.stats.cellsMerged=(this.stats.cellsMerged||0)+best;}
+  return Math.max(0,best);
+ }
+ // Movement-only look: turn at most 30 degrees per call so walking never snaps
+ // the camera. The walking direction is world-space (desiredMoveWorld), so a
+ // camera that is still turning does not bend the path. Combat looks are
+ // separate (rotation commit) and are never rate-limited here.
+ moveLook(point,maxDeg=30){
+  const b=this.bot;if(b.actionHandBusy||b.handUse||this.runtime.paOwnsHand?.()||!b.entity)return;
+  const yaw=b.entity.yaw,pitch=b.entity.pitch;b.lookAt(point,false);
+  let d=b.entity.yaw-yaw;while(d>Math.PI)d-=2*Math.PI;while(d<-Math.PI)d+=2*Math.PI;
+  const max=maxDeg*Math.PI/180;
+  if(Math.abs(d)>max&&typeof b.look==='function'){b.look(yaw+Math.sign(d)*max,pitch+Math.max(-max,Math.min(max,b.entity.pitch-pitch)),false);}
  }
  stopFollowing(){this.circleSearch?.abort();this.circleSearch=null;this.following=null;this.bot.desiredMoveSpeed=undefined;this.bot.desiredMoveWorld=null;for(const key of ['forward','back','left','right','jump','sprint'])this.bot.setControlState(key,false);}
  failedStep(from,to,reason,ttl=6000){this.failedEdges??=new Map();for(const [k,t]of this.failedEdges)if(t<=Date.now())this.failedEdges.delete(k);this.failedEdges.set(this.edgeKey(from,to),Date.now()+ttl);this.groundPlan=null;this.lastPathFailure={at:Date.now(),from:{...from},to:{...to},reason};this.bot.worldMirror?.request(to.x>>4,to.z>>4,to.y>>4,(to.y+1.8)>>4,{force:true});}
@@ -189,7 +225,14 @@ class Travel{
    const inside=p=>w.inArea(p.offset(0,w.state.floor+1-p.y,0));
    if(inside(from)&&!inside(to))return true;
   }
-  return (this.failedEdges?.get(this.edgeKey(from,to))||0)>Date.now();}
+  return (this.failedEdges?.get(this.edgeKey(from,to))||0)>Date.now()||this.avoidCell(to);}
+ avoidCell(c){
+  // Cells with our own placement still awaiting confirmation are treated as
+  // solid: walking into them made the confirmed block land inside the body.
+  const pending=this.bot.pendingPlacementCells;
+  if(pending?.size){const x=Math.floor(c.x),y=Math.floor(c.y),z=Math.floor(c.z),d=this.bot.dimensionId,now=Date.now();
+   for(const yy of [y,y+1]){const k=`${d}:${x},${yy},${z}`,until=pending.get(k);if(until){if(until>now)return true;pending.delete(k);}}}
+  if(!this.avoidCells?.size)return false;const k=`${this.bot.dimensionId}:${Math.floor(c.x)},${Math.floor(c.y)},${Math.floor(c.z)}`,until=this.avoidCells.get(k);if(!until)return false;if(until<=Date.now()){this.avoidCells.delete(k);return false;}return true;}
  movementSpeed(speed){if(this.recovery?.until>Date.now())return Math.min(speed||.21,this.recovery.speed);return speed;}
  dropLimit(){const n=Number(this.runtime.worker.state.maxDrop??64);return Number.isInteger(n)?Math.max(0,Math.min(384,n)):64;}
  lavaAllowed(){const w=this.runtime.worker;return !(w.running||w.cleanupRequested)&&this.runtime.config.lavaWalk!==false&&((this.bot.effects?.get(12)?.expires||0)>Date.now()+8000||!!this.bot.find?.('enchanted_golden_apple'));}
@@ -221,23 +264,35 @@ class Travel{
    const ready=gap?forward>=.09&&forward<.77:distance<=1.08&&delta.y>.12&&delta.y<=1.05;
    jumping=grounded&&ready&&(b._jumpCooldown||0)<=0;
   }
+  // In water any step that ends higher needs the swim-up / water-exit impulse;
+  // a plain 'walk' planned from the surface cell used to press against the
+  // bank from the bottom for 1.8 s until the step timed out.
+  if(!jumping&&delta.y>.12&&(require('./navigation').water(b.blockAt(p))||require('./navigation').water(b.blockAt(p.offset(0,.9,0)))))jumping=true;
   this.following={kind:positioning?'position-step':'walk-step',destination:goal.clone(),stopRadius:.16,speed:undefined,path:null};
   const dash=this.runtime.worker.running&&this.runtime.worker.state.nukeDash!==false&&['walk','jump','jump-gap'].includes(walking.action)&&distance>.42&&!b.handUse&&!b.entity.isInWater;
-  b.desiredMoveWorld=distance>.04?{x:delta.x/distance,z:delta.z/distance}:null;b.desiredMoveSpeed=Math.min(this.movementSpeed(gap||dash?.27:.21),distance);b.setControlState('sneak',false);
+  b.desiredMoveWorld=distance>.04?{x:delta.x/distance,z:delta.z/distance}:null;b.desiredMoveSpeed=walking.passThrough?this.movementSpeed(dash?.27:.21):Math.min(this.movementSpeed(gap||dash?.27:.21),distance);b.setControlState('sneak',false);
   const paused=Date.now()<(this.runtime.speedBlockedUntil||0);if(paused)walking.progressAt=Date.now();b.setControlState('forward',distance>.06&&!paused);b.setControlState('jump',jumping&&!paused);b.setControlState('sprint',dash&&!paused);
-  if(!b.actionHandBusy&&!b.handUse)b.lookAt(goal.offset(0,1.62,0),false);
+  this.moveLook(goal.offset(0,1.62,0));
   const score=distance+Math.abs(delta.y);if(walking.best===undefined||score<walking.best-.04){walking.best=score;walking.progressAt=Date.now();}
   return true;
  }
- async moveStep(goal,action,signal,until){
-  const b=this.bot,walking=this.walking={goal,action,origin:b.entity.position.floored(),dimension:b.dimensionId,at:Date.now(),progressAt:Date.now()};const drive=()=>this.driveStep(walking);
+ async moveStep(goal,action,signal,until,{passThrough=false}={}){
+  const b=this.bot,walking=this.walking={goal,action,passThrough,origin:b.entity.position.floored(),dimension:b.dimensionId,at:Date.now(),progressAt:Date.now()};const drive=()=>this.driveStep(walking);
   try{drive();b.on('physicsTick',drive);await b.waitUntil(()=>{
    const airborne=['drop','jump-gap','jump'].includes(action)&&b.entity.onGround===false;
    if(!airborne&&until?.())return true;if(walking.error)throw Object.assign(Error(walking.error),{code:'PATH_WAIT'});
    if(b.dimensionId!==walking.dimension)throw Object.assign(Error('移動中に世界が変わりました'),{code:'PATH_WAIT'});
-   if(!airborne&&Math.hypot(b.entity.position.x-goal.x,b.entity.position.z-goal.z)<.22&&Math.abs(b.entity.position.y-goal.y)<.25)return true;
+   if(!airborne&&Math.hypot(b.entity.position.x-goal.x,b.entity.position.z-goal.z)<(passThrough?.45:.22)&&Math.abs(b.entity.position.y-goal.y)<.25)return true;
    if(Date.now()-walking.progressAt>1800)throw Object.assign(Error('経路で進めません。障害物と採掘位置を再探索します'),{code:'PATH_WAIT'});return false;
-  },Math.max(5000,Math.min(15000,3000+Math.max(0,walking.origin.y-goal.y)*80)),signal);}catch(e){if(!signal?.aborted&&b.connected&&!b.dead&&b.dimensionId===walking.dimension)e.code='PATH_WAIT';this.groundPlan=null;if(b.dimensionId===walking.dimension){if(e.code==='PATH_WAIT'&&!signal?.aborted){this.failedEdges??=new Map();for(const [k,until]of this.failedEdges)if(until<=Date.now())this.failedEdges.delete(k);this.failedEdges.set(this.edgeKey(walking.origin,goal.floored()),Date.now()+8000);if(this.following)this.following.plannedAt=0;b.worldMirror?.request(goal.x>>4,goal.z>>4,goal.y>>4,(goal.y+1.8)>>4,{force:true});this.lastPathFailure={at:Date.now(),from:{...walking.origin},to:{...goal},reason:e.message};}throw e;}}finally{b.removeListener('physicsTick',drive);if(this.walking===walking){this.walking=null;this.stopFollowing();}}
+  },Math.max(5000,Math.min(15000,3000+Math.max(0,walking.origin.y-goal.y)*80)),signal);}catch(e){if(!signal?.aborted&&b.connected&&!b.dead&&b.dimensionId===walking.dimension)e.code='PATH_WAIT';this.groundPlan=null;if(b.dimensionId===walking.dimension){if(e.code==='PATH_WAIT'&&!signal?.aborted){this.failedEdges??=new Map();for(const [k,until]of this.failedEdges)if(until<=Date.now())this.failedEdges.delete(k);this.failedEdges.set(this.edgeKey(walking.origin,goal.floored()),Date.now()+8000);
+     // A merged straight segment spans several cells: also block the first grid
+     // edge from where the body stopped toward the segment goal, so A* plans
+     // around it (the same edge a cell-by-cell walk would have failed on).
+     {const here=b.entity.position,stop=here.floored(),dx=goal.x-here.x,dz=goal.z-here.z,l=Math.hypot(dx,dz);
+      if(l>.6){const sx=Math.abs(dx)>=Math.abs(dz)?Math.sign(dx):0,sz=sx?0:Math.sign(dz),next=stop.offset(sx,0,sz);
+       if(!next.equals(goal.floored()))this.failedEdges.set(this.edgeKey(stop,next),Date.now()+8000);
+       if(!stop.equals(walking.origin)){const first=walking.origin.offset(sx,0,sz);this.failedEdges.set(this.edgeKey(walking.origin,first),Date.now()+8000);}
+       else{const first=walking.origin.offset(sx,0,sz);this.failedEdges.set(this.edgeKey(walking.origin,first),Date.now()+8000);}}}if(this.following)this.following.plannedAt=0;b.worldMirror?.request(goal.x>>4,goal.z>>4,goal.y>>4,(goal.y+1.8)>>4,{force:true});this.lastPathFailure={at:Date.now(),from:{...walking.origin},to:{...goal},reason:e.message};}throw e;}}finally{b.removeListener('physicsTick',drive);if(this.walking===walking){this.walking=null;this.stopFollowing();}}
  }
  async breakObstacle(block,signal){
   await this.bot.dig(block,signal);const w=this.runtime.worker;if(w.running&&w.inArea?.(block.position)&&!w.owned(block.position)&&require('../../world/mining/mining').wanted(w,block)){
@@ -461,6 +516,7 @@ class Travel{
    plan=this.groundPlan={signature,path,goal:destination.clone(),dimension,at:Date.now(),
     reached:path.reached,cost:path.cost,radius:path.radius,origin};
   }
+  this.shortcut(b.entity.position,plan.path);
   const path=plan.path,next=path[0];
   if(next&&this.runtime.worker.running&&state.nukeLavaMode!==false){
    const dx=next.position.x-p.floored().x,dz=next.position.z-p.floored().z;
@@ -476,8 +532,8 @@ class Travel{
   if(next&&['walk','jump','drop','jump-gap','shore'].includes(next.action)){const support=b.blockAt(next.position.offset(0,-1,0));if(!support||support.name==='unknown'||!support.solid&&!support.isLiquid){this.failedStep(p.floored(),next.position,'移動先の支持ブロックが更新されました');throw Object.assign(Error('支持ブロックを再受信して経路を確認します'),{code:'PATH_WAIT'});}}
   if(next){if(next.action==='pillar'){await this.pillar(stocked,signal);return;}if(next.action==='dig'){for(const point of [next.position.offset(0,1,0),next.position]){const block=b.blockAt(point);if(block?.solid){if(!this.canDig(block))throw Error('採掘の範囲・対象外のブロックは壊しません');await this.breakObstacle(block,signal);}}next.action='walk';return;}if(next.action==='scaffold'){const support=next.position.offset(0,-1,0);if(!solid(b.blockAt(support))){try{await this.runtime.worker.placeOwned(support,b.find(stocked.name), 'scaffold',signal,{timeout:1800,replaceLava:this.runtime.worker.running&&state.nukeLavaMode!==false});}catch(error){if(signal?.aborted)throw error;this.failedStep(p.floored(),next.position,'足場の設置を確認できません: '+error.message);error.code='PATH_WAIT';this.stopFollowing();throw error;}}next.action=next.position.y>p.y+.5?'jump':'walk';this.waiting='設置を確認・足場へ移動中';}
    if(next.action==='lava'){if(!await this.runtime.ensureLavaProtection(signal)){b.clearControlStates();this.waiting='溶岩前で耐火効果を待機';return;}const delta=next.position.offset(.5,0,.5).minus(b.entity.position),distance=Math.hypot(delta.x,delta.z)||1;b.desiredMoveWorld={x:delta.x/distance,z:delta.z/distance};b.desiredMoveSpeed=Math.min(this.runtime.config.lavaSpeed??.24,distance);b.setControlState('forward',true);b.setControlState('jump',/lava/.test(b.blockAt(b.entity.position.offset(0,1.62,0))?.name||'')||next.position.y>b.entity.position.y+.2&&!!b.blockAt(next.position.offset(0,-1,0))?.solid);this.waiting='耐火効果を確認・溶岩を移動中';await require('../../../src/shared/util').sleep(150,signal);return;}
-   if(next.action==='swim'){this.waiting='水面を泳いで移動中';b.lookAt(next.position.offset(.5,1,.5),false);b.setControlState('forward',true);b.setControlState('jump',require('./navigation').water(b.blockAt(b.entity.position.offset(0,1.62,0)))||next.position.y>b.entity.position.y+.2&&!!b.blockAt(next.position.offset(0,-1,0))?.solid);await new Promise((resolve,reject)=>{const timer=setTimeout(resolve,200);const abort=()=>{clearTimeout(timer);reject(Error('停止しました'));};signal?.addEventListener('abort',abort,{once:true});setTimeout(()=>signal?.removeEventListener('abort',abort),210);});return;}
-   this.waiting=next.action==='jump-gap'?'着地点を確認・ジャンプして隙間を渡る':next.action==='drop'?'受信済みの下段へ落下して降りる':next.action==='jump'?'段差をジャンプして移動中':'徒歩移動中';await this.moveStep(next.position.offset(.5,0,.5),next.action,signal,until);return;
+   if(next.action==='swim'){this.waiting='水面を泳いで移動中';{const d=next.position.offset(.5,0,.5).minus(b.entity.position),l=Math.hypot(d.x,d.z);b.desiredMoveWorld=l>.05?{x:d.x/l,z:d.z/l}:null;b.desiredMoveSpeed=l>.05?Math.min(.15,l):undefined;}this.moveLook(next.position.offset(.5,1,.5));b.setControlState('forward',true);b.setControlState('jump',require('./navigation').water(b.blockAt(b.entity.position.offset(0,1.62,0)))||next.position.y>b.entity.position.y+.2&&!!b.blockAt(next.position.offset(0,-1,0))?.solid);await new Promise((resolve,reject)=>{const timer=setTimeout(resolve,200);const abort=()=>{clearTimeout(timer);reject(Error('停止しました'));};signal?.addEventListener('abort',abort,{once:true});setTimeout(()=>signal?.removeEventListener('abort',abort),210);});return;}
+   this.waiting=next.action==='jump-gap'?'着地点を確認・ジャンプして隙間を渡る':next.action==='drop'?'受信済みの下段へ落下して降りる':next.action==='jump'?'段差をジャンプして移動中':'徒歩移動中';await this.moveStep(next.position.offset(.5,0,.5),next.action,signal,until,{passThrough:next.action==='walk'&&['walk','jump','drop'].includes(path[1]?.action)});return;
   }
   this.groundPlan=null;b.clearControlStates();throw Object.assign(Error('受信済み地形に目的地までつながる安全な経路がありません。周囲を再確認します'),{code:'PATH_WAIT'});
  }

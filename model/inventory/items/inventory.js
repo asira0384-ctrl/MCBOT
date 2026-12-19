@@ -25,13 +25,24 @@ const itemName=(bot,i)=>i&&i.network_id?(bot.name?.(i)||'id'+i.network_id)+'x'+i
 function describe(bot,list){return list.map(c=>c.type+'['+c.slot+'] expected='+itemName(bot,c.item)+' actual='+itemName(bot,current(bot,c))).join(' / ');}
 // Same item type and count. Ignores metadata/NBT wording differences between client and server.
 const looseSame=(a,b)=>!a?.network_id&&!b?.network_id||!!a&&!!b&&a.network_id===b.network_id&&a.count===b.count;
+// Durability lives in metadata on old codecs and in NBT "Damage" on newer
+// ones. Worn armor keeps losing durability during PvP, so the server's copy
+// rarely matches our expected item byte for byte.
+function damageOf(i){if(!i?.network_id)return 0;const n=i.extra?.nbt?.value?.Damage?.value;return Number.isFinite(n)?n:(i.metadata||0);}
+// v0.3.34: a slot proves the move when it holds the expected item; for two
+// items with the same ID and count (e.g. two netherite leggings), when its
+// durability is closer to the expected item than to the one that was there.
+// Requiring exact NBT equality made every same-name armor swap in combat run
+// into the 7 s timeout although the server had applied it.
+function slotMatches(actual,expected,before){
+ if(same(actual,expected))return true;
+ if(!looseSame(actual,expected))return false;
+ if(!looseSame(before,expected))return true;
+ const de=Math.abs(damageOf(actual)-damageOf(expected)),db=Math.abs(damageOf(actual)-damageOf(before));
+ return de<db;
+}
 function confirmedSlots(bot,list,before){
- return list.every((change,index)=>{
-  const actual=current(bot,change);
-  if(same(actual,change.item))return true;
-  // Equal IDs and counts cannot prove a swap between different variants.
-  return !looseSame(before[index],change.item)&&looseSame(actual,change.item);
- });
+ return list.every((change,index)=>slotMatches(current(bot,change),change.item,before[index]));
 }
 function trace(bot,event,detail){const rows=bot.inventoryTrace??=[];rows.push({at:new Date().toISOString().slice(11,23),event,...detail});if(rows.length>40)rows.splice(0,rows.length-40);}
 function latency(bot,ordinary=false) {
@@ -137,13 +148,23 @@ async function transact(bot,action,changes,signal,force){signal??=bot.operationS
  // the grace window therefore means "accepted". A full inventory that still shows the old
  // slots counts as a rejection and falls through to the normal timeout/fallback path.
  const localSwap=legacy&&list.length===2&&list.every(c=>c.type==='inventory');
+ // Swaps between the player's own windows (inventory, armor) are
+ // answered the same way by legacy servers: silence on success, a full
+ // inventory on rejection. They used to wait the generic 7 s.
+ // Offhand stays excluded: a Totem must never count as equipped on silence.
+ const playerSwap=legacy&&!managed&&list.length===2&&list.every(c=>['inventory','armor'].includes(c.type));
  const rtt=latency(bot,localSwap&&!needsConfirmation);
  bot.lastInventoryStage={id,started,window:type,managed,source:list[0]?.slot,target:list[1]?.slot};
- const timeoutMs=bot.inventoryTimeoutMs||(managed?Math.min(3000,Math.max(650,3*rtt+100)):bot.urgentOffhandPending?1800:localSwap?Math.min(4500,Math.max(850,3*rtt+150)):7000);
- const optimistic=!needsConfirmation&&legacy&&bot.inventoryOptimistic!==false&&!bot.urgentOffhandPending&&list.every((c,i)=>c.type==='inventory'&&(!looseSame(before[i],c.item)||same(before[i],c.item)));
- const graceMs=Math.min(Math.max(270,rtt*1.9+60),optimistic?300:Infinity,Math.floor(timeoutMs*.8));
+ const timeoutMs=bot.inventoryTimeoutMs||(managed?Math.min(3000,Math.max(650,3*rtt+100)):bot.urgentOffhandPending?1800:localSwap||playerSwap?Math.min(4500,Math.max(850,3*rtt+150)):7000);
+ // Silence may only settle moves whose result is distinguishable by item ID
+ // or count; two items with equal ID and count need a slot echo as proof.
+ const optimistic=!needsConfirmation&&legacy&&bot.inventoryOptimistic!==false&&!bot.urgentOffhandPending&&list.every((c,i)=>(c.type==='inventory'||playerSwap&&c.type==='armor')&&(!looseSame(before[i],c.item)||same(before[i],c.item)));
+ // A correction needs at least one round trip to arrive: the silence window
+ // must cover it, and snapshots younger than one round trip cannot reflect
+ // the move (they used to be read as a rejection at RTT 250 ms).
+ const graceMs=Math.min(Math.max(270,rtt*1.9+60),optimistic?Math.max(300,Math.round(rtt*1.5+60)):Infinity,Math.floor(timeoutMs*.8));
  Object.assign(bot.lastInventoryStage,{timeoutMs,graceMs,rtt});
- const settleMs=Math.min(rtt,Math.floor(graceMs/2));
+ const settleMs=Math.max(60,Math.min(Math.round(rtt*1.1),graceMs-20));
  const stats={attempts:0,refreshes:0,fullSnapshots:0};
  const sendLegacy=()=>{
   const items=list.map(c=>current(bot,c));
@@ -173,7 +194,7 @@ async function transact(bot,action,changes,signal,force){signal??=bot.operationS
      if(ms>5&&ms<2000)bot.inventoryEchoMs=ms;
      if(managed)controller.confirm(both?'both_slots':'offhand_update',both);
      done({status:'ok',request_id:id,containers:[],verifiedSnapshot:true});
-    }else if(!unchanged())partial=true;
+    }else if(list.some((c,i)=>!slotMatches(current(bot,c),before[i],c.item)))partial=true;
    };
    const popped=()=>{
     const error=Error('装備更新を受信する前に次のPopを検出しました');
@@ -187,7 +208,7 @@ async function transact(bot,action,changes,signal,force){signal??=bot.operationS
     trace(bot,'contents',{state:describe(bot,list)});
     // A full inventory that still shows the old slots, received after the server could have
     // processed the move, is an explicit rejection (not silence).
-    if(Date.now()-started>settleMs&&unchanged()&&!confirmedSlots(bot,list,before))contradicted=true;
+    if(Date.now()-started>settleMs&&list.every((c,i)=>slotMatches(current(bot,c),before[i],c.item))&&!confirmedSlots(bot,list,before))contradicted=true;
 
    };
    const onResponse=p=>{if(legacy)return;const r=p.responses?.find(r=>r.request_id===id);if(!r)return;
@@ -253,7 +274,13 @@ async function transact(bot,action,changes,signal,force){signal??=bot.operationS
     if(recovered){if(recovered.verifiedSnapshot)bot[result]={id,status:'ok',mode:type,...stats,at:Date.now(),durationMs:Date.now()-started,confirmedBy:'late_inventory_snapshot'};return recovered;}
    }
    if(!legacy&&bot.connected&&!bot.ended)try{if(managed)controller.sync();else{requestSync(bot);bot.client._tick?.();}}catch{}throw e;}
- finally{if(bot[pending]?.id===id)bot[pending]=null;bot.inventoryRevision=(bot.inventoryRevision||0)+1;bot.emit('inventorySnapshot');}
+ finally{if(bot[pending]?.id===id)bot[pending]=null;bot.inventoryRevision=(bot.inventoryRevision||0)+1;
+  // Export Debug: per-operation timing, kept as running totals plus the last 64 durations.
+  {const st=bot.inventoryStats??={ops:0,ok:0,failed:0,timeouts:0,optimistic:0,totalMs:0,maxMs:0,recent:[],byKind:{}};const ms=Date.now()-started,ok=bot[result]?.status==='ok';
+   st.ops++;ok?st.ok++:st.failed++;if(/サーバー確認がありません/.test(bot[result]?.reason||''))st.timeouts++;if(bot[result]?.confirmedBy==='no-correction')st.optimistic++;
+   st.totalMs+=ms;st.maxMs=Math.max(st.maxMs,ms);st.recent.push(ms);if(st.recent.length>64)st.recent.shift();
+   const kind=list.map(c=>c.type).join('>');const k=st.byKind[kind]??={ops:0,failed:0,totalMs:0};k.ops++;if(!ok)k.failed++;k.totalMs+=ms;}
+  bot.emit('inventorySnapshot');}
 }
 // The legacy transaction got no confirmation. Ask for a fresh full snapshot first: replaying
 // a move that already happened would undo it. Only if both slots are provably untouched,

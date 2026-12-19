@@ -20,7 +20,7 @@ const navigation=req('model/movement/navigation/navigation');
 function startRuntime(b,config,desktopSettings){
  const state={runtime:{killaura:false,crystalaura:false,heal:false,autototem:false,autolog:false,autoslot:false,gear:false,range:5,...config},
   combatRevision:38,tacticsRevision:38,desktopSettings,owned:{}};
- const manager={names:new Map(),workers:new Map(),store:{data:{enemies:[{name:'Enemy'}]},save(){}}};
+ const manager={names:new Map(),workers:new Map(),notice(){},store:{data:{enemies:[{name:'Enemy'}]},save(){}}};
  const worker={id:1,bot:b,state,manager,running:false,notice(){}};
  const runtime=new Runtime(worker);
  manager.workers.set(1,{bot:b,runtime});
@@ -41,6 +41,12 @@ const scenarios={
  'chase-ka':{ticks:240,sword:true,enemy:[[8.5,64,.5],[9.1,64,.5],[7.9,64,.5]],moveEvery:12,config:{killaura:true}},
  // Chase while inventory operations run (manual inventory 400 ms every 1.5 s + a pending stack request).
  'chase-inventory':{ticks:240,sword:true,lease:'inventory',enemy:[[8.5,64,.5],[9.1,64,.5],[7.9,64,.5]],moveEvery:12,config:{killaura:true}},
+ // A block is confirmed inside the body (as in the 2026-12-19 Debug: FeetTrap's
+ // wall landed in the cell the chase had just entered). The server sends no
+ // correction. Measures how long the bot stays frozen.
+ 'overlap-freeze':{ticks:200,sword:true,start:[1.32,64,.5],spawnBlock:{tick:0,cell:[1,64,0]},enemy:[[8.5,64,.5]],config:{killaura:true}},
+ // Static target diagonally away: straightness of the chase path.
+ 'chase-shallow':{ticks:160,sword:true,enemy:[[13.5,64,5.5]],config:{killaura:true}},
  // Target on an unreachable pillar while it shuffles: no route exists.
  'no-route':{ticks:200,island:true,enemy:[[8.5,68,.5],[8.7,68,.5],[8.3,68,.5]],moveEvery:3,config:{killaura:true},sword:true},
  // Same, but the target moves ~0.8 blocks every 150 ms (re-triggers route changes).
@@ -54,7 +60,7 @@ const scenarios={
 function run(name,o,t){
  t.mock.timers.enable({apis:['setInterval','setTimeout','Date'],now:100000});
  const {b,c,item}=adapter(t);
- b.entity.position=new Vec3(.5,64,.5);b.health=20;
+ b.entity.position=new Vec3(...(o.start||[.5,64,.5]));b.health=20;
  b.items.fill(null);
  if(o.sword)b.items[0]=item('diamond_sword');
  if(o.config.crystalaura)b.items[6]={...item('end_crystal'),count:64};
@@ -88,9 +94,11 @@ function run(name,o,t){
  const enemy={id:51n,name:'Enemy',player:true,dimension:0,position:new Vec3(...o.enemy[0])};
  b.actors.set('51',enemy);
  let corrections=0,lastOutside=b.entity.position.clone(),reversals=0,prevV=null,pathLen=0,cpu0=process.cpuUsage(),arrivedAt=null;
- const positions=[],reasons={};
+ const positions=[],reasons={};let headingChanges=0,maxYawStep=0,prevYaw=b.entity.yaw,heldTicks=0;
  for(let i=0;i<o.ticks;i++){
   if(o.moveEvery&&i%o.moveEvery===0){const s=o.enemy[(i/o.moveEvery)%o.enemy.length];enemy.position=new Vec3(...s);}
+  if(o.spawnBlock&&i===o.spawnBlock.tick)solid.add(k(...o.spawnBlock.cell));
+  if(b.collisionState?.held)heldTicks++;
   if(o.lease==='alternate')b.actionHandBusy=i%2===0?{kind:'crystal',at:Date.now()}:null;
   if(o.lease==='inventory'){const inv=i%30<8;b.manualInventoryBusy=inv;b.pendingStackRequest=inv?{id:-(i+1),at:Date.now()}:null;}
   const before=b.entity.position.clone();
@@ -106,7 +114,8 @@ function run(name,o,t){
   }else lastOutside=p.clone();
   const v=p.minus(before);v.y=0;const sp=Math.hypot(v.x,v.z);pathLen+=sp;
   if(prevV&&sp>.02&&Math.hypot(prevV.x,prevV.z)>.02&&(v.x*prevV.x+v.z*prevV.z)<0)reversals++;
-  if(sp>.02)prevV=v;
+  if(sp>.02){if(prevV){const a=Math.atan2(v.z,v.x),b2=Math.atan2(prevV.z,prevV.x);let d=Math.abs(a-b2);if(d>Math.PI)d=2*Math.PI-d;if(d>15*Math.PI/180)headingChanges++;}prevV=v;}
+  {let dy=Math.abs(b.entity.yaw-prevYaw);if(dy>Math.PI)dy=2*Math.PI-dy;maxYawStep=Math.max(maxYawStep,dy);prevYaw=b.entity.yaw;}
   positions.push(p.clone());
   const ms=r.travel.movementState;if(ms){const key=ms.state+':'+ms.reason;reasons[key]=(reasons[key]||0)+1;}
   const d=Math.hypot(p.x-enemy.position.x,p.z-enemy.position.z);
@@ -122,18 +131,86 @@ function run(name,o,t){
   cpuMs:+((cpu.user+cpu.system)/1000).toFixed(0),
   finalPosition:{x:+end.x.toFixed(2),y:+end.y.toFixed(2),z:+end.z.toFixed(2)},
   travelStats:r.travel.stats||null,standoff:r.movementDebug?.standoff||null,holePosition:r.holePosition.status||null,
-  featureErrors:Object.keys(r.featureErrors||{}),movementReasons:reasons};
+  featureErrors:Object.keys(r.featureErrors||{}),movementReasons:reasons,heldMs:heldTicks*50,collisionStats:b.collisionStats||null,headingChanges,maxYawStepDeg:+(maxYawStep*180/Math.PI).toFixed(1)};
+}
+
+
+// ---- Coordinate movement (travel.command -> route -> walk) -----------------
+// Measures how straight the actual walk is: path length vs straight distance,
+// largest sideways deviation from the start->goal line, heading changes,
+// yaw jumps per tick, mid-route stops and arrival time.
+const routes={
+ 'goto-diagonal':{goal:[10.5,64,10.5],ticks:400},
+ 'goto-shallow':{goal:[12.5,64,4.5],ticks:400},
+ 'goto-axis':{goal:[12.5,64,.5],ticks:400},
+ 'goto-wall':{goal:[10.5,64,10.5],ticks:500,wall:true},
+ 'goto-step':{goal:[10.5,65,10.5],ticks:500,stepAt:5},
+ 'goto-drop':{goal:[10.5,63,10.5],ticks:500,dropAt:5},
+ 'goto-water':{goal:[10.5,64,10.5],ticks:600,waterBand:true},
+};
+async function runRoute(name,o,t){
+ t.mock.timers.enable({apis:['setInterval','setTimeout','Date'],now:100000});
+ const {b,c}=adapter(t);
+ b.entity.position=new Vec3(.5,64,.5);b.health=20;b.items.fill(null);
+ const solid=new Set(),water=new Set(),k=(x,y,z)=>`${x},${y},${z}`;
+ for(let x=-6;x<=24;x++)for(let z=-6;z<=24;z++){
+  const raised=o.stepAt&&x+z>=o.stepAt*2,lowered=o.dropAt&&x+z>=o.dropAt*2;
+  solid.add(k(x,lowered?62:63,z));if(lowered)solid.delete(k(x,63,z));
+  if(raised)solid.add(k(x,64,z));
+  if(o.waterBand&&x+z>=8&&x+z<=11){water.add(k(x,63,z));solid.delete(k(x,63,z));solid.add(k(x,62,z));}
+ }
+ // A wall across the diagonal with a gap at one end.
+ if(o.wall)for(let i=-4;i<=12;i++){const x=i,z=10-i;if(x<9)for(const y of [64,65])solid.add(k(x,y,z));}
+ b.blockAt=p=>{
+  const q=new Vec3(p.x,p.y,p.z).floored(),key=k(q.x,q.y,q.z),s=solid.has(key),w=water.has(key);
+  return {position:q,solid:s,name:s?'stone':w?'water':'air',stateId:s?1:w?2:0,boundingBox:s?'block':'empty',diggable:true,hardness:1.5,shapes:s?[[0,0,0,1,1,1]]:[],isLiquid:w};
+ };
+ b.terrainReady=true;b.terrainEstablished=true;
+ let astar=0;const original=navigation.groundPath,originalAsync=navigation.groundPathAsync;
+ navigation.groundPath=(...a)=>{astar++;return original(...a);};
+ navigation.groundPathAsync=(...a)=>{astar++;return originalAsync(...a);};
+ t.after(()=>{navigation.groundPath=original;navigation.groundPathAsync=originalAsync;});
+ const r=startRuntime(b,{},{});t.after(()=>r.destroy());
+ b.physicsEnabled=true;b.emit('spawn');
+ const goal=new Vec3(...o.goal),start=b.entity.position.clone();
+ r.travel.route={mode:'walk',dimension:b.dimensionId,destination:goal,portal:null,enteredAt:0};
+ const controller=new AbortController(),errors=[];let done=false;
+ (async()=>{while(!done){try{await r.travel.tick(controller.signal);}catch(e){errors.push(e.message);}await new Promise(res=>setImmediate(res));}})();
+ const dir=goal.minus(start);dir.y=0;const L=Math.hypot(dir.x,dir.z);
+ let pathLen=0,maxDev=0,headingChanges=0,prevHeading=null,maxYawStep=0,yawSum=0,prevYaw=b.entity.yaw,stops=0,arrivedAt=null,moving=false,cpu0=process.cpuUsage();
+ const trace=[];
+ for(let i=0;i<o.ticks;i++){
+  const before=b.entity.position.clone();
+  t.mock.timers.tick(50);
+  for(let j=0;j<4;j++)await new Promise(res=>setImmediate(res));
+  const p=b.entity.position,v=p.minus(before);v.y=0;const sp=Math.hypot(v.x,v.z);pathLen+=sp;
+  const dev=Math.abs((p.x-start.x)*dir.z-(p.z-start.z)*dir.x)/L;maxDev=Math.max(maxDev,dev);
+  if(sp>.03){const h=Math.atan2(v.z,v.x);if(prevHeading!==null){let d=Math.abs(h-prevHeading);if(d>Math.PI)d=2*Math.PI-d;if(d>15*Math.PI/180)headingChanges++;}prevHeading=h;moving=true;}
+  else if(moving&&arrivedAt==null&&Math.hypot(p.x-goal.x,p.z-goal.z)>1){stops++;moving=false;}
+  let dy=Math.abs((b.entity.yaw-prevYaw));if(dy>Math.PI)dy=2*Math.PI-dy;maxYawStep=Math.max(maxYawStep,dy);yawSum+=dy;prevYaw=b.entity.yaw;
+  if(i%5===0)trace.push([+p.x.toFixed(2),+p.z.toFixed(2),...(process.env.SIM_TRACE==='2'?[+p.y.toFixed(2),r.travel.walking?.action,r.travel.walking&&[r.travel.walking.goal.x,r.travel.walking.goal.y,r.travel.walking.goal.z],b.controlState.jump]:[])]);
+  if(arrivedAt==null&&Math.hypot(p.x-goal.x,p.z-goal.z)<1&&Math.abs(p.y-goal.y)<.6){arrivedAt=(i+1)*50;}
+  if(arrivedAt!=null&&i*50>arrivedAt+500)break;
+ }
+ done=true;controller.abort();
+ const cpu=process.cpuUsage(cpu0),end=b.entity.position;
+ return {scenario:name,root:path.basename(ROOT),arrivedMs:arrivedAt,straightDistance:+goal.minus(start).norm().toFixed(2),
+  pathLength:+pathLen.toFixed(2),pathRatio:+(pathLen/Math.hypot(dir.x,dir.z)).toFixed(3),maxDeviation:+maxDev.toFixed(2),
+  headingChanges,maxYawStepDeg:+(maxYawStep*180/Math.PI).toFixed(1),yawTotalDeg:+(yawSum*180/Math.PI).toFixed(0),midRouteStops:stops,
+  astarCalls:astar,cpuMs:+((cpu.user+cpu.system)/1000).toFixed(0),final:{x:+end.x.toFixed(2),y:+end.y.toFixed(2),z:+end.z.toFixed(2)},
+  errors:[...new Set(errors)].slice(0,4),trace:process.env.SIM_TRACE?trace:undefined,featureErrors:Object.keys(r.featureErrors||{})};
 }
 
 if(require.main===module){
-const which=(process.argv[2]||'all')==='all'?Object.keys(scenarios):process.argv[2].split(',');
+
+const which=(process.argv[2]||'all')==='all'?[...Object.keys(scenarios),...Object.keys(routes)]:process.argv[2].split(',');
 for(const name of which){
- test(name,t=>{
-  const result=run(name,scenarios[name],t);
+ test(name,async t=>{
+  const result=routes[name]?await runRoute(name,routes[name],t):run(name,scenarios[name],t);
   const line=JSON.stringify(result);
   if(process.env.SIM_OUT)fs.appendFileSync(process.env.SIM_OUT,line+'\n');
   else process.stdout.write(line+'\n');
  });
 }
 }
-module.exports={scenarios,run};
+module.exports={scenarios,run,routes,runRoute};

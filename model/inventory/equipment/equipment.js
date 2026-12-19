@@ -1,5 +1,7 @@
 'use strict';
 const MATERIAL={leather:1,golden:2,chainmail:3,iron:4,diamond:5,netherite:6};
+const DURABILITY={leather:[55,80,75,65],golden:[77,112,105,91],chainmail:[165,240,225,195],iron:[165,240,225,195],diamond:[363,528,495,429],netherite:[407,592,555,481],turtle:[275,0,0,0]};
+function maxDurability(name,index){return DURABILITY[String(name).split('_')[0]]?.[index]||0;}
 function rank(bot,item){const name=item.name||bot.name(item.raw||item);const raw=item.raw||item;return (MATERIAL[name.split('_')[0]]||0)*1000+Math.min(100,(bot.nbt(raw)?.ench||[]).reduce((n,e)=>n+Number(e.lvl||0),0))*2-bot.damage(raw)/10000;}
 function best(bot,suffix){return bot.list().filter(i=>i.name.endsWith(suffix)).sort((a,b)=>rank(bot,b)-rank(bot,a))[0];}
 function strengthPotion(bot){return bot.list().find(i=>i.name==='potion'&&([31,32,33].includes(i.raw.metadata)||/strength/.test(String(bot.nbt(i.raw)?.Potion||''))));}
@@ -55,8 +57,18 @@ async function wearNow(bot,{armor=true,totem=true,elytra=false},signal){
   if(totem||bot.motion?.runtime?.config.autototem)changed=await wearNow(bot,{armor:false,totem:true},signal)||changed;
   if(signal?.aborted)throw Error('停止しました');const candidate=()=>index===1&&elytra?bot.find('elytra'):best(bot,suffix);let item=candidate(),current=bot.armor[index];
   if(!item||current&&!(index===1&&elytra&&bot.name(current)!=='elytra')&&(index===1&&elytra||rank(bot,item)<=rank(bot,{raw:current})))continue;
+  // v0.3.34: same piece, only durability differs. Every hit in PvP changes
+  // the worn piece's damage, so this swap used to repeat mid-fight (leggings
+  // moved into hotbar 5 over the obsidian, then back by AutoSlot). Replace
+  // only when the worn piece is nearly broken, or out of combat when the
+  // spare is clearly fresher.
+  if(current&&!(index===1&&elytra)&&bot.name(current)===item.name&&Math.floor(rank(bot,item))===Math.floor(rank(bot,{raw:current}))){
+   const max=maxDurability(item.name,index),worn=bot.damage(current),spare=bot.damage(item.raw||item);
+   const critical=max>0&&worn/max>=.85,fighting=!!bot.motion?.runtime?.target;
+   if(!critical&&(fighting||worn-spare<Math.max(30,max*.15)))continue;
+  }
   if(await nativeArmor(bot,item,index,signal)){changed=true;continue;}
   if(bot.handUse||bot.urgentFoodPending||bot.urgentOffhandPending)return changed;item=candidate();if(!item)continue;await bot.openInventory(signal);try{await bot.swapContainer('hotbar_and_inventory',item.slot,'armor',index,signal);changed=true;}finally{bot.closeContainer();}
  }return changed;
 }
-module.exports={best,rank,wanted,slotChoices,autoSlots,wear,strengthPotion,equipSlot,urgentOffhand};
+module.exports={maxDurability,best,rank,wanted,slotChoices,autoSlots,wear,strengthPotion,equipSlot,urgentOffhand};

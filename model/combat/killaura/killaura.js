@@ -66,14 +66,37 @@ module.exports = {
       const rtt = Math.min(400, b.combatResponseMs || b.rttMs || 150);
       const st = this.kaIframe ??= { margin: 40, skips: 0, ignored: 0, confirmed: 0, last: null };
       const last = st.last;
-      if (last && last.id === id && last.sinceHurt < 650) {
-        if (hurt && hurt > last.at) { st.confirmed++; st.margin = Math.max(0, st.margin - 5); st.last = null; }
-        else if (now - last.at > rtt * 2 + 150) { st.ignored++; st.margin = Math.min(250, st.margin + 30); st.last = null; }
+      // v0.3.34: judge the outcome of every send, not only gated ones. A send
+      // with no hurt notification is ignored by the server (the target is
+      // still invulnerable, e.g. from our own crystal explosion, or blocking).
+      // Repeated misses widen the minimum gap between KA sends so the sword
+      // swap stops taking CrystalAura's hand for nothing; hits shrink it.
+      if (last && last.id === id) {
+        const window = Math.min(1200, Math.max(rtt * 2 + 150, (st.confirmMs || 0) * 1.6 + 150));
+        if (hurt && hurt > last.at) {
+          st.confirmed++; const c = hurt - last.at; if (c > 0 && c < 1500) st.confirmMs = st.confirmMs ? st.confirmMs * .8 + c * .2 : c;
+          if (last.sinceHurt < 650) st.margin = Math.max(0, st.margin - 5);
+          st.minGap = Math.max(0, (st.minGap || 0) - 25); st.last = null;
+        } else if (now - last.at > window) {
+          st.expired = (st.expired || 0) + 1;
+          if (last.sinceHurt < 650) { st.ignored++; st.margin = Math.min(250, st.margin + 30); }
+          st.minGap = Math.min(800, (st.minGap || 0) + 60); st.last = null;
+        }
+      }
+      if (st.minGap && st.sentAt && st.sentId === id && now - st.sentAt < 500 + st.minGap - rtt) {
+        st.gapWaits = (st.gapWaits || 0) + 1;
+        this.meleeState = 'KAの空振りが続くため間隔を調整中';
+        return false;
       }
       const wait = Math.max(0, 500 - rtt + st.margin);
       // A hit still in flight: a second send before its hurt notification lands
       // inside the same invulnerability window on the server.
-      if (st.sentAt && st.sentId === id && !(hurt > st.sentAt) && now - st.sentAt < rtt + 80) {
+      // v0.3.34: the field server needed ~330 ms for the hurt notification
+      // while this window was RTT+80 (~326 ms): the next hit went out just
+      // before the confirmation and landed in the invulnerability window
+      // (403 of 1027 KA sends expired). Use the measured confirmation time.
+      const inflight = Math.min(900, Math.max(rtt + 80, (st.confirmMs || 0) * 1.25 + 40));
+      if (st.sentAt && st.sentId === id && !(hurt > st.sentAt) && now - st.sentAt < inflight) {
         st.inflight = (st.inflight || 0) + 1;
         this.meleeState = '攻撃の確認待ち（無敵時間対策）';
         return false;

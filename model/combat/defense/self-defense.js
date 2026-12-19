@@ -24,10 +24,13 @@ class SelfDefense{
    this.goal=p;r.travel.stopFollowing();
    if(r.config.feettrap&&r.worker.state.desktopSettings?.FeetTrap?.['Rear Upper']===true){
     const delta=enemy.position.minus(this.pose());
-    if(!this.rear?.center.equals(p)){
-     const dx=Math.abs(delta.x)>=Math.abs(delta.z)?-(Math.sign(delta.x)||1):0;
-     const dz=dx?0:-(Math.sign(delta.z)||1);
-     this.rear={center:p,positions:[p.offset(dx,1,dz)]};
+    // v0.3.34: the rear side follows the enemy. It was fixed when the hole was
+    // entered, so after the enemy walked around the upper block went on the
+    // side facing the enemy and ShieldSwap's back-wall check used that side.
+    const dx=Math.abs(delta.x)>=Math.abs(delta.z)?-(Math.sign(delta.x)||1):0;
+    const dz=dx?0:-(Math.sign(delta.z)||1);
+    if(!this.rear?.center.equals(p)||this.rear.dx!==dx||this.rear.dz!==dz){
+     this.rear={center:p,dx,dz,positions:[p.offset(dx,1,dz)]};
     }
     const upper=this.rear.positions.find(q=>air(b.blockAt(q))&&!this.occupied(q)&&placementSupport(b,q));
     if(upper&&!r.selfAnvilBusy)this.placeWall(p,upper,'背面の上段を設置');
@@ -65,7 +68,10 @@ class SelfDefense{
    timeout:Math.max(700,Math.min(2000,(b.rttMs||150)*3+200)),
    guard:position=>{
     const body=b.entity.position;
-    const overlapsSelf=body.x+.3>position.x&&body.x-.3<position.x+1&&body.z+.3>position.z&&body.z-.3<position.z+1&&body.y+1.8>position.y&&body.y<position.y+1;
+    // 0.1 margin plus one tick of current velocity: the body must not be in,
+    // or about to step into, the cell when the block is confirmed.
+    const v=b.entity.velocity||{x:0,z:0},m=.4,nx=body.x+(v.x||0)*2,nz=body.z+(v.z||0)*2;
+    const overlapsSelf=[[body.x,body.z],[nx,nz]].some(([x,z])=>x+m>position.x&&x-m<position.x+1&&z+m>position.z&&z-m<position.z+1)&&body.y+1.8>position.y&&body.y<position.y+1;
     if(overlapsSelf||!this.pose().floored().equals(center)||!air(b.blockAt(position))||this.occupied(position))throw Error('囲いの位置が変わりました');
    }
   }).then(results=>{

@@ -1,6 +1,6 @@
 {
   "name": "lumisbot",
-  "version": "0.3.33",
+  "version": "0.3.34",
   "private": true,
   "description": "LumisBot management for Minecraft Bedrock",
   "main": "src/index.js",

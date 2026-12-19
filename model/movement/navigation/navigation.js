@@ -91,6 +91,35 @@ function* groundSteps(source,start,goal,{block=null,dig=false,canDig=()=>true,st
 }
 
 function groundPath(...args){return drain(groundSteps(...args));}
+// v0.3.34: straight-line walkability on one level. A* runs on a 4-connected
+// grid, so following its cells one by one produced X/Z staircases on any
+// diagonal. The walker now steers to the farthest path cell that this check
+// accepts: every cell under the player's footprint (0.6 wide plus a margin)
+// along the segment must be passable at feet and head height and free of
+// hazards, the centre line must stand on safe solid ground, and no liquid is
+// crossed. Unknown terrain fails the check.
+function straightWalk(bot,from,to,{margin=.06,step=.2,memo=new Map(),liquid=false,avoid=null,edge=null}={}){
+ const y=Math.floor(from.y+1e-3);if(to.y!==y)return false;
+ const tx=to.x+.5,tz=to.z+.5,dx=tx-from.x,dz=tz-from.z,length=Math.hypot(dx,dz);if(length<1e-6)return true;
+ const half=.3+margin,samples=Math.ceil(length/step);
+ const cellOk=(x,z)=>{const k=`${x},${z}`;if(memo.has(k))return memo.get(k);const q=new Vec3(x,y,z);
+  if(avoid?.(x,y,z)){memo.set(k,false);return false;}
+  const feet=bot.blockAt(q),head=bot.blockAt(q.offset(0,1,0)),under=bot.blockAt(q.offset(0,-1,0));
+  const ok=!!feet&&!!head&&!!under&&feet.name!=='unknown'&&under.name!=='unknown'&&(liquid||!water(feet)&&!water(head))&&!danger(under)&&!head.solid&&pass(bot,q);
+  memo.set(k,ok);return ok;};
+ const floorOk=(x,z)=>{const k=`f${x},${z}`;if(memo.has(k))return memo.get(k);const under=bot.blockAt(new Vec3(x,y-1,z));const ok=liquid?!!under&&under.name!=='unknown'&&!danger(under)&&(under.solid||water(under)||water(bot.blockAt(new Vec3(x,y,z)))):!!under?.solid&&!danger(under)&&!water(under);memo.set(k,ok);return ok;};
+ let cx=Math.floor(from.x),cz=Math.floor(from.z);
+ for(let i=0;i<=samples;i++){
+  const t=i/samples,px=from.x+dx*t,pz=from.z+dz*t,nx=Math.floor(px),nz=Math.floor(pz);
+  // Grid edges that recently failed (stuck / corrected) stay forbidden for a
+  // merged segment too, including both orthogonal steps of a diagonal move.
+  if(edge&&(nx!==cx||nz!==cz)){const a=new Vec3(cx,y,cz),b=new Vec3(nx,y,nz);
+   if(edge(a,b)||nx!==cx&&nz!==cz&&(edge(a,new Vec3(nx,y,cz))||edge(a,new Vec3(cx,y,nz))))return false;cx=nx;cz=nz;}
+  if(!floorOk(nx,nz))return false;
+  for(const [ox,oz] of [[-half,-half],[half,-half],[-half,half],[half,half]])if(!cellOk(Math.floor(px+ox),Math.floor(pz+oz)))return false;
+ }
+ return true;
+}
 async function groundPathAsync(source,start,goal,options={}){
  const iterator=groundSteps(source,start,goal,options);
  let deadline=performance.now()+2;
@@ -101,4 +130,4 @@ async function groundPathAsync(source,start,goal,options={}){
   if(performance.now()>=deadline){await new Promise(resolve=>setImmediate(resolve));deadline=performance.now()+2;}
  }
 }
-module.exports={groundPathAsync,airDetour,airPath,groundPath,dropLanding,water,pass};
+module.exports={groundPathAsync,airDetour,airPath,groundPath,dropLanding,water,pass,straightWalk};

@@ -141,11 +141,17 @@ async function runScenario(name,o={}){
     if(lossRoll()){stats.kaLost++;return;}
     if(now-(server.enemyHurtAt||0)<500){stats.kaIframe++;return;}
     server.enemyHurtAt=now;stats.kaHit++;
-    laterOrdered(()=>c.emit('entity_event',{runtime_entity_id:enemy.id,event_id:'hurt_animation',data:0}));
+    // hurtDelay: server-side processing before the hurt animation is sent
+    // (the 2026-12-19 field server confirmed KA ~80 ms later than its RTT).
+    const emitHurt=()=>laterOrdered(()=>c.emit('entity_event',{runtime_entity_id:enemy.id,event_id:'hurt_animation',data:0}));
+    if(o.hurtDelay)setTimeout(emitHurt,o.hurtDelay);else emitHurt();
     return;
    }
    const pos=server.crystals.get(id);
    if(!pos||lossRoll()){stats.breakIgnored++;return;}
+   // Explosion damage to the target restarts its invulnerability window
+   // (larger damage than a sword hit) and produces a hurt animation.
+   if(o.explosionIframe&&enemyPos()?.distanceTo(pos)<6){const now=Date.now();if(now-(server.enemyHurtAt||0)>=500){server.enemyHurtAt=now;stats.explosionHurts=(stats.explosionHurts||0)+1;const emitHurt=()=>laterOrdered(()=>c.emit('entity_event',{runtime_entity_id:enemy.id,event_id:'hurt_animation',data:0}));if(o.hurtDelay)setTimeout(emitHurt,o.hurtDelay);else emitHurt();}}
    // Explode: remove this crystal and any within 3 blocks (chain relay).
    for(const [other,q] of [...server.crystals]){
     if(other!==id&&q.distanceTo(pos)>3)continue;
@@ -241,6 +247,10 @@ const scenarios={
  'predict-off':{predict:0},
  'inventory':{inventory:true,crystalSlot:20},
  'high-latency':{latency:150,jitter:60},
+ // Field-like KA: RTT ~250 ms and the hurt notification ~80 ms after that.
+ 'ka-field':{ka:true,latency:120,jitter:15,hurtDelay:80},
+ // Same, with crystal explosions also making the target invulnerable.
+ 'ka-field-explosions':{ka:true,latency:120,jitter:15,hurtDelay:80,explosionIframe:true},
  'failure-recovery':{loss:.25},
  'ca-ka-chain':{ka:true,chain:true},
  'rotation-stress':{ka:true,moveMs:300,spots:[[5.5,64,.5],[3.5,64,3.5],[4.5,64,-3.5],[-2.5,64,4.5]],config:{rotateDelayCA:20}},
