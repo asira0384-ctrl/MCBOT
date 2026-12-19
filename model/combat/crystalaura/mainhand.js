@@ -51,6 +51,60 @@ function stock(b) {
   return {stack,count};
 }
 
+// A legacy inventory echo can take over a second. Stage a stack in an
+// unselected slot without retaining the action lease, then replan from
+// fresh terrain, actor and inventory state on the next combat pulse.
+function stageLegacy(runtime,source,signal){
+  const b=runtime.bot,ca=runtime.crystals;
+  if(ca.stockJob||Date.now()<(ca.stockRetryAt||0))return;
+  let dest=require('../../inventory/equipment/equipment').equipSlot(b,'end_crystal');
+  // A consumed last crystal often leaves the *selected* slot empty.
+  // Prefer a spare empty slot, otherwise refill the selected empty slot
+  // only while it stays empty and the hand is idle.
+  if(dest===b.quickBarSlot){
+    const empty=[6,5,8,7,4,3,2,1,0].find(i=>i!==b.quickBarSlot&&!b.items[i]?.count&&!inventory.touches(b,i));
+    if(empty!==undefined)dest=empty;
+    else if(b.items[dest]?.count){ca.stockStage={state:'no_safe_hotbar_slot',source};return;}
+  }
+  if(dest<0){ca.stockStage={state:'no_safe_hotbar_slot',source};return;}
+  const from=structuredClone(b.items[source]),to=structuredClone(b.items[dest]),epoch=b.abortVersion,dimension=b.dimensionId;
+  const started=performance.now(),opened=!b.inventoryOpen;
+  const controller=ca.stockController=new AbortController();
+  const cancel=()=>controller.abort();
+  signal?.addEventListener('abort',cancel,{once:true});
+  const pending=controller.signal;
+  ca.stockStage={state:'opening',source,dest,at:Date.now()};
+  ca.stockJob=Promise.resolve().then(async()=>{
+    if(pending.aborted||runtime.destroyed||runtime.paused||!runtime.config.crystalaura||busy(b))return;
+    if(opened){await b.openInventory(pending);ca.stockStage.opened=true;}
+    if(pending.aborted||runtime.destroyed||runtime.paused||!runtime.config.crystalaura||
+       epoch!==b.abortVersion||dimension!==b.dimensionId||busy(b)||b.actionHandBusy||(dest===b.quickBarSlot&&b.items[dest]?.count)||
+       b.pendingStackRequest||b.inventoryDraining||inventory.touches(b,source)||inventory.touches(b,dest)||
+       !inventory.same(b.items[source],from)||!inventory.same(b.items[dest],to)||
+       b.items[source]?.stack_id!==from?.stack_id||b.items[dest]?.stack_id!==to?.stack_id){
+      ca.stockStage.state='replan';return;
+    }
+    ca.stockStage.state='waiting_for_slots';
+    await b.swap(source,dest,pending,true);
+    if(b.name(b.items[dest])!=='end_crystal'||!b.items[dest]?.count)throw Error('unconfirmed_destination');
+    ca.stockStage.state='ready';ca.stockFailures=0;
+  }).catch(error=>{
+    ca.stockStage.state=pending.aborted?'cancelled':'unconfirmed';
+    ca.stockStage.reason=error.code||ca.stockStage.state;
+    ca.stockFailures=Math.min(5,(ca.stockFailures||0)+1);
+  }).finally(()=>{
+    signal?.removeEventListener('abort',cancel);
+    const stage=ca.stockStage;
+    if(stage.state==='opening')stage.state='cancelled';
+    stage.elapsedMs=Math.round(performance.now()-started);
+    ca.obs.time('inventoryBackground',started);
+    if(stage.state!=='ready')ca.stockRetryAt=Date.now()+Math.min(4000,100*2**(ca.stockFailures||0));
+    ca.stockJob=null;ca.stockController=null;
+    if(stage.opened&&b.inventoryOpen&&!b.window&&!b.urgentOffhandPending&&!b.manualInventoryBusy&&!b.pendingStackRequest)b.closeContainer();
+    if(!runtime.destroyed&&b.connected&&!runtime.paused)runtime.expediteCombat?.(Date.now());
+  }).catch(()=>{ca.stockStage.state='cleanup_failed';});
+}
+
 // Silent keeps the local selected slot intact. Bedrock still receives real
 // equipment changes and the item-use transaction carries the actual stack.
 async function prepare(runtime,lease,stack,signal,enemy) {
@@ -63,6 +117,12 @@ async function prepare(runtime,lease,stack,signal,enemy) {
   const silent=!preferCrystal(runtime,enemy)&&runtime.config.crystalSwap!=='Switch';
   if(slot>=9&&(b.pendingStackRequest||b.inventoryDraining||b.inventoryQueue?.length)){
     if(lease.metrics)lease.metrics.blocked='inventory_busy';
+    return false;
+  }
+  if(slot>=9&&runtime.crystals&&(b.inventoryMode==='legacy'||b.inventoryMode==='auto'&&b.serverAuthoritativeInventory===false)){
+    lease.silent=true;
+    stageLegacy(runtime,slot,signal);
+    lease.metrics.blocked='stock_preparation';
     return false;
   }
   if (!silent || slot>=9) {
@@ -107,6 +167,8 @@ function dispatch(bot,base,retiring) {
   const lease=bot.actionHandBusy;
   if (!valid(bot,lease))return false;
   const slot=lease.crystalSlot;
+  const status=require('./safety').faceStatus(bot,lease.metrics?.ca?.runtime?.config,base);
+  if(status!=='clear'&&status!=='covered')return false;
   if(bot.inventoryOpen){
     if(bot.inventoryDraining||bot.pendingStackRequest||bot.urgentOffhandPending){
       if(lease.metrics)lease.metrics.blocked='inventory_open_pending';
@@ -129,7 +191,7 @@ function dispatch(bot,base,retiring) {
   const {x,y,z}=base.position;
   const start=performance.now();
   bot.client.queue('inventory_transaction',tx);
-  lease.metrics?.send('place',{retiring,base:[x,y,z].join(','),point:[x+.5,y+1,z+.5],slot,stackId:lease.stack,
+  lease.metrics?.send('place',{retiring,covered:status==='covered',base:[x,y,z].join(','),point:[x+.5,y+1,z+.5],slot,stackId:lease.stack,
     item:bot.name(bot.items[slot]),face:1,click:tx.transaction.transaction_data.click_pos,
     block:base.name,blockRuntime:base.stateId,swap:lease.silent?'Silent':'Switch',
     yaw:bot.entity.yaw,pitch:bot.entity.pitch});

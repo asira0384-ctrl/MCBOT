@@ -104,8 +104,17 @@ class SelfDefense{
   try{return this.runMotion(enemy);}
   finally{this.lastScanMs=+(performance.now()-started).toFixed(3);}
  }
+ ownsRoute(){
+  return !!this.goal&&this.runtime.travel.following?.kind==='self-hole'&&
+   this.runtime.travel.following.destination?.floored().equals(this.goal);
+ }
+ releaseRoute(reason){
+  if(this.runtime.travel.following?.kind==='self-hole')this.runtime.travel.stopFollowing();
+  this.routeReason=reason;
+  this.goal=null;
+ }
  runMotion(enemy){
-  if(!this.enabled(enemy)){if(this.task&&(!enemy||this.moving()||this.runtime.paused))this.controller?.abort();this.stopAdjust();this.progress=null;if(!this.task){this.goal=null;this.state='移動・回復中、または対象が遠いため待機';}return false;}
+  if(!this.enabled(enemy)){if(this.task&&(!enemy||this.moving()||this.runtime.paused))this.controller?.abort();this.stopAdjust();this.progress=null;this.releaseRoute('inactive');if(!this.task){this.state='移動・回復中、または対象が遠いため待機';}return false;}
   const b=this.bot,r=this.runtime,p=this.pose().floored(),now=Date.now();
   const scope=[b.dimensionId,b.worldGeneration,b.positionEpoch,key(p)].join('/');
   if(this.scope!==scope){
@@ -117,6 +126,21 @@ class SelfDefense{
   if(this.task){
    if(this.moving())this.controller?.abort();
    return true;
+  }
+  // Arrival may require a jump. Continue stepping the route while the body
+  // is moving, but never enter the placement branch until the body settles.
+  if(this.ownsRoute()){
+   const goal=this.goal;
+   if(r.holePosition?.plan||b.pilotApply||r.travel.escaping||!protectedHole(b,goal)||this.occupied(goal)){
+    this.releaseRoute('invalid_or_preempted');
+   }else if(goal.equals(p)){
+    this.releaseRoute('arrived');
+    if(this.moving()){this.state='settling_in_hole';return true;}
+   }else if(r.travel.follow(goal.offset(.5,0,.5),.21,'self-hole',.25)){
+    this.routeReason='in_transit';this.state='近くの空いているホールへ移動';return true;
+   }else{
+    this.releaseRoute('no_safe_route');this.lastScan=now;return false;
+   }
   }
   if(this.moving()){
    if(this.adjust&&b.desiredMoveWorld!==this.adjust)this.stopAdjust();
@@ -159,7 +183,7 @@ class SelfDefense{
     return true;
    }
    this.state='ホールへの経路がありません';
-   this.goal=null;
+   this.releaseRoute('no_safe_route');
    return false;
   }
   if(r.travel.following?.kind==='self-hole'&&r.travel.following.destination?.floored().equals(p))r.travel.stopFollowing();
@@ -229,7 +253,7 @@ class SelfDefense{
    .finally(()=>{this.task=null;this.controller=null;});
  }
  stop(){this.stopAdjust();this.progress=null;this.rear=null;this.controller?.abort();if(this.runtime.travel.following?.kind==='self-hole')this.runtime.travel.stopFollowing();this.goal=null;this.state='OFF';}
- snapshot(){return {inspection:this.inspection,lastScanMs:this.lastScanMs,lastMs:this.lastMs,skipped:this.skipped,history:this.history,required:this.required,state:this.state,goal:this.goal,placing:!!this.task,lastBatch:this.lastBatch,walls:this.walls};}
+ snapshot(){return {routeReason:this.routeReason,inspection:this.inspection,lastScanMs:this.lastScanMs,lastMs:this.lastMs,skipped:this.skipped,history:this.history,required:this.required,state:this.state,goal:this.goal,placing:!!this.task,lastBatch:this.lastBatch,walls:this.walls};}
  destroy(){this.destroyed=true;this.stop();}
 }
 module.exports={inspectHole,SelfDefense,protectedHole,isAnvil};

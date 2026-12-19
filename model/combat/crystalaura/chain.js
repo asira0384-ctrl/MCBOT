@@ -8,7 +8,8 @@ const {hardHole} = require('../../movement/navigation/hole-position');
 const hand = require('../../inventory/items/hand');
 const {finish,restoreSword,dispatch,prepare,valid,stock:availableStock} = require('./mainhand');
 
-const defaults = {crystalPipeline:1,chain:false, chainRange:3.07, chainTriggerRange:3.74,
+const safety=require('./safety');
+const defaults = {crystalSelfDamage:160,crystalWallPlace:true,crystalPipeline:1,chain:false, chainRange:3.07, chainTriggerRange:3.74,
   maxMyChainDamage:14, chainFastPlace:true, chainKAFirst:true};
 const key = p => [p.x,p.y,p.z].join(',');
 const crystal = a => /^(?:minecraft:)?end(?:er)?_crystal$/.test(a.name);
@@ -22,7 +23,7 @@ const shape=(b,cell)=>Object.fromEntries([['floor',0,-1,0],['east',1,0,0],['west
 const inWorld = b => [...b.actors.values()].filter(a=>a.position &&
   (a.dimension===undefined||a.dimension===b.dimensionId) && (a.player||crystal(a)));
 const canHit = (b,c,p) => p.distanceTo(b.entity.position)<=(c.crystalBreakRange??c.blockReach??5) &&
-  lineOfSight(b,aim(p));
+  !!safety.visiblePoint(b,p);
 // Prefer floor level beside an exposed player. A higher base can still be
 // useful against a player sheltered by a complete hole.
 function raisedPayload(enemy,point,enemyHole){
@@ -37,7 +38,8 @@ function placementReason(b,c,q,actors){
       Math.abs(a.position.z-p.z)<2))return 'crystal_overlap';
   if(actors.some(a=>Math.abs(a.position.x-p.x)<.8&&Math.abs(a.position.z-p.z)<.8&&
     a.position.y<p.y+2&&a.position.y+1.8>p.y))return 'actor_collision';
-  if(!rayClear(b,b.entity.position.offset(0,1.62,0),facePoint(base,1),{ignore:[q]}))return 'face_occluded';
+  const face=safety.faceStatus(b,c,base);
+  if(face!=='clear'&&face!=='covered')return face;
   return null;
 }
 const vacant=(...args)=>!placementReason(...args);
@@ -48,6 +50,24 @@ function linked(b,c,u,v) {
 function describe(p) {
   return {kind:p.kind,remote:p.remote,rawDamage:p.rawEnemy,rawSelf:p.rawSelf,cost:p.cost,damageEstimate:p.damage,selfEstimate:p.self,score:p.score,
     healthLossEstimate:p.loss,selfHealthLossEstimate:p.risk,protection:p.protection,trigger:p.trigger.point,payload:p.payload?.point,missing:p.missing,link:p.link,hardHole:p.hole};
+}
+
+function selectPlan(direct,pair,enemy){
+  if(!pair)return {plan:direct,reason:direct?'direct_only':'no_valid_plan'};
+  if(!direct)return {plan:pair,reason:'no_direct'};
+  const solo=reason=>({plan:direct,reason});
+  if(Number.isFinite(enemy.health)&&enemy.health>0&&direct.loss>=enemy.health)return solo('direct_lethal');
+  if(pair.score<=direct.score)return solo('direct_score');
+  const extra=Math.max(0,pair.missing-direct.missing);
+  const gain=pair.damage-direct.damage-Math.max(0,pair.self-direct.self);
+  // Require a meaningful net benefit for extra deployments. Reusing a
+  // confirmed link or reaching a remote endpoint is less expensive.
+  const floor=Math.max(.25,direct.damage*.12)+extra*(pair.remote ? .15 : .35);
+  if(gain<floor&&(!pair.remote||pair.damage<=direct.damage*1.25))return solo('insufficient_chain_gain');
+  if(pair.remote&&pair.damage<=direct.damage+Math.min(.25,direct.damage*.1))return solo('no_remote_gain');
+  if(!pair.remote&&pair.missing>0&&pair.payload?.hit&&pair.self>=direct.self&&
+     direct.damage>=pair.damage*.65)return solo('direct_in_reach');
+  return {plan:pair,reason:pair.remote?'remote_gain':'chain_gain'};
 }
 
 class Chain {
@@ -196,6 +216,8 @@ class Chain {
         group=members.map(a=>String(a.id));
       }
     }
+    if(!safety.permits(this.ca,metrics.self,payload?'pair':group?'linked_group':'direct_pipeline',v?[u,v]:[u]))
+      return reject('self_damage');
     // Time and distance costs must use the same scale as mitigated damage.
     const cost=(missing*(1+(b.rttMs||50)/100)+(missing===2&&!c.chainFastPlace?
       (c.crystalPlaceDelay??50)/25+2:0)+link*.45)*ctx.protection.target.multiplier;
@@ -288,10 +310,17 @@ class Chain {
       if(why){exclude(n.point,why);continue;}
       n.hit=canHit(b,c,n.point);
       if(!n.hit&&n.dist>Math.min(reach,c.chainTriggerRange)+c.chainRange){exclude(n.point,'outside_link_reach');continue;}
+      // Do not let a full scan budget of unsafe bases hide a safe one.
+      if(Number.isFinite(safety.limit(c))){
+        this.score(n,enemy,future,allies);
+        if(!safety.permits(this.ca,n.self*ctx.protection.own.multiplier,'candidate',[n.point])){
+          exclude(n.point,'self_damage');continue;
+        }
+      }
       nodes.push(n);budget[group]++;
     }
     for(const n of nodes){
-      n.range=n.point.distanceTo(me);n.pairs={};this.score(n,enemy,future,allies);
+      n.range=n.point.distanceTo(me);n.pairs={};if(!n.exposure)this.score(n,enemy,future,allies);
     }
     ctx.nodes=nodes;
     let best=null,direct=null,pair=null;
@@ -305,9 +334,12 @@ class Chain {
         if(p&&(!pair||p.score>pair.score))pair=p;
       }
     }
-    best=pair&&(!direct||pair.score>direct.score)?pair:direct;
+    // Prefer one crystal when it can already do the job. The old score
+    // rewarded adding a second crystal even for negligible extra damage.
+    const decision=selectPlan(direct,pair,enemy);
+    best=decision.plan;
     const targetHole=ctx.targetHole;
-    this.debug={removal:this.debug.removal,phase:best?'planned':'no_viable_plan',candidates:nodes.length,
+    this.debug={decision:decision.reason,removal:this.debug.removal,phase:best?'planned':'no_viable_plan',candidates:nodes.length,
       holes:{own:shape(b,me.floored()),target:shape(b,enemy.position.floored())},
       reasons:ctx.reasons,excluded,details:nodes.slice(0,24).map(n=>({
         point:n.point,range:n.range,actor:n.actor?String(n.actor.id):null,damage:n.damage,self:n.self,
@@ -327,7 +359,7 @@ class Chain {
     if(plan?.payload&&!this.r.config.chain)return fail('chain_disabled');
     if(!plan||plan.target!==String(enemy.id))return fail('target_changed');
     if(plan.generation!==b.worldGeneration||plan.dimension!==b.dimensionId)return fail('world_changed');
-    if(plan.origin.distanceTo(enemy.position)>.45)return fail('target_moved_'+plan.origin.distanceTo(enemy.position).toFixed(2));
+    if(plan.origin.distanceTo(enemy.position)>((this.sent?.size||plan.trigger?.actor||plan.payload?.actor) ? 1.25 : .45))return fail('target_moved_'+plan.origin.distanceTo(enemy.position).toFixed(2));
     const ctx=this.context(enemy,now);ctx.reasons={};
     if(plan.linkedGroup?.length)ctx.allowGroups=true;
     const update=node=>{
@@ -415,7 +447,7 @@ class Chain {
         s.partner&&at(option.trigger.point,s.partner)))return null;
       return this.plan=option;
     }
-    const stamp=[enemy.id,b.health,this.r.config.chain,b.dimensionId,
+    const stamp=[enemy.id,b.health,this.r.config.chain,this.r.config.crystalWallPlace,this.r.config.crystalSelfDamage,b.dimensionId,
       ...b.entity.position.toArray().map(n=>Math.round(n*8)),...['maxMyChainDamage','chainRange','chainTriggerRange','crystalPlaceRange','crystalBreakRange'].map(k=>this.r.config[k]),...[enemy.position.x,enemy.position.y,enemy.position.z].map(n=>Math.round(n*2)),
       b.worldGeneration,b.worldMirror?.revision,b.inventoryRevision,availableStock(b).count,...actors.filter(crystal).map(a=>a.id)].join('|');
     if(this.miss===stamp&&now<this.retry)return null;
@@ -451,6 +483,9 @@ class Chain {
           !valid(b,lease)||!ca.lookGuard(node.point,'chain_place')||
           ca.failedBases.get(key(node.q))>Date.now()||
           !vacant(b,{...defaults,...c},node.q,this.actors()))break;
+        if(!safety.directSafe(ca,plan.trigger.point,'chain_dispatch',plan.payload?.point)){
+          ca.stopReason='self_damage';this.plan=null;break;
+        }
         const at=Date.now(),id=key(node.q);
         const source=b.items[lease.crystalSlot];
         if(!dispatch(b,base,this.retiring?[...this.retiring]:undefined))break;
@@ -512,17 +547,23 @@ class Chain {
     const lease=hand.claim(b,'crystal-break');
     try{
       restoreSword(this.r,enemy);
-      await ca.rotate(b,aim(plan.trigger.point),false,false,signal,require('./combat').crystalBox(plan.trigger.point));
+      const exposed=safety.visiblePoint(b,plan.trigger.point);
+      if(!exposed){ca.stopReason='attack_occluded';return false;}
+      const box=lineOfSight(b,plan.trigger.point.offset(0,.08,0))?require('./combat').crystalBox(plan.trigger.point):null;
+      await ca.rotate(b,exposed,false,false,signal,box);
       const current=this.live(enemy,signal);
       if(!current||!this.refresh(plan,current,Date.now())||plan.missing)return false;
       const a=plan.trigger.actor;
+      if(!safety.directSafe(ca,plan.trigger.point,'chain_attack',plan.payload?.point)){
+        ca.stopReason='self_damage';this.plan=null;return false;
+      }
       const queued=performance.now();
-      if(!a||b.actors.get(String(a.id))!==a||!crystal(a)||!ca.lookGuard(aim(a.position),'chain_break')||
+      if(!a||b.actors.get(String(a.id))!==a||!crystal(a)||!lineOfSight(b,exposed)||!ca.lookGuard(exposed,'chain_break')||
          b.actionHandBusy!==lease||b.attack(a)===false)return false;
       ca.obs.time('breakQueue',queued);
       const ids=[String(a.id)];
       if(plan.payload)ids.push(String(plan.payload.actor.id));
-      ca.obs.sentAttack(ids,plan.target,{enemy:plan.loss,own:plan.risk});
+      ca.obs.sentAttack(ids,plan.target,{enemy:plan.loss,own:plan.risk,selfHP:plan.self});
       ca.lastBreak=Date.now();ca.lastAction='break';ca.state='Crystal消失待ち';
       this.strike={ids,layout:this.layout(plan),target:plan.target,trigger:plan.trigger.point.clone(),payload:plan.payload?.point.clone(),at:ca.lastBreak,until:ca.lastBreak+ca.obs.timeout()};
       this.debug.phase='awaiting_removal';this.debug.lastRequest=describe(plan);
@@ -575,4 +616,4 @@ class Chain {
   }
 
 }
-module.exports={Chain,defaults};
+module.exports={Chain,defaults,selectPlan};

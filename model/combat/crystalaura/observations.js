@@ -67,14 +67,19 @@ class Observations{
     const id=String(p.runtime_entity_id);
     const value=p.attributes?.find(a=>a.name==='minecraft:health')?.current;
     if(!Number.isFinite(value))return;
-    // Damage check: the first health update after our explosion is the measured
-    // value for that sample (only for entities the server reports health for;
-    // most servers report only our own health, not other players').
+    // A health packet is not a damage-source receipt. Do not attribute one
+    // health change to every overlapping explosion, or to two successive reads.
     const now=Date.now(),own=String(this.b._runtimeEntityId??'')===id;
-    for(const s of this.samples){
-      if(!s.removedAt||now-s.removedAt>600)continue;
-      if(own&&s.ownMeasured==null&&Number.isFinite(s.ownBefore)){s.ownMeasured=Math.max(0,s.ownBefore-value);s.ownError=s.ownMeasured-(s.estimate.own||0);}
-      if(id===s.target&&s.hpMeasured==null&&s.hpBefore!=null){s.hpMeasured=Math.max(0,s.hpBefore-value);s.error=s.hpMeasured-s.estimate.enemy;}
+    const field=own?'ownMeasured':'hpMeasured',seen=own?'ownReadAt':'targetReadAt';
+    const candidates=this.samples.filter(s=>s.removedAt&&now-s.removedAt<=600&&(own||s.target===id));
+    for(const s of candidates){
+      if(s[seen]!=null)continue;
+      s[seen]=now;
+      if(candidates.length>1){s[own?'ownAmbiguous':'targetAmbiguous']=true;continue;}
+      const before=own?s.ownBefore:s.hpBefore;
+      if(!Number.isFinite(before))continue;
+      s[field]=Math.max(0,before-value);
+      s[own?'ownError':'error']=s[field]-(own?s.estimate.own:s.estimate.enemy);
     }
     if(this.health.size>=96&&!this.health.has(id))this.health.delete(this.health.keys().next().value);
     this.health.set(id,{value,at:Date.now()});
@@ -83,7 +88,7 @@ class Observations{
     this.lastHurt.clear();this.lastBlast?.clear();this.blasts?.clear();this.hurtSource?.clear();
     this.blastHurtRate=0;this.ca.runtime.kaIframe=null;this.ca.runtime.postMelee=null;
     this.ca.failedBases?.clear();this.ca.misses?.clear();this.ca.predictState={enabled:false,windows:0,matched:0,missed:0};
-    this.ca.lastProgressAt=0;this.ca.runtime.chaseState=null;this.ca.replaceBlockedUntil=this.ca.replaceMisses=0;this.observedMax={};
+    this.b.caWalls=null;this.ca.lastProgressAt=0;this.ca.runtime.chaseState=null;this.ca.replaceBlockedUntil=this.ca.replaceMisses=0;this.observedMax={};
     this.lastNotice=null;this.baseRates.clear();this.waitReasons={};this.health.clear();this.samples=[];this.pending=[];ca.pipeline?.reset();ca.pendingBreak=ca.pendingCrystal=null;ca.baseCache=null;};
   for(const [k,f]of this.listeners())this.b.on?.(k,f);
   this.b.client?.on?.('update_attributes',this.attributes);
@@ -130,6 +135,7 @@ class Observations{
  prune(now){
   this.pending=this.pending.filter(r=>{
    if(!r.expired&&now>=r.until){r.expired=true;this.stats[r.kind].expired++;
+    if(r.kind==='place')require('./safety').wallOutcome(this.b,r,false);
     push(this.history,{...r,reason:r.baseEcho&&r.baseEcho.runtime!==r.blockRuntime?'base_changed_without_spawn':
         r.slotEcho&&r.slotEcho.count<r.count?'stock_changed_without_spawn':'no_matching_notification',elapsedMs:now-r.at},32);}
    return now<=r.until+2000;
@@ -167,6 +173,7 @@ class Observations{
   const s=this.stats[row.kind],ms=Math.max(0,now-row.at);
   s.observed++;s.totalMs+=ms;push(s.events,now,128);
   if(row.expired)s.late++;
+  if(row.kind==='place')require('./safety').wallOutcome(this.b,row,true);
   if(row.kind==='place'&&Number.isFinite(row.distance)){
    this.observedMax??={};
    if(row.distance>(this.observedMax.place?.max||0))this.observedMax.place={max:row.distance,measure:'eye_to_top_center',at:now};
@@ -242,7 +249,7 @@ class Observations{
   }
  }
  sentAttack(ids,target,estimate){
-  const row=this.send('break',{id:ids[0],target});
+  const row=this.send('break',{id:ids[0],target,selfHP:estimate?.selfHP??estimate?.own});
   // v0.3.36: KillAura reads this to avoid sending a sword hit into the
   // invulnerability window that this explosion is about to start.
   if(target!=null){const key=String(target),ref=this.b.combatResponseMs||300,list=((this.blasts??=new Map()).get(key)||[]);
@@ -266,9 +273,9 @@ class Observations{
    return {samples:rows.length,meanEstimate:+est.toFixed(2),meanMeasured:+meas.toFixed(2),
     meanAbsError:+(rows.reduce((a,x)=>a+Math.abs(x[m]-(e(x)||0)),0)/rows.length).toFixed(2),bias:+(meas-est).toFixed(2)};};
   const enemy=agg(this.samples,'hpMeasured',x=>x.estimate.enemy),own=agg(this.samples,'ownMeasured',x=>x.estimate.own);
-  return {enemy,own,windows:this.samples.length,
+  return {enemy,own,windows:this.samples.length,ambiguousOwn:this.samples.filter(x=>x.ownAmbiguous).length,
    note:enemy.samples?'measured = first health update within 600 ms after removal; healing/absorption/other hits overlap':
-    'enemy health is not reported by this server (no update_attributes for other players), so enemy damage cannot be measured; own damage only'};
+    'enemy health not reported or ambiguous; HP changes may include other hits, healing or a Totem pop'};
  }
  snapshot(){
   const now=Date.now();this.prune(now);this.noticeActive();

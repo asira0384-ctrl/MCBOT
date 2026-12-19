@@ -644,6 +644,10 @@ class Runtime {
     if(md.recentSwitches)md.recentSwitches=md.recentSwitches.filter(t=>now-t<5000);
   }
   updateCombatChase(enemy){
+    if(this.selfDefense?.ownsRoute?.()){
+      this.noteMovementOwner('self-hole');
+      return;
+    }
     if(this.selfDefense?.adjust||this.selfDefense?.task||this.holePosition?.plan||this.holePosition?.ownsInput){
       this.noteMovementOwner(this.holePosition?.ownsInput?'position':'defense');
       return;
