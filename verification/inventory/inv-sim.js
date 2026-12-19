@@ -93,7 +93,7 @@ async function run(name,oneWay,background,wear=false){
  durations.sort((x,y)=>x-y);
  return {scenario:name,root:path.basename(ROOT),oneWayMs:oneWay,background:!!background,ops:ops.length,
   avgMs:Math.round(durations.reduce((s,x)=>s+x,0)/durations.length),p50Ms:durations[Math.floor(durations.length/2)],maxMs:durations.at(-1),totalMs:durations.reduce((s,x)=>s+x,0),
-  failures,falseRejections,serverApplied:server.applied,serverRejected:server.rejected,resyncRequests:bot.inventoryResyncs,snapshots:server.snapshots,consistent,errors:[...new Set(errors)].slice(0,3)};
+  failures,falseRejections,serverApplied:server.applied,serverRejected:server.rejected,resyncRequests:bot.inventoryResyncs,snapshots:server.snapshots,consistent,errors:[...new Set(errors)].slice(0,3),lastStage:bot.lastInventoryStage?{finished:!!bot.lastInventoryStage.finishedAt,status:bot.lastInventoryStage.status||null}:null,byOutcome:bot.inventoryStats?.byOutcome||null};
 }
 if(require.main===module){
  (async()=>{

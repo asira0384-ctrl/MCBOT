@@ -42,6 +42,13 @@ class Travel{
  rollback(){
   const stats=this.stats??={replans:0,emptyPlans:0,backoffSkips:0,stuck:0,corrections:0,correctionAvoided:0,lastReplanAt:0,lastEmptyAt:0};
   stats.corrections++;
+  // v0.3.36: per-correction record for Debug: distance, who was moving the
+  // bot, speed and what was active, so repeated corrections can be traced.
+  {const c=this.bot.lastCorrection,r=this.runtime,v=this.bot.entity?.velocity;
+   const row={at:Date.now(),kind:c?.kind||null,distance:c?+c.distance.toFixed(2):null,owner:r.movementDebug?.owner||null,horizontalSpeed:v?+Math.hypot(v.x,v.z).toFixed(3):null,
+    sprint:!!this.bot.controlState?.sprint,sneak:!!this.bot.controlState?.sneak,following:!!this.following,walking:!!this.walking,flight:!!this.flight,escaping:this.escaping?.phase||null,speedCap:this.recovery?.until>Date.now()?this.recovery.speed:null};
+   (this.correctionLog??=[]).push(row);if(this.correctionLog.length>16)this.correctionLog.shift();
+   const by=this.correctionsByOwner??={};by[row.owner||'none']=(by[row.owner||'none']||0)+1;}
   // Forward/back loop: the server keeps correcting the same step, and the
   // planner chose that step again. After two corrections near the same place
   // within 8 s, avoid the last attempted step for 15 s.
@@ -69,7 +76,16 @@ class Travel{
   if(this.following)this.lastRejectedRoute={destination:this.following.destination,stopRadius:this.following.stopRadius,until:Date.now()+700};
   if(this.following||this.circleSearch)this.stopFollowing();this.collisionRecovery={phase:'replan',at:Date.now()};
   this.groundPlan=null;this.floorEscape=null;this.bot.straightTimerActive=false;const now=Date.now();this.recentCorrections=(this.recentCorrections||[]).filter(t=>now-t<6000);this.recentCorrections.push(now);this.corrections=(this.corrections||0)+1;this.flightSlowUntil=now+5000;
-  const protectedAnti=this.runtime.protectAnti?.(),duration=protectedAnti?300:Math.min(600,250+this.recentCorrections.length*50);this.recovery={until:now+10000,speed:Math.max(.07,.18*Math.pow(.78,Math.min(4,this.recentCorrections.length-1))),corrections:this.recentCorrections.length};this.runtime.speedBlockedUntil=now+duration;
+  const protectedAnti=this.runtime.protectAnti?.(),duration=protectedAnti?300:Math.min(600,250+this.recentCorrections.length*50);// v0.3.36: the slowdown after a rollback lasted 10 s and every correction
+  // restarted it. It is now "Rollback Slowdown" (Speed module, default 300 ms),
+  // separate from the short safety stop (speedBlockedUntil), and a storm of
+  // corrections cannot keep it alive for more than 2 s in a row.
+  {const cfg=this.runtime.worker.state.desktopSettings?.Speed||{},ms=Math.max(0,Math.min(3000,Number(cfg['Rollback Slowdown']??300)||0));
+   const since=this.recovery?.until>now&&this.recovery.generation===this.bot.worldGeneration?this.recovery.since:now;
+   const until=Math.min(now+ms,since+Math.max(ms,2000));
+   this.recovery={since,until,durationMs:ms,generation:this.bot.worldGeneration,speed:Math.max(.07,.18*Math.pow(.78,Math.min(4,this.recentCorrections.length-1))),corrections:this.recentCorrections.length,storm:until<now+ms};
+   (this.stats??={}).rollbacks=(this.stats.rollbacks||0)+1;}
+  this.runtime.speedBlockedUntil=now+duration;
   this.blockFlightUntil=now+(this.recentCorrections.length>=3?Math.min(5000,this.recentCorrections.length*500):duration);if(!protectedAnti)this.runtime.burrowBlockedUntil=now+duration+300;
   if(this.embed)this.rememberAnti();
   if(this.antiAnchor&&now-this.antiAnchor.at<30000)this.antiRecovery={...this.antiAnchor,at:now};
@@ -236,7 +252,7 @@ class Travel{
   if(pending?.size){const x=Math.floor(c.x),y=Math.floor(c.y),z=Math.floor(c.z),d=this.bot.dimensionId,now=Date.now();
    for(const yy of [y,y+1]){const k=`${d}:${x},${yy},${z}`,until=pending.get(k);if(until){if(until>now)return true;pending.delete(k);}}}
   if(!this.avoidCells?.size)return false;const k=`${this.bot.dimensionId}:${Math.floor(c.x)},${Math.floor(c.y)},${Math.floor(c.z)}`,until=this.avoidCells.get(k);if(!until)return false;if(until<=Date.now()){this.avoidCells.delete(k);return false;}return true;}
- movementSpeed(speed){if(this.recovery?.until>Date.now())return Math.min(speed||.21,this.recovery.speed);return speed;}
+ movementSpeed(speed){const r=this.recovery;if(r&&r.until>Date.now()&&r.generation===this.bot.worldGeneration)return Math.min(speed||.21,r.speed);if(r&&(r.until<=Date.now()||r.generation!==this.bot.worldGeneration))this.recovery=null;return speed;}
  dropLimit(){const n=Number(this.runtime.worker.state.maxDrop??64);return Number.isInteger(n)?Math.max(0,Math.min(384,n)):64;}
  lavaAllowed(){const w=this.runtime.worker;return !(w.running||w.cleanupRequested)&&this.runtime.config.lavaWalk!==false&&((this.bot.effects?.get(12)?.expires||0)>Date.now()+8000||!!this.bot.find?.('enchanted_golden_apple'));}
  groundOptions(extra={}){return {bridgeLava:this.runtime.worker.running&&this.runtime.worker.state.nukeLavaMode!==false,allowLava:this.lavaAllowed(),maxDrop:this.dropLimit(),canDig:block=>this.canDig(block),blocked:(a,c)=>this.edgeBlocked(a,c),...extra};}

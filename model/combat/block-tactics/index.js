@@ -166,6 +166,10 @@ async function selfAnvil(r,signal){
  const selfDefense=require('../defense/self-defense'),selfPosition=r.selfDefense.pose().floored(),onSelf=!!r.config.feettrap&&selfDefense.protectedHole(b,selfPosition);
  if(!onSelf)return false;
  const p=selfPosition;
+ // v0.3.36: only with the whole body inside the hole cell and standing still;
+ // placing while passing through put the anvil over the wrong cell.
+ {const pos=b.entity.position,v=b.entity.velocity||{x:0,z:0};
+  if(!(pos.x-p.x>=.29&&pos.x-p.x<=.71&&pos.z-p.z>=.29&&pos.z-p.z<=.71)||Math.hypot(v.x||0,v.z||0)>=.06){r.selfAnvilState={phase:'waiting',reason:'not_settled_in_hole',at:now};return false;}}
  const range=r.worker.state.desktopSettings.SelfAnvil?.Range??5;
  const q=p.offset(0,2,0),id=key(q),last=r.selfAnvilLast||{},settings=r.worker.state.desktopSettings.SelfAnvil||{};
  if(last.id===id&&now-last.at<(settings['Retry Delay']??1000))return false;
@@ -195,7 +199,7 @@ async function selfAnvil(r,signal){
     temporary=[];
     for(const position of steps){
      await b.place(position,b.find(name),signal,{timeout:1400,beforeSend:guard});
-     temporary.push(position);
+     temporary.push(position);(r.selfAnvilStats??={placed:0,failed:0,supportPlaced:0}).supportPlaced++;
      if(settings['Reuse Support']===false)(r.anvilSupport??=[]).push({position,center:p,stateId:b.blockAt(position)?.stateId,generation:b.worldGeneration,dimension:b.dimensionId});
     }
     break;
@@ -206,14 +210,19 @@ async function selfAnvil(r,signal){
   await b.place(q,b.find(item.name),signal,{timeout:Math.max(1000,(b.rttMs||150)*4),beforeSend:guard,confirmPlacement:()=>column.some(pos=>selfDefense.isAnvil(b.blockAt(pos)))});
   r.ownAnvil={cell:p,dimension:b.dimensionId,generation:b.worldGeneration,phase:selfDefense.isAnvil(b.blockAt(p))?'landed':'awaiting_fall'};
   r.selfAnvilLast.pendingUntil=Date.now()+Math.max(300,(b.rttMs||100)*3);
-  (r.selfAnvilStats??={placed:0,failed:0,supportPlaced:0}).placed++;r.selfAnvilState={phase:'placed',at:Date.now(),supports:temporary?.length||0};
+  (r.selfAnvilStats??={placed:0,failed:0,supportPlaced:0}).placed++;
+  {const found=column.find(pos=>selfDefense.isAnvil(b.blockAt(pos)));const anvils=column.filter(pos=>selfDefense.isAnvil(b.blockAt(pos))).length;
+   if(anvils>1)r.selfAnvilStats.duplicates=(r.selfAnvilStats.duplicates||0)+1;
+   r.selfAnvilState={phase:'placed',at:Date.now(),expected:{...q},actual:found?{...found}:null,hole:{...p},supports:(temporary||[]).map(t=>({...t})),anvilsInColumn:anvils};}
   delete r.featureErrors?.SelfAnvil;
   return true;
  }catch(error){if(!signal.aborted){r.featureErrors??={};r.featureErrors.SelfAnvil={message:error.message,at:Date.now(),retryAt:Date.now()+1000};
    // An unconfirmed anvil placement may still land: check the column for
    // 2.5 s before trying again (duplicate anvils otherwise).
    if(r.selfAnvilLast?.id===id)r.selfAnvilLast.pendingUntil=Date.now()+2500;
-   (r.selfAnvilStats??={placed:0,failed:0,supportPlaced:0}).failed++;r.selfAnvilState={phase:'failed',reason:error.message,at:Date.now()};}return false;}
+   (r.selfAnvilStats??={placed:0,failed:0,supportPlaced:0}).failed++;
+   if(/アイテム移動|inventory/i.test(error.message))r.selfAnvilStats.inventoryErrors=(r.selfAnvilStats.inventoryErrors||0)+1;
+   r.selfAnvilState={phase:'failed',reason:error.message,at:Date.now(),expected:{...q},hole:{...p},supports:(temporary||[]).map(t=>({...t}))};}return false;}
  finally{try{if(temporary?.length&&settings['Reuse Support']===false)await cleanupAnvilSupport(r,signal);}finally{r.selfAnvilBusy=false;}}
 }
 

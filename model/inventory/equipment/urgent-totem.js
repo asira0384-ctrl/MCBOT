@@ -105,7 +105,7 @@ class UrgentTotem {
     const b = this.bot;
     if (this.closed || !b.connected || b.ended || now() < this.nextSync) return false;
     this.nextSync = now() + Math.max(250, 2 * (b.rttMs || 100));
-    inventory.requestSync(b);
+    inventory.requestSync(b,'offhand_controller');
     b.client._tick?.();
     return true;
   }

@@ -31,7 +31,16 @@ class Observations{
     const id=String(p.runtime_entity_id);
     if(this.lastHurt.size>=64&&!this.lastHurt.has(id))this.lastHurt.delete(this.lastHurt.keys().next().value);
     this.lastHurt.set(id,Date.now());
-    const row=this.pending.findLast(x=>x.kind==='ka'&&x.id===id);
+    // Does a requested explosion on this target actually hurt it? Learned per
+    // session so KillAura only waits for explosions that do.
+    // A sword hit still waiting for its answer makes the notification
+    // ambiguous; it is not counted for the explosion then.
+    {const bl=this.lastBlast?.get(id);if(bl&&!bl.judged&&Date.now()-bl.at<1000&&!this.pending.some(r=>r.kind==='ka'&&String(r.id)===id)){bl.judged=true;this.blastHurtRate=(this.blastHurtRate??0)*.8+.2;}}
+    // v0.3.36: match the send whose expected answer time is closest (the
+    // newest send used to take every notification, so KA latency in Debug
+    // was too low and the earlier, really ignored send was never counted).
+    const cands=this.pending.filter(x=>x.kind==='ka'&&x.id===id),cm=this.ca.runtime?.kaIframe?.confirmMs,t=Date.now();
+    const row=cm?cands.reduce((a,x)=>!a||Math.abs(t-x.at-cm)<Math.abs(t-a.at-cm)?x:a,null):cands[0];
     if(row)this.complete(row,'hurt_notification');
    }
   };
@@ -181,6 +190,10 @@ class Observations{
  }
  sentAttack(ids,target,estimate){
   const row=this.send('break',{id:ids[0],target});
+  // v0.3.36: KillAura reads this to avoid sending a sword hit into the
+  // invulnerability window that this explosion is about to start.
+  if(target!=null){const prev=this.lastBlast?.get(String(target));if(prev&&!prev.judged&&row.at-prev.at>=500)this.blastHurtRate=(this.blastHurtRate??0)*.8;
+   (this.lastBlast??=new Map()).set(String(target),{at:row.at,enemy:estimate?.enemy??null,judged:false});if(this.lastBlast.size>64)this.lastBlast.delete(this.lastBlast.keys().next().value);}
   if(estimate){
     const before=this.health.get(target);
     const entry={serial:row.serial,target,estimate,sent:row.at,

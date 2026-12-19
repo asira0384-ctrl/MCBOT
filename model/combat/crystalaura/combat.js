@@ -146,6 +146,8 @@ class CrystalCombat{
   }
   if(b.urgentOffhandPending||signal?.aborted||!enemy||b.handUse||b.actionHandBusy){
    this.obs.blocked=b.urgentOffhandPending?'offhand':b.handUse?'consuming':b.actionHandBusy?'hand_busy':'inactive';
+   // v0.3.36: who held the hand while CrystalAura wanted it (KA/CA contention).
+   if(b.actionHandBusy||b.urgentOffhandPending||b.handUse){const k=b.actionHandBusy?.kind||this.obs.blocked;(this.counters.handBlockedBy??={})[k]=(this.counters.handBlockedBy[k]||0)+1;}
    return false;
   }
   this.obs.blocked=null;
@@ -348,28 +350,48 @@ class CrystalCombat{
   this.state=crystal?'Jetpack: 自分のCrystalを起爆':'Jetpack: 自分のCrystal受信待ち';return true;
  }
 
- plan(enemy){const b=this.bot,p=enemy.position.floored(),eye=b.entity.position.offset(0,1.62,0);
+ plan(enemy){const b=this.bot,p=enemy.position.floored(),eye=b.entity.position.offset(0,1.62,0),now=Date.now();
+  // v0.3.36: all four sides are evaluated and the best one is used (the
+  // first valid side in a fixed order was used before). Every side's
+  // rejection is kept for Debug, and a spot whose piston came back with the
+  // wrong facing twice is not used again for 30 s.
+  const directions=[],candidates=[];
   for(const [x,z]of [[1,0],[-1,0],[0,1],[0,-1]]){
-   const base=b.blockAt(p.offset(x,0,z)),pistonPos=p.offset(x*2,1,z*2),support=b.blockAt(pistonPos.offset(0,-1,0)),pedestal=air(support)&&!!b.find('obsidian')&&solid(b.blockAt(pistonPos.offset(0,-2,0)));
-   if(!base||!['obsidian','bedrock'].includes(base.name)||!air(b.blockAt(base.position.offset(0,1,0)))||!air(b.blockAt(base.position.offset(0,2,0)))||!(solid(support)||pedestal)||!(air(b.blockAt(pistonPos))||['piston','sticky_piston'].includes(b.blockAt(pistonPos)?.name))||!b.reach(support)||!b.reach(base)||!b.reach({position:pistonPos}))continue;
-   if(pedestal&&!placementSupport(b,pistonPos.offset(0,-1,0)))continue;
-   const existing=b.blockAt(pistonPos),facing=x===1?4:x===-1?5:z===1?2:3;
+   const facing=x===1?4:x===-1?5:z===1?2:3,pistonPos=p.offset(x*2,1,z*2),row={side:{x,z},facing,piston:{x:pistonPos.x,y:pistonPos.y,z:pistonPos.z}};directions.push(row);
+   const reject=r=>{row.rejected=r;};
+   const bad=this.paBadSpots?.get(pistonPos.toString());if(bad&&bad.until>now&&bad.count>=2){reject('failed_spot:'+bad.reason);continue;}
+   const base=b.blockAt(p.offset(x,0,z)),support=b.blockAt(pistonPos.offset(0,-1,0)),pedestal=air(support)&&!!b.find('obsidian')&&solid(b.blockAt(pistonPos.offset(0,-2,0)));
+   if(!base||!['obsidian','bedrock'].includes(base.name)){reject('no_base');continue;}
+   if(!air(b.blockAt(base.position.offset(0,1,0)))||!air(b.blockAt(base.position.offset(0,2,0)))){reject('base_not_clear');continue;}
+   if(!(solid(support)||pedestal)){reject('no_support');continue;}
+   if(!(air(b.blockAt(pistonPos))||['piston','sticky_piston'].includes(b.blockAt(pistonPos)?.name))){reject('piston_cell_occupied');continue;}
+   if(!b.reach(support)||!b.reach(base)||!b.reach({position:pistonPos})){reject('out_of_reach');continue;}
+   if(pedestal&&!placementSupport(b,pistonPos.offset(0,-1,0))){reject('pedestal_unsupported');continue;}
+   const existing=b.blockAt(pistonPos);
    // v0.3.34: within one block horizontally, Nukkit/Bedrock servers turn a
    // placed piston UP when the eye is more than 2 blocks above it and DOWN
-   // when the block is above the eye, whatever the look direction. Such a
-   // piston was then dug and placed again in the same spot (or the facing
-   // mode was "learned" wrongly). Skip those spots.
-   if(air(existing)){const own=b.entity.position,eyeY=own.y+1.62;if(Math.abs(Math.floor(own.x)-pistonPos.x)<=1&&Math.abs(Math.floor(own.z)-pistonPos.z)<=1&&(eyeY-pistonPos.y>2||pistonPos.y-eyeY>0))continue;}
-   if(['piston','sticky_piston'].includes(existing?.name)&&pistonDirection(b,existing)!==facing)continue;
-   if(air(b.blockAt(pistonPos))&&!placementSupport(b,pistonPos,pedestal?[pistonPos.offset(0,-1,0)]:[]))continue;
+   // when the block is above the eye, whatever the look direction.
+   if(air(existing)){const own=b.entity.position,eyeY=own.y+1.62;if(Math.abs(Math.floor(own.x)-pistonPos.x)<=1&&Math.abs(Math.floor(own.z)-pistonPos.z)<=1&&(eyeY-pistonPos.y>2||pistonPos.y-eyeY>0)){reject('server_would_place_vertical');continue;}}
+   if(['piston','sticky_piston'].includes(existing?.name)&&pistonDirection(b,existing)!==facing){reject('existing_piston_wrong_facing');continue;}
+   if(air(b.blockAt(pistonPos))&&!placementSupport(b,pistonPos,pedestal?[pistonPos.offset(0,-1,0)]:[])){reject('piston_unsupported');continue;}
    // A piston between us and the base makes the next crystal click impossible.
-   // Validate sight lines with the future piston in place, before spending one.
-   if(!rayClear(b,eye,facePoint(base,1),{ignore:[base.position],blocks:[pistonPos]}))continue;
+   if(!rayClear(b,eye,facePoint(base,1),{ignore:[base.position],blocks:[pistonPos]})){reject('crystal_face_blocked_by_piston');continue;}
+   let found=null;
    for(const powerPos of [pistonPos.offset(x,0,z),pistonPos.offset(z,0,-x),pistonPos.offset(-z,0,x)]){
     if(!air(b.blockAt(powerPos))||!b.reach({position:powerPos})||!placementSupport(b,powerPos,[pistonPos])||!rayClear(b,eye,p.offset(.5,1.5,.5),{blocks:[pistonPos,powerPos]}))continue;
-    return {base,pistonPos,powerPos,pedestal,facing,enemyId:String(enemy.id)};
+    found={base,pistonPos,powerPos,pedestal,facing,enemyId:String(enemy.id)};break;
    }
-  }return null;
+   if(!found){reject('no_power_spot');continue;}
+   // Fewer blocks to place and a closer piston are better; an own piston
+   // already facing the target needs no placement at all.
+   const ready=['piston','sticky_piston'].includes(existing?.name);
+   row.score=+(eye.distanceTo(pistonPos.offset(.5,.5,.5))+(pedestal?1.5:0)-(ready?3:0)+(bad&&bad.until>now?2*bad.count:0)).toFixed(2);
+   candidates.push([row.score,found]);
+  }
+  this.paDirections={at:now,target:String(enemy.id),directions};
+  candidates.sort((u,v)=>u[0]-v[0]);
+  if(candidates[0])directions.find(d=>d.piston.x===candidates[0][1].pistonPos.x&&d.piston.z===candidates[0][1].pistonPos.z).chosen=true;
+  return candidates[0]?.[1]||null;
  }
  async pistonTick(enemy,signal){try{return await this.runPiston(enemy,signal);}catch(e){const p=this.piston;if(e.code!=='HAND_BUSY'&&!signal?.aborted)this.paRetryAt=Date.now()+1000;if(p){p.error=e.message;this.record(signal?.aborted?'pa_cancelled':'pa_'+(p.stage||'operation')+'_unconfirmed',{position:p.stage==='pedestal'?p.pistonPos.offset(0,-1,0):p.stage==='power'?p.powerPos:p.pistonPos,error:e.message});this.state='PA: '+p.stage+' のサーバー確認待ち';}throw e;}}
  async runPiston(enemy,signal){
@@ -384,7 +406,10 @@ class CrystalCombat{
    if((!b.find('piston')&&!b.find('sticky_piston'))||!b.find('redstone_block')||!b.find('end_crystal')){this.state='PA: ピストン・レッドストーンブロック・Crystalが必要';return false;}
    if(!plan){this.state='PA: 到達可能な設置配置がありません';return false;}
    if(!ownClear(this.runtime,plan.base.position.offset(.5,1,.5))){this.state='PA: 自分・他Botへの爆発を回避';return false;}
-   this.piston=p={...plan,hole:enemy.position.floored(),placed:false,power:false,createdAt:Date.now(),stage:'pedestal',ownedPiston:air(b.blockAt(plan.pistonPos))};this.pistonSerial=(this.pistonSerial||0)+1;this.record('pa_plan',{piston:plan.pistonPos,base:plan.base.position,power:plan.powerPos});
+   this.piston=p={...plan,hole:enemy.position.floored(),placed:false,power:false,createdAt:Date.now(),stage:'pedestal',ownedPiston:air(b.blockAt(plan.pistonPos))};this.pistonSerial=(this.pistonSerial||0)+1;
+   // Time spent in each stage (pedestal, piston, crystal, power, ...).
+   {let stage=p.stage,since=Date.now();p.stageMs={};Object.defineProperty(p,'stage',{enumerable:true,configurable:true,get:()=>stage,set:v=>{const t=Date.now();p.stageMs[stage]=(p.stageMs[stage]||0)+t-since;stage=v;since=t;}});}
+   this.record('pa_plan',{piston:plan.pistonPos,base:plan.base.position,power:plan.powerPos});
    const support=plan.pistonPos.offset(0,-1,0);
    // Use the existing floor as-is. Build an obsidian pedestal only in known air.
    if(!solid(b.blockAt(support))){
@@ -403,12 +428,45 @@ class CrystalCombat{
    p.placed=['piston','sticky_piston'].includes(b.blockAt(p.pistonPos)?.name);
   }
   const block=b.blockAt(p.pistonPos),facing=pistonDirection(b,block);p.receivedFacing=Number.isFinite(facing)?facing:null;
+  // v0.3.36: what the server confirmed for each piston we placed, next to
+  // what was requested and the rotation that was sent with it.
+  if(p.ownedPiston&&p.placed&&Number.isFinite(facing)&&p.facingLogged!==this.pistonSerial){p.facingLogged=this.pistonSerial;
+   const rot=b.lastPlacement?.rotation||{},deg=v=>Number.isFinite(v)?+(v*180/Math.PI).toFixed(1):null,own=b.entity.position;
+   const row={at:Date.now(),position:{x:p.pistonPos.x,y:p.pistonPos.y,z:p.pistonPos.z},expectedFacing:p.facing,actualFacing:facing,wireFacing:Number(block?.properties?.facing_direction),
+    ok:facing===p.facing,result:facing===p.facing?'ok':[0,1].includes(facing)?'vertical':facing==={2:3,3:2,4:5,5:4}[p.facing]?'reversed':'rotated',
+    facingMode:b.pistonFacingMode||'default',wireEncoding:b.pistonWireOpposite?'opposite':'canonical',yawDeg:deg(rot.yaw),pitchDeg:deg(rot.pitch),wireYaw:Number.isFinite(b.lastInputYaw)?+b.lastInputYaw.toFixed(3):null,
+    botOffset:{x:+(own.x-p.pistonPos.x-.5).toFixed(2),y:+(own.y+1.62-p.pistonPos.y).toFixed(2),z:+(own.z-p.pistonPos.z-.5).toFixed(2)},stageMs:p.stageMs||null};
+   (this.paFacingLog??=[]).push(row);if(this.paFacingLog.length>12)this.paFacingLog.shift();
+   const st=this.paFacingStats??={ok:0,reversed:0,vertical:0,rotated:0};st[row.result]++;
+   if(!row.ok){const k=p.pistonPos.toString(),bad=this.paBadSpots??=new Map(),prev=bad.get(k);bad.set(k,{until:Date.now()+30000,count:(prev&&prev.until>Date.now()?prev.count:0)+1,reason:row.result});}}
   if(!Number.isFinite(facing)&&['piston','sticky_piston'].includes(block?.name)){this.state='PA: 向きの確定待ち';this.paRetryAt=Date.now()+150;this.record('pa_direction_unknown',{properties:block.properties||{},wanted:p.facing});return false;}
   if(!['piston','sticky_piston'].includes(block?.name)||Number.isFinite(facing)&&facing!==p.facing){this.paRetryAt=Date.now()+600;p.error='ピストンが敵を向いていません';const opposite={2:3,3:2,4:5,5:4};
    if([0,1].includes(facing))this.record('pa_vertical_piston',{wanted:p.facing,received:facing,eyeY:+(b.entity.position.y+1.62).toFixed(2),pistonY:p.pistonPos.y});
    if(p.ownedPiston&&!p.learnedFacing&&facing===opposite[p.facing]){p.learnedFacing=true;b.pistonFacingMode=b.pistonFacingMode==='look'?'opposite':'look';const w=this.runtime.worker;if(w){w.state.pistonFacingMode=b.pistonFacingMode;this.runtime.manager.store?.save();}this.record('pa_orientation_learned',{wanted:p.facing,received:facing,mode:b.pistonFacingMode});}
    if(p.ownedPiston&&b.tool()&&!p.power&&['piston','sticky_piston'].includes(block?.name)){await b.dig(block,signal,undefined,{timeout:2500});this.piston=null;this.state='PA: 自分の逆向きピストンを回収して配置を再試行';return false;}if(p.ownedPiston&&!b.tool()){this.record('pa_stopped',{stage:p.stage,reason:'回収用ピッケル不足'});this.piston=null;}this.state='PA: ピストンが敵を向いていません。回収用ピッケルが必要です';return false;}
   delete p.error;const actualPower=b.blockAt(p.powerPos);
+  // v0.3.36: ground truth for the piston direction. The decoded
+  // facing_direction depends on the wire encoding setting, and the facing
+  // "learning" flipped the placement mode whenever the decoded value looked
+  // reversed, so one wrong decoding setting made every later piston truly
+  // reversed while it was reported as correct. Once the piston extends, the
+  // arm block sits on the side the head really points to.
+  if(p.power&&!p.armChecked&&p.ownedPiston){
+   const dirs={2:[0,0,-1],3:[0,0,1],4:[-1,0,0],5:[1,0,0],0:[0,-1,0],1:[0,1,0]};
+   for(const [code,[dx,dy,dz]] of Object.entries(dirs)){
+    const arm=b.blockAt(p.pistonPos.offset(dx,dy,dz));if(!/piston_arm_collision/.test(arm?.name||''))continue;
+    const actual=Number(code),decoded=p.receivedFacing,physicalOk=actual===p.facing,decodeOk=decoded===actual;
+    p.armChecked=true;p.armFacing=actual;
+    this.record('pa_arm_observed',{piston:p.pistonPos,wanted:p.facing,decoded,actual,physicalOk,decodeOk});
+    const row=this.paFacingLog?.findLast(x=>x.position.x===p.pistonPos.x&&x.position.y===p.pistonPos.y&&x.position.z===p.pistonPos.z);if(row){row.armFacing=actual;row.physicalOk=physicalOk;row.decodeOk=decodeOk;}
+    const w=this.runtime.worker;
+    if(!decodeOk&&[2,3,4,5].includes(actual)&&[2,3,4,5].includes(decoded)){b.pistonWireOpposite=!b.pistonWireOpposite;if(w){w.state.pistonWireEncoding=b.pistonWireOpposite?'opposite':'canonical';}this.record('pa_wire_encoding_corrected',{encoding:b.pistonWireOpposite?'opposite':'canonical'});}
+    if(!physicalOk&&[2,3,4,5].includes(actual)&&actual==={2:3,3:2,4:5,5:4}[p.facing]){b.pistonFacingMode=b.pistonFacingMode==='look'?'opposite':'look';if(w)w.state.pistonFacingMode=b.pistonFacingMode;this.record('pa_orientation_corrected_by_arm',{mode:b.pistonFacingMode});p.error='ピストンが実際には逆向きです（アームの位置で確認）';
+     (this.paFacingStats??={ok:0,reversed:0,vertical:0,rotated:0}).physicalReversed=(this.paFacingStats.physicalReversed||0)+1;}
+    if(w&&(!decodeOk||!physicalOk))this.runtime.manager?.store?.save();
+    break;
+   }
+  }
   if(p.powerRequestedAt&&actualPower?.name==='redstone_block'&&!p.power){p.power=true;this.record('pa_power_late_confirmation',{position:p.powerPos});}
   else if(p.power&&actualPower?.isAir){p.power=false;this.record('pa_power_removed',{position:p.powerPos});}
   let crystal=this.placedCrystal(p)||this.pushedCrystal(p);
@@ -484,7 +542,19 @@ class CrystalCombat{
    idPredict:{enabled:(c.crystalPredict||0)>0,window:c.crystalPredict||0,windows:this.predictState.windows,matched:this.predictState.matched,missed:this.predictState.missed,fastBreaks:this.counters.fastBreaks,
     note:'IDs are only used to recognise our own spawn early; attacks use server-announced IDs only',blindPackets:0},
    chain:{enabled:!!c.chain,pipeline:this.pipeline.limit,phase:this.chain.debug?.phase||null,selected:this.chain.debug?.selected||null,reasons:this.chain.debug?.reasons||null,excluded:(this.chain.debug?.excluded||[]).slice(0,8),fallback:this.chain.debug?.fallback||null,linkedGroupDetonations:this.chain.groupDetonations||0,groupReasons:this.chain.debug?.groupReasons||null},
+   chainRanges:{
+    chainRange:{value:c.chainRange??3.07,measures:'trigger crystal to payload crystal, entity position to entity position; also needs >=1 block and a clear ray between them'},
+    chainTriggerRange:{value:c.chainTriggerRange??3.74,measures:'bot feet position to the trigger crystal entity position (the crystal that is attacked)'},
+    crystalBreakRange:{value:c.crystalBreakRange??c.blockReach??5,measures:'bot feet position to a crystal attacked without a chain'},
+    crystalPlaceRange:{value:c.crystalPlaceRange??null,measures:'bot eye (feet+1.62) to the closest point of the base block'},
+    payloadToTarget:{value:4,measures:'payload crystal to target feet (fixed)'},
+    selected:this.chain.plan?{triggerToBot:+this.chain.plan.trigger.point.distanceTo(b.entity.position).toFixed(2),link:this.chain.plan.payload?+this.chain.plan.trigger.point.distanceTo(this.chain.plan.payload.point).toFixed(2):null,payloadToTarget:this.chain.plan.payload&&r.target?.position?+this.chain.plan.payload.point.distanceTo(r.target.position).toFixed(2):null}:null,
+    planAborts:this.chain.abortReasons||{},lastRefreshFailure:this.chain.refreshFail||null,
+    fallbackToSingle:'when no chain plan exists the normal single-crystal path keeps running; chain rejections never stop it'},
    exclusions:this.lastExclusions||null,
+   pistonAura:{facingStats:this.paFacingStats||{},facingLog:(this.paFacingLog||[]).slice(-6),directions:this.paDirections||null,badSpots:this.paBadSpots?[...this.paBadSpots].filter(([,v])=>v.until>now).map(([k,v])=>({spot:k,...v})):[],stage:this.piston?.stage||null,stageMs:this.piston?.stageMs||null,
+    facingCodes:'0 down, 1 up, 2 north(-z), 3 south(+z), 4 west(-x), 5 east(+x)'},
+   contention:{handBlockedBy:this.counters.handBlockedBy||{},note:'tick counts where CrystalAura found the main hand held by another owner'},
    autoCity:this.autoCity||null,
    damage:this.obs.damageSummary?.()||null,
    rotationDiagnostics:{mismatches:rot.mismatches||0,lastMismatch:rot.lastMismatch||null,conflicts:rot.conflicts||null,byOwner:rot.byOwner||null,lastTimeout:rot.lastTimeout||null},

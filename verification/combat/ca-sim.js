@@ -203,7 +203,7 @@ async function runScenario(name,o={}){
   t.after(()=>clearInterval(digPoll));
  }
  const start=Date.now(),cpu0=process.cpuUsage();
- r.config.crystalaura=true;r.wakeCombat();
+ r.config.crystalaura=!o.caOff;r.wakeCombat();
  const trace=[];
  const sample=setInterval(()=>{if(!process.env.SIM_GAP)return;const sm=r.crystals.debugSummary?.()||{};trace.push({t:Date.now(),state:r.crystals.state,stop:sm.stopReason,chain:sm.chain?.phase,sel:!!sm.chain?.selected,
   lease:b.actionHandBusy?.kind||null,pc:!!r.crystals.pendingCrystal,pb:!!r.crystals.pendingBreak,live:[...b.actors.values()].filter(a=>/crystal/.test(a.name||a.type||'')).length,srv:server.crystals.size,
@@ -224,7 +224,7 @@ async function runScenario(name,o={}){
  const result={scenario:name,seconds:+elapsed.toFixed(1),latencyMs:latency,
   placeSent:stats.placeSent,placeAccepted:stats.placeOk,placeRejected:stats.placeRejected,
   breakSent:stats.breakSent,breakAccepted:stats.breakOk,breakIgnored:stats.breakIgnored,blindIdAttacks:stats.predictedBlind,
-  removed:stats.removed,digs:stats.digs,chainLinks:stats.links,kaSent:stats.kaSent,kaHit:stats.kaHit,kaWastedInIframe:stats.kaIframe,
+  removed:stats.removed,digs:stats.digs,chainLinks:stats.links,kaSent:stats.kaSent,kaHit:stats.kaHit,kaWastedInIframe:stats.kaIframe,explosionHurts:stats.explosionHurts||0,
   cpuPercent:+((cpu.user+cpu.system)/10/(elapsed*1000)).toFixed(1),
   crystalsPerSecond:+(stats.removed/elapsed).toFixed(2),
   placeSuccessRate:stats.placeSent?+(stats.placeOk/stats.placeSent).toFixed(3):null,
@@ -253,6 +253,10 @@ const scenarios={
  'high-latency':{latency:150,jitter:60},
  // Field-like KA: RTT ~250 ms and the hurt notification ~80 ms after that.
  'ka-field':{ka:true,latency:120,jitter:15,hurtDelay:80},
+ // KA alone (CrystalAura off) on the same link, to separate KA's own losses
+ // from contention with CrystalAura.
+ 'ka-only-field':{ka:true,caOff:true,latency:120,jitter:15,hurtDelay:80},
+ 'ka-only-explosions':{ka:true,caOff:true,latency:120,jitter:15,hurtDelay:80,explosionIframe:true},
  // Jumping target: placements must stay relative to the ground it lands on.
  'jumping-target':{jump:true},
  // Same, with crystal explosions also making the target invulnerable.

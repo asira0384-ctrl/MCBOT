@@ -45,6 +45,9 @@ const scenarios={
  // wall landed in the cell the chase had just entered). The server sends no
  // correction. Measures how long the bot stays frozen.
  'overlap-freeze':{ticks:200,sword:true,start:[1.32,64,.5],spawnBlock:{tick:0,cell:[1,64,0]},enemy:[[8.5,64,.5]],config:{killaura:true}},
+ // Speed + rollback: the server corrects the bot back 0.4 blocks once every
+ // 2 s while it chases a far target. Measures the time spent slowed down.
+ 'speed-rollback':{ticks:240,sword:true,enemy:[[13.5,64,.5]],config:{killaura:true,chaseSpeed:.27},rollbackEvery:40},
  // Static target diagonally away: straightness of the chase path.
  'chase-shallow':{ticks:160,sword:true,enemy:[[13.5,64,5.5]],config:{killaura:true}},
  // Target on an unreachable pillar while it shuffles: no route exists.
@@ -94,9 +97,11 @@ function run(name,o,t){
  const enemy={id:51n,name:'Enemy',player:true,dimension:0,position:new Vec3(...o.enemy[0])};
  b.actors.set('51',enemy);
  let corrections=0,lastOutside=b.entity.position.clone(),reversals=0,prevV=null,pathLen=0,cpu0=process.cpuUsage(),arrivedAt=null;
- const positions=[],reasons={};let headingChanges=0,maxYawStep=0,prevYaw=b.entity.yaw,heldTicks=0;
+ const positions=[],reasons={};let headingChanges=0,maxYawStep=0,prevYaw=b.entity.yaw,heldTicks=0,slowTicks=0;
  for(let i=0;i<o.ticks;i++){
   if(o.moveEvery&&i%o.moveEvery===0){const s=o.enemy[(i/o.moveEvery)%o.enemy.length];enemy.position=new Vec3(...s);}
+  if(o.rollbackEvery&&i>0&&i%o.rollbackEvery===0){const q=b.entity.position;c.emit('correct_player_move_prediction',{prediction_type:0,position:{x:q.x-.4,y:q.y+1.62,z:q.z},delta:{x:0,y:0,z:0},on_ground:true,tick:BigInt(i+1)});corrections++;}
+  if(r.travel.recovery&&r.travel.recovery.until>Date.now())slowTicks++;
   if(o.spawnBlock&&i===o.spawnBlock.tick)solid.add(k(...o.spawnBlock.cell));
   if(b.collisionState?.held)heldTicks++;
   if(o.lease==='alternate')b.actionHandBusy=i%2===0?{kind:'crystal',at:Date.now()}:null;
@@ -131,7 +136,7 @@ function run(name,o,t){
   cpuMs:+((cpu.user+cpu.system)/1000).toFixed(0),
   finalPosition:{x:+end.x.toFixed(2),y:+end.y.toFixed(2),z:+end.z.toFixed(2)},
   travelStats:r.travel.stats||null,standoff:r.movementDebug?.standoff||null,holePosition:r.holePosition.status||null,
-  featureErrors:Object.keys(r.featureErrors||{}),movementReasons:reasons,heldMs:heldTicks*50,collisionStats:b.collisionStats||null,headingChanges,maxYawStepDeg:+(maxYawStep*180/Math.PI).toFixed(1)};
+  featureErrors:Object.keys(r.featureErrors||{}),movementReasons:reasons,heldMs:heldTicks*50,slowedMs:slowTicks*50,collisionStats:b.collisionStats||null,headingChanges,maxYawStepDeg:+(maxYawStep*180/Math.PI).toFixed(1)};
 }
 
 

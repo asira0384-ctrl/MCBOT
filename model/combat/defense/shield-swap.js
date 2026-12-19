@@ -68,7 +68,17 @@ class ShieldSwap{
   const result=reason||!settled?'totem':'shield';
   this.decision.reason=reason||(settled?null:'waiting_stable');
   if(reason)this.lastReason=reason;else if(settled)this.lastReason=null;
-  if(result!==this.lastResult){this.switches=(this.switches||0)+1;(this.history??=[]).push({at:now,to:result,reason:this.decision.reason,hearts:+hearts.toFixed(1)});if(this.history.length>12)this.history.shift();this.lastResult=result;}
+  // v0.3.36: AutoSneak timeline (conditions met -> shield wanted -> shield
+  // confirmed in the offhand -> sneak requested -> sneak sent to the server).
+  if(result==='shield'&&this.lastResult!=='shield')this.timeline={conditionsAt:this.stableSince,wantedAt:now};
+  if(result!==this.lastResult){
+   // Needed: totem for a threat / low health / no shield, shield after a
+   // stable wait. A switch reverting the previous one within 3 s is a flap.
+   {const key=result+':'+(this.decision.reason||'stable'),prev=this.history?.at(-1);(this.switchReasons??={})[key]=(this.switchReasons[key]||0)+1;
+    if(prev&&now-prev.at<3000){this.flaps=(this.flaps||0)+1;}
+    const needed=result==='totem'?['nearby_threat','low_health','shield_missing_or_worn','unsafe_hole','shield_cooldown'].includes(this.decision.reason):true;
+    if(needed)this.neededSwitches=(this.neededSwitches||0)+1;else this.positionalSwitches=(this.positionalSwitches||0)+1;}
+   this.switches=(this.switches||0)+1;(this.history??=[]).push({at:now,to:result,reason:this.decision.reason,hearts:+hearts.toFixed(1)});if(this.history.length>12)this.history.shift();this.lastResult=result;}
   return result;
  }
  shouldUseTotem(){return !this.enabled||this.desired()==='totem';}
@@ -79,6 +89,15 @@ class ShieldSwap{
   const wasSneaking=b.shieldSneaking;
   b.shieldSneaking=!!(this.enabled&&(this.settings.AutoSneak??r.worker.state.desktopSettings?.AutoSneak?.enabled??true)&&shield&&b.connected&&!b.dead&&!b.pilotApply);
   if(b.shieldSneaking||wasSneaking)b.setControlState('sneak',b.shieldSneaking);
+  {const tl=this.timeline,now=Date.now();
+   if(tl&&shield&&!tl.shieldAt)tl.shieldAt=now;
+   if(b.shieldSneaking&&!wasSneaking){if(tl&&!tl.requestAt)tl.requestAt=now;else if(!tl)this.timeline={requestAt:now};}
+   const t=this.timeline;
+   if(t?.requestAt&&!t.sentAt&&b.lastSneakSentAt>=t.requestAt){t.sentAt=b.lastSneakSentAt;
+    const row={conditionsToWantedMs:t.conditionsAt&&t.wantedAt?t.wantedAt-t.conditionsAt:null,wantedToShieldMs:t.wantedAt&&t.shieldAt?t.shieldAt-t.wantedAt:null,shieldToRequestMs:t.shieldAt?t.requestAt-t.shieldAt:null,requestToSendMs:t.sentAt-t.requestAt,totalMs:t.sentAt-(t.conditionsAt||t.wantedAt||t.requestAt),at:t.sentAt};
+    (this.sneakTimeline??=[]).push(row);if(this.sneakTimeline.length>8)this.sneakTimeline.shift();
+    const st=this.sneakStats??={samples:0,requestToSendAvgMs:0,requestToSendMaxMs:0,totalAvgMs:0};st.samples++;st.requestToSendAvgMs=Math.round(st.requestToSendAvgMs+(row.requestToSendMs-st.requestToSendAvgMs)/st.samples);st.requestToSendMaxMs=Math.max(st.requestToSendMaxMs,row.requestToSendMs);st.totalAvgMs=Math.round(st.totalAvgMs+(row.totalMs-st.totalAvgMs)/st.samples);this.timeline=null;}
+   if(!b.shieldSneaking&&t&&!t.requestAt&&!shield&&this.lastResult!=='shield')this.timeline=null;}
   const target=b.shieldSneaking&&(b.handUse||!b.actionHandBusy&&!r.combatBusy)?r.chooseTarget(8):null;
   if(target)
    b.lookAt(target.position.offset(0,1.4,0),false);

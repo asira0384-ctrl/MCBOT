@@ -49,8 +49,8 @@ function latency(bot,ordinary=false) {
  const ms=bot.rttMs||(!ordinary&&bot.combatResponseMs)||bot.inventoryEchoMs;
  return Number.isFinite(ms)&&ms>0?Math.min(1200,ms):100;
 }
-function requestSync(bot){
- if(!bot.connected||bot.ended)return false;bot.inventoryResyncs=(bot.inventoryResyncs||0)+1;
+function requestSync(bot,reason='other'){
+ if(!bot.connected||bot.ended)return false;bot.inventoryResyncs=(bot.inventoryResyncs||0)+1;(bot.inventoryResyncReasons??={})[reason]=(bot.inventoryResyncReasons[reason]||0)+1;
  bot.client.queue('inventory_transaction',{transaction:{legacy:{legacy_request_id:0},transaction_type:'inventory_mismatch',actions:[]}});return true;
 }
 function serial(bot,fn,signal,priority=false){
@@ -102,7 +102,7 @@ async function openInventory(bot,signal){signal??=bot.operationSignal;
   bot.on('inventoryContents',contents);
   // Request the screen, then ask legacy peers for actual contents if no open echo arrives.
   timer=setTimeout(()=>fail(Error('インベントリを開くサーバー応答がありません')),bot.inventoryTimeoutMs||Math.min(5000,Math.max(1200,4*latency(bot))));
-  if(bot.serverAuthoritativeInventory===false||bot.inventoryMode==='legacy')syncTimer=setTimeout(()=>{try{requestSync(bot);bot.client._tick?.();}catch(e){fail(e);}},Math.min(450,Math.max(60,latency(bot)*.9)));
+  if(bot.serverAuthoritativeInventory===false||bot.inventoryMode==='legacy')syncTimer=setTimeout(()=>{try{requestSync(bot,'legacy_open_contents');bot.client._tick?.();}catch(e){fail(e);}},Math.min(450,Math.max(60,latency(bot)*.9)));
   try{const send=()=>{bot.client.queue('interact',{action_id:'open_inventory',target_entity_id:0n,has_position:false});bot.client._tick?.();};send();retryTimer=setTimeout(()=>{if(bot.inventoryOpenState.phase==='opening'&&!signal?.aborted&&bot.connected){try{send();}catch(e){fail(e);}}},Math.max(350,Math.min(1100,latency(bot)*2)));}catch(e){fail(e);}
  });
  try{await bot.inventoryOpening;}finally{bot.inventoryOpening=null;}
@@ -245,7 +245,10 @@ async function transact(bot,action,changes,signal,force){signal??=bot.operationS
     if(managed)controller.confirm('stack_response',true);
     done(r);
    };
-   timer=setTimeout(()=>{const error=Error('アイテム移動のサーバー確認がありません ['+type+' '+describe(bot,list)+']');error.inventoryUnconfirmed=true;trace(bot,'timeout',{mode:type,state:describe(bot,list)});fail(error);},timeoutMs);
+   timer=setTimeout(()=>{const error=Error('アイテム移動のサーバー確認がありません ['+type+' '+describe(bot,list)+']');error.inventoryUnconfirmed=true;
+     // Outcome for Debug: the server answered with the old slots (rejected),
+     // with a third state (partial), or not at all (unknown: applied or not).
+     error.outcome=contradicted?'rejected_by_snapshot':partial?'partial_snapshot':'no_answer_unknown';trace(bot,'timeout',{mode:type,state:describe(bot,list)});fail(error);},timeoutMs);
    bot.client.on('item_stack_response',onResponse);bot.on('inventorySnapshot',onSnapshot);bot.on('end',ended);signal?.addEventListener('abort',aborted,{once:true});
    if(legacy)bot.on('inventoryContents',onContents);
    if(managed)bot.on('totemUsed',popped);
@@ -257,7 +260,7 @@ async function transact(bot,action,changes,signal,force){signal??=bot.operationS
       if(finished||signal?.aborted||!bot.connected||epoch!==bot.abortVersion)return;
       try{
        if(managed){if(controller.sync())stats.refreshes++;}
-       else{stats.refreshes++;requestSync(bot);bot.client._tick?.();}
+       else{stats.refreshes++;requestSync(bot,'legacy_move_no_echo_yet');bot.client._tick?.();}
       }
       catch(e){fail(e);}
      },Math.min(Math.max(40,rtt*.85),Math.floor(timeoutMs/3)));
@@ -279,7 +282,7 @@ async function transact(bot,action,changes,signal,force){signal??=bot.operationS
   });
   bot.lastInventoryAt=Date.now();bot[result]={id,status:'ok',mode:type,...stats,at:Date.now(),durationMs:Date.now()-(bot[pending]?.at??Date.now()),confirmedBy:response.optimistic?'no-correction':response.verifiedSnapshot?'inventory_snapshot':'item_stack_response'};
   if(signal?.aborted||epoch!==bot.abortVersion)throw Error('停止しました');return response;
- }catch(e){bot[result]={id,status:'failed',mode:type,...stats,at:Date.now(),reason:e.message};
+ }catch(e){bot[result]={id,status:'failed',mode:type,...stats,at:Date.now(),reason:e.message,outcome:e.staleOldItem?'rejected_stale_old_item':e.outcome||(e.consumed?'consumed':'failed')};
    // A stale old_item is a definite rejection: rebuild the swap from the
    // server's current slots and send it once more immediately.
    if(e.staleOldItem&&!action._staleRetry&&action.type_id==='swap'&&list.length===2&&bot.connected&&!signal?.aborted&&epoch===bot.abortVersion){
@@ -291,11 +294,15 @@ async function transact(bot,action,changes,signal,force){signal??=bot.operationS
     const recovered=await stackFallback(bot,action,list,before,signal).catch(()=>null);
     if(recovered){if(recovered.verifiedSnapshot)bot[result]={id,status:'ok',mode:type,...stats,at:Date.now(),durationMs:Date.now()-started,confirmedBy:'late_inventory_snapshot'};return recovered;}
    }
-   if(!legacy&&bot.connected&&!bot.ended)try{if(managed)controller.sync();else{requestSync(bot);bot.client._tick?.();}}catch{}throw e;}
+   if(!legacy&&bot.connected&&!bot.ended)try{if(managed)controller.sync();else{requestSync(bot,'after_failed_move');bot.client._tick?.();}}catch{}throw e;}
  finally{if(bot[pending]?.id===id)bot[pending]=null;bot.inventoryRevision=(bot.inventoryRevision||0)+1;
+  // v0.3.36: the stage stayed in Debug after the operation ended, so its age
+  // kept growing ("InventoryStage ~14 s" was a finished move, not a wait).
+  if(bot.lastInventoryStage?.id===id)Object.assign(bot.lastInventoryStage,{finishedAt:Date.now(),durationMs:Date.now()-started,status:bot[result]?.status||'unknown',confirmedBy:bot[result]?.confirmedBy||null,reason:bot[result]?.reason||null});
   // Export Debug: per-operation timing, kept as running totals plus the last 64 durations.
   {const st=bot.inventoryStats??={ops:0,ok:0,failed:0,timeouts:0,optimistic:0,totalMs:0,maxMs:0,recent:[],byKind:{}};const ms=Date.now()-started,ok=bot[result]?.status==='ok';
-   st.ops++;ok?st.ok++:st.failed++;if(/サーバー確認がありません/.test(bot[result]?.reason||''))st.timeouts++;if(bot[result]?.confirmedBy==='no-correction')st.optimistic++;
+   st.ops++;ok?st.ok++:st.failed++;
+   {const outcome=ok?(bot[result]?.confirmedBy||'ok'):(bot[result]?.outcome||'failed');(st.byOutcome??={})[outcome]=(st.byOutcome[outcome]||0)+1;}if(/サーバー確認がありません/.test(bot[result]?.reason||''))st.timeouts++;if(bot[result]?.confirmedBy==='no-correction')st.optimistic++;
    st.totalMs+=ms;st.maxMs=Math.max(st.maxMs,ms);st.recent.push(ms);if(st.recent.length>64)st.recent.shift();
    const kind=list.map(c=>c.type).join('>');const k=st.byKind[kind]??={ops:0,failed:0,totalMs:0};k.ops++;if(!ok)k.failed++;k.totalMs+=ms;}
   bot.emit('inventorySnapshot');}
@@ -314,7 +321,7 @@ async function stackFallback(bot,action,list,before,signal){
   const onContents=wid=>{if(playerInventory(wid))finish(true);};
   bot.on('inventoryContents',onContents);bot.once('end',cancel);signal?.addEventListener('abort',cancel,{once:true});
   if(signal?.aborted||!bot.connected||bot.ended){cancel();return;}
-  try{requestSync(bot);bot.client._tick?.();}catch{finish();}
+  try{requestSync(bot,'explicit_refresh');bot.client._tick?.();}catch{finish();}
  });
  if(!bot.connected||bot.ended||signal?.aborted)return null;
  if(confirmedSlots(bot,list,before)){trace(bot,'late-confirmed',{state:describe(bot,list)});return {status:'ok',request_id:0,containers:[],verifiedSnapshot:true};}

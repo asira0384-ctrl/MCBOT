@@ -44,12 +44,12 @@ async function consume(bot,item,kind,signal){
    if(legacy&&!confirmed()){
     // Process a consumption echo already queued by the network adapter.
     await Promise.resolve();
-    if(!confirmed()&&!signal?.aborted)require('./inventory').requestSync(bot);
+    if(!confirmed()&&!signal?.aborted)require('./inventory').requestSync(bot,'item_use_unconfirmed');
    }
    await pause(timeout);if(confirmed())break;
    // A refreshed server effect may precede its inventory echo. Wait for that
    // echo instead of starting a second apple/potion while it is already active.
-   if(state.effectObservedAt){if(legacy)require('./inventory').requestSync(bot);await pause(timeout);break;}
+   if(state.effectObservedAt){if(legacy)require('./inventory').requestSync(bot,'item_use_effect');await pause(timeout);break;}
   }
   if(!confirmed())throw Error('飲食完了のサーバー更新がありません（タイムアウト）');
   bot.lastItemUse={kind,name:item.name,slot,status:'confirmed',attempts:state.attempt,selectDelayMs:state.selectDelayMs,durationMs:Date.now()-state.startedAt,serverUsingAt:state.serverUsingAt||null,confirmedBy:changed()?'inventory_decrease':'use_item_event',at:Date.now()};return true;

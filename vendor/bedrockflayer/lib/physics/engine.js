@@ -67,6 +67,8 @@ function physicsPlugin(bot) {
             if (packet.tick) bot.lastCorrectionTick = BigInt(packet.tick)
             bot.serverPosition = { ...packet.position }
             const pos = require('../../../../src/bedrock/positions').serverPosition(bot, packet.position, 'correct_player_move_prediction')
+            // v0.3.36: how far and from where the server moved us (Debug).
+            { const q = bot.entity.position; bot.lastCorrection = { at: Date.now(), kind: 'prediction', distance: Math.hypot(pos.x - q.x, pos.y - q.y, pos.z - q.z), from: { x: q.x, y: q.y, z: q.z }, to: { x: pos.x, y: pos.y, z: pos.z }, onGround: packet.on_ground } }
             bot.entity.position.x = pos.x
             bot.entity.position.y = pos.y
             bot.entity.position.z = pos.z
@@ -94,6 +96,7 @@ function physicsPlugin(bot) {
             if (mode !== 'rotation' && packet.position && packet.position.x !== undefined && bot.entity) {
                 bot.serverPosition = { ...packet.position }
                 const pos = require('../../../../src/bedrock/positions').serverPosition(bot, packet.position, 'move_player')
+                if (mode === 'reset' || mode === 'teleport') { const q = bot.entity.position; bot.lastCorrection = { at: Date.now(), kind: mode, distance: Math.hypot(pos.x - q.x, pos.y - q.y, pos.z - q.z), from: { x: q.x, y: q.y, z: q.z }, to: { x: pos.x, y: pos.y, z: pos.z } } }
                 bot.entity.position.x = pos.x
                 bot.entity.position.y = pos.y
                 bot.entity.position.z = pos.z

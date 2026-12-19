@@ -316,10 +316,13 @@ class Chain {
     return best;
   }
   refresh(plan,enemy,now) {
-    const b=this.b;
-    if(!plan||plan.target!==String(enemy.id)||plan.generation!==b.worldGeneration||
-      plan.dimension!==b.dimensionId||plan.origin.distanceTo(enemy.position)>.45)return;
-    const ctx=this.context(enemy,now);
+    const b=this.b,fail=r=>{this.refreshFail=r;return undefined;};
+    // v0.3.36: every failed refresh used to be logged as one reason
+    // ("target_world_or_safety_changed"); the specific cause is recorded now.
+    if(!plan||plan.target!==String(enemy.id))return fail('target_changed');
+    if(plan.generation!==b.worldGeneration||plan.dimension!==b.dimensionId)return fail('world_changed');
+    if(plan.origin.distanceTo(enemy.position)>.45)return fail('target_moved_'+plan.origin.distanceTo(enemy.position).toFixed(2));
+    const ctx=this.context(enemy,now);ctx.reasons={};
     if(plan.linkedGroup?.length)ctx.allowGroups=true;
     const update=node=>{
       const actor=match(ctx.actors,node.point);
@@ -329,11 +332,13 @@ class Chain {
       return this.score({...node,point,actor,hit:canHit(b,ctx.c,point)},enemy,ctx.future,ctx.allies);
     };
     const a=update(plan.trigger),v=plan.payload&&update(plan.payload);
-    if(!a||plan.payload&&!v)return;
+    if(!a)return fail('trigger_unavailable');
+    if(plan.payload&&!v)return fail('payload_unavailable');
     // The deployment cannot rely on an actor that disappeared while rotating.
-    if(plan.trigger.actor&&!a.actor||plan.payload?.actor&&!v?.actor)return;
+    if(plan.trigger.actor&&!a.actor||plan.payload?.actor&&!v?.actor)return fail('planned_crystal_disappeared');
     const revised=this.evaluate(a,v,ctx);
-    if(revised)return Object.assign(plan,revised,{validatedAt:now});
+    if(revised){this.refreshFail=null;return Object.assign(plan,revised,{validatedAt:now});}
+    return fail('rejected_'+(Object.keys(ctx.reasons)[0]||'unknown'));
   }
   prepare(enemy,existingOnly=false) {
     const now=Date.now(),b=this.b;
@@ -389,7 +394,8 @@ class Chain {
       (!this.plan.payload||this.plan.payload.actor===b.actors.get(String(this.plan.payload.actor.id))))return this.plan;
     if(this.plan&&(this.sent.size||now-this.plan.created<Math.max(225,(b.rttMs||50)*3,this.ca.obs.timeout()+150))&&
         this.refresh(this.plan,enemy,now))return this.plan;
-    if(this.plan)this.ca.record('ca_plan_aborted',{reason:now-this.plan.created>=this.ca.obs.timeout()+150?'expired':'target_world_or_safety_changed',target:this.plan.target});
+    if(this.plan){const reason=now-this.plan.created>=this.ca.obs.timeout()+150?'expired':this.refreshFail||'refresh_failed';
+      this.ca.record('ca_plan_aborted',{reason,target:this.plan.target});const k=reason.replace(/_[\d.]+$/,'');(this.abortReasons??={})[k]=(this.abortReasons[k]||0)+1;}
     this.plan=null;
     if(existingOnly)return null;
     if(this.sent.size){

@@ -34,7 +34,7 @@ function adaptInput(bot,p) {
  if(bot.usingItem&&!bot.lastUsingItem)flags.start_using_item=true;bot.lastUsingItem=!!bot.usingItem;
  const jumping=!!bot.controlState.jump;flags.start_jumping=jumping&&!bot.lastJump;flags.jump_pressed_raw=jumping&&!bot.lastJump;flags.jump_current_raw=jumping;bot.lastJump=jumping;
  flags.start_sprinting=!!bot.controlState.sprint&&!bot.lastSprint;flags.stop_sprinting=!bot.controlState.sprint&&bot.lastSprint;bot.lastSprint=!!bot.controlState.sprint;
- flags.start_sneaking=!!bot.controlState.sneak&&!bot.lastSneak; flags.stop_sneaking=!bot.controlState.sneak&&bot.lastSneak;bot.lastSneak=!!bot.controlState.sneak;
+ flags.start_sneaking=!!bot.controlState.sneak&&!bot.lastSneak; flags.stop_sneaking=!bot.controlState.sneak&&bot.lastSneak;if(flags.start_sneaking||flags.stop_sneaking)bot.lastSneakSentAt=Date.now();bot.lastSneak=!!bot.controlState.sneak;
  // Conditional payload and presence flags must agree on every input frame.
  p.block_action=blockActions(bot,p.block_action);
  flags.block_action=Array.isArray(p.block_action)&&p.block_action.length>0;
