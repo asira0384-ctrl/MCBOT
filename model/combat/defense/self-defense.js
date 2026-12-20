@@ -150,9 +150,14 @@ class SelfDefense{
   const b=this.bot,r=this.runtime,p=this.pose().floored(),now=Date.now();
   const scope=[b.dimensionId,b.worldGeneration,b.positionEpoch,key(p)].join('/');
   if(this.scope!==scope){
-   this.retry.clear();this.scope=scope;this.stopAdjust();this.progress=null;this.alignBlocked=null;
+   // Minor position corrections invalidate a pending request but not
+   // a server refusal for the same cell in the same world.
+   const site=[b.dimensionId,b.worldGeneration,key(p)].join('/');
+   if(site!==this.site){this.retry.clear();this.site=site;}
+   this.scope=scope;this.stopAdjust();this.progress=null;this.alignBlocked=null;
    this.controller?.abort();
   }
+  this.inactive=null;
   this.inspection=inspectHole(b,p);
   this.skipped=[];
   if(this.task){
@@ -173,6 +178,13 @@ class SelfDefense{
    }else{
     this.releaseRoute('no_safe_route');this.lastScan=now;return false;
    }
+  }
+  // Centering is our own movement. Stop as soon as the full hitbox
+  // clears the missing cells, then wait for velocity to settle.
+  if(this.adjust&&b.desiredMoveWorld===this.adjust&&b.entity.onGround&&!r.travel.following&&!b.pilotApply){
+   if(this.inspection.missing.some(q=>overlaps(b,q))&&this.align(p))return true;
+   this.stopAdjust();this.state='settling_in_hole';
+   if(this.moving())return true;
   }
   if(this.moving()){
    if(this.adjust&&b.desiredMoveWorld!==this.adjust)this.stopAdjust();
@@ -197,7 +209,10 @@ class SelfDefense{
     if(!this.rear?.center.equals(p)||this.rear.dx!==dx||this.rear.dz!==dz){
      this.rear={center:p,dx,dz,positions:[p.offset(dx,1,dz)]};
     }
+    const lower=p.offset(dx,0,dz),top=this.rear.positions[0];
+    this.inspection.rear={lower,upper:top,lowerConfirmed:full(b.blockAt(lower)),upperConfirmed:full(b.blockAt(top))};
     const upper=this.rear.positions.find(q=>!this.skip(q));
+    if(!upper&&!this.inspection.rear.upperConfirmed)this.skipped.push({position:top,reason:this.skip(top)});
     if(upper&&!r.selfAnvilBusy)this.placeWall(p,upper,'背面の上段を設置',enemy);
     if(!this.task&&!full(b.blockAt(this.rear.positions[0]))){
       this.state='back_wall_incomplete';return true;
@@ -208,7 +223,7 @@ class SelfDefense{
   }
   if(this.rear&&!this.rear.center.equals(p))this.rear=null;
   if(this.goal&&(!protectedHole(b,this.goal)||this.occupied(this.goal))){this.goal=null;if(r.travel.following?.kind==='self-hole')r.travel.stopFollowing();}
-  if(!this.goal&&this.inspection.shape!=='1x2'&&now-this.lastScan>=1000){this.lastScan=now;this.goal=this.nearest(p);}
+  if(!r.tactics?.fortify&&!this.goal&&this.inspection.shape!=='1x2'&&now-this.lastScan>=1000){this.lastScan=now;this.goal=this.nearest(p);}
   if(this.goal&&this.goal.distanceTo(p)>.1){
    if(r.travel.follow(this.goal.offset(.5,0,.5),.21,'self-hole',.25)){
     this.state='近くの空いているホールへ移動';
@@ -231,7 +246,9 @@ class SelfDefense{
     this.stopAdjust();this.state='movement_owned';return false;
   }
   if(this.inspection.missing.some(q=>overlaps(b,q))){
-    this.state='self_collision';return this.align(p);
+    if(this.align(p))return true;
+    if(this.state!=='alignment_blocked')this.state='self_collision';
+    return false;
   }
   this.stopAdjust();this.progress=null;
   const delay=50;if(now-this.lastBuild<delay)return true;
@@ -281,6 +298,10 @@ class SelfDefense{
    this.noteBatch(center,this.lastBatch);
    this.inspection=inspectHole(b,center);
    const rearNeeded=this.runtime.config.feettrap&&this.runtime.worker.state.desktopSettings?.FeetTrap?.['Rear Upper'];
+   if(rearNeeded&&this.rear?.center.equals(center)){
+    const lower=center.offset(this.rear.dx,0,this.rear.dz),upper=this.rear.positions[0];
+    this.inspection.rear={lower,upper,lowerConfirmed:full(b.blockAt(lower)),upperConfirmed:full(b.blockAt(upper))};
+   }
    const complete=protectedHole(b,center,{anvil:true})&&(!rearNeeded||this.rear?.center.equals(center)&&full(b.blockAt(this.rear.positions[0])));
    this.state=complete?'自分のホール内で防御':'incomplete';
   }).catch(e=>{if(!signal.aborted)this.state='ホール設置の確認待ち: '+e.message;})

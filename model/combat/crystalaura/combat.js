@@ -111,7 +111,7 @@ class CrystalCombat{
   this.chain=new (require('./chain').Chain)(this,ownClear);
   this.pipeline=new (require('./pipeline').Pipeline)(this,ownClear);
   this.obs=new (require('./observations').Observations)(this);
-  this.onMotion=p=>{if(this.boost?.attackedAt&&String(p.runtime_entity_id)===String(this.bot._runtimeEntityId)&&p.velocity&&Date.now()-this.boost.attackedAt<1000&&Math.hypot(p.velocity.x,p.velocity.y,p.velocity.z)>.1){this.boost.knockbackAt=Date.now();this.boost.knockback={...p.velocity};this.runtime.wakeCombat?.();}};this.bot.client?.on?.('set_entity_motion',this.onMotion);
+  this.onMotion=p=>{if(this.boost?.attackedAt&&p.runtime_entity_id!=null&&this.bot._runtimeEntityId!=null&&String(p.runtime_entity_id)===String(this.bot._runtimeEntityId)&&p.velocity&&Date.now()-this.boost.attackedAt<1000&&Math.hypot(p.velocity.x,p.velocity.y,p.velocity.z)>.1){this.boost.knockbackAt=Date.now();this.boost.knockback={...p.velocity,y:p.velocity.y*(this.runtime.config.velocity?Math.max(0,Math.min(100,this.runtime.config.velocityVertical??0))/100:1)};this.runtime.wakeCombat?.();}};this.bot.client?.on?.('set_entity_motion',this.onMotion);
  }
  record(action,details={}){const event={at:Date.now(),action,...details};this.history.push(event);this.history=this.history.slice(-60);if(action.startsWith('pa_')){this.pistonHistory??=[];this.pistonHistory.push(event);this.pistonHistory=this.pistonHistory.slice(-30);}if(action.endsWith('_unconfirmed'))this.lastFailure=event;}
  bestBase(enemy){const b=this.bot,now=Date.now(),signature=[String(enemy.id),...['x','y','z'].map(k=>Math.round(enemy.position[k]*2)),...['x','y','z'].map(k=>Math.round(b.entity.position[k]*2)),b.worldGeneration,b.worldMirror?.revision,b.inventoryRevision,this.runtime.config.crystalPlaceRange,this.runtime.config.crystalBreakRange,this.runtime.config.crystalSelfDamage,this.runtime.config.crystalWallPlace,b.health].join(':');if(this.baseCache?.signature===signature&&now-this.baseCache.at<150)return this.baseCache.base;const base=crystalBase(b,enemy,this.runtime);this.baseCache={signature,at:now,base};return base;}
@@ -483,8 +483,10 @@ class CrystalCombat{
  predictPackets(b,point){
   const c=this.runtime.config,n=Math.trunc(Math.min(10,Math.max(0,c.crystalPredict||0)));
   const p=this.predictState;
-  if(!n||c.crystalPredictAttack!==true||!this.predictionAllowed()||p.packetPauseUntil>Date.now())return 0;
-  if(p.exactPauseUntil>Date.now())return 0;
+  if(!n||c.crystalPredictAttack!==true||!this.predictionAllowed()||p.packetPauseUntil>Date.now()){
+   p.lastSkip=!n?'prediction_off':!c.crystalPredictAttack?'pre_attack_off':p.packetPauseUntil>Date.now()?'actor_backoff':'miss_backoff';return 0;
+  }
+  if(p.exactPauseUntil>Date.now()){p.lastSkip='exact_miss_backoff';return 0;}
   if(p.exactPauseUntil){p.exactPauseUntil=0;p.recoveredAt=Date.now();p.deltas={};}
   const window=p.lastWindow,request=this.obs.pending.at(-1);
   if(!window||request?.kind!=='place'||!request.prediction||Date.now()-window.at>500)return 0;
@@ -545,16 +547,23 @@ class CrystalCombat{
  }
  async jetpackTick(enemy,signal){
   const r=this.runtime,b=this.bot,now=Date.now();
+  if(this.boost?.noted&&!r.travel.flight?.jetpack)this.boost=null;
+  if(this.boost&&!this.boost.noted&&now-this.boost.at>=1800){
+   this.noteBoost(this.boost.crystalId?'motion_timeout':'spawn_timeout');this.boost=null;
+   this.boostRetryAt=now+2000;this.jetpackReason='timeout_ground_fallback';return false;
+  }
   if(r.travel.flight?.jetpack){this.jetpackReason='active';return true;}
-  // v0.3.43: during a retreat to a far hole a blast boost is allowed when
-  // the bot keeps 8 HP after the estimated own damage (or holds a Totem with
-  // the SelfDamage limit respected); otherwise the walk continues.
+  // Retreat requires a goal, a Totem and an eight-HP reserve after estimated damage.
   if(r.tactics?.cautious()){
-   const t=r.tactics,goal=t.goal,far=goal&&b.entity.position.distanceTo(goal)>6;
-   if(!(t.combatMode?.()==='retreat'&&t.owner==='HoleSnap'&&far)){this.jetpackReason='unsafe_to_self_boost';return false;}
+   const t=r.tactics,goal=t.goal,far=goal&&b.entity.position.distanceTo(goal)>(t.owner==='TargetTP'?3.5:6);
+   if(!(t.combatMode?.()==='retreat'&&['HoleSnap','TargetTP'].includes(t.owner)&&far)){this.jetpackReason='unsafe_to_self_boost';return false;}
   }
   if(now<r.travel.blockFlightUntil){this.jetpackReason='correction_backoff';return false;}
-  if(!this.boost&&r.tactics?.jet(enemy.position,now,Math.min(1.4,r.config.jetpackSpeed??1.4),true)){
+  const cfg=r.worker.state.desktopSettings?.[r.tactics?.owner];
+  if(!this.boost&&r.config.velocity&&!(r.config.velocityVertical>0)){
+   this.jetpackReason='vertical_motion_disabled';return false;
+  }
+  if(!this.boost&&r.tactics?.jet(enemy.position,now,cfg?Math.min(.5,(cfg.Speed??5.4)/20):Math.min(1.4,r.config.jetpackSpeed??1.4),cfg?.Rotate!==false)){
    this.jetpackReason='received_lift';return true;
   }
   this.jetpackReason=null;
@@ -568,15 +577,25 @@ class CrystalCombat{
  async runJetpack(enemy,signal){
   const b=this.bot,r=this.runtime,now=Date.now();let boost=this.boost;
   if(boost){
+   if(boost.approvedWithTotem&&!boost.attackedAt&&!boost.knockbackAt&&(!b.name(b.offhand?.[0]).includes('totem')||b.health+(b.absorption||0)<(r.config.jetpackHealth??12)||
+       boost.retreat&&!r.tactics?.cautious()||boost.dimension!=null&&boost.dimension!==b.dimensionId)){
+    this.noteBoost('unsafe_or_route_changed');this.boost=null;this.boostRetryAt=now+2000;return false;
+   }
    const ownCrystal=boost.crystalId?b.actors.get(boost.crystalId):[...b.actors.values()].find(a=>/end(?:er)?_crystal/.test(a.name)&&a.position.distanceTo(boost.position)<.85);
-   if(ownCrystal?.position&&safety.directSafe(this,ownCrystal.position,'jetpack_attack')&&now-(boost.lastAttack||0)>100&&!b.handUse&&!b.actionHandBusy){boost.crystalId=String(ownCrystal.id);boost.attackedAt??=now;boost.lastAttack=now;await this.rotate(b,ownCrystal.position.offset(0,.5,0),false,false,signal);if(signal?.aborted)throw Error('停止しました');if(b.actors.get(String(ownCrystal.id))!==ownCrystal||b.attack(ownCrystal)===false)return false;this.state='Jetpack: 自分のCrystalを再起爆';}
-   if(boost.knockbackAt&&!b.actors.has(boost.crystalId)&&now-boost.knockbackAt<1000&&(!r.travel.embed||boost.knockback?.y>0)){
+   const canRetry=!boost.approvedWithTotem||b.name(b.offhand?.[0]).includes('totem')&&b.health+(b.absorption||0)>=(r.config.jetpackHealth??12);
+   if(canRetry&&ownCrystal?.position&&!boost.knockbackAt&&(boost.attacks||0)<2&&safety.directSafe(this,ownCrystal.position,'jetpack_attack')&&now-(boost.lastAttack||0)>100&&!b.handUse&&!b.actionHandBusy){boost.crystalId=String(ownCrystal.id);boost.attackedAt??=now;boost.lastAttack=now;boost.attacks=(boost.attacks||0)+1;await this.rotate(b,ownCrystal.position.offset(0,.5,0),false,false,signal);if(signal?.aborted)throw Error('停止しました');if(b.actors.get(String(ownCrystal.id))!==ownCrystal||b.attack(ownCrystal)===false)return false;this.state='Jetpack: 自分のCrystalを再起爆';}
+   if(boost.knockbackAt&&boost.knockback?.y>.12&&!b.actors.has(boost.crystalId)&&now-boost.knockbackAt<1000&&(!r.travel.embed||boost.knockback?.y>0)){
     if(!r.travel.flight||r.travel.flight.gap){r.travel.flight={goal:enemy.position.clone(),jetpack:true,combat:!!enemy.player,expires:boost.knockbackAt+1000,knockbackAt:boost.knockbackAt,speed:r.config.jetpackSpeed??1.4};if(r.travel.embed&&boost.knockback?.y>0){const original=r.travel.embed.original;r.travel.embed=null;r.travel.antiRecovery=null;r.travel.antiAnchor=null;r.travel.floorEscape={at:Date.now(),velocity:Math.min(1.5,boost.knockback.y),floor:original,expires:boost.knockbackAt+1000};}}
     if(r.travel.flight?.jetpack&&r.tactics?.active){
      const cfg=r.worker.state.desktopSettings?.[r.tactics.owner]||{};
      Object.assign(r.travel.flight,{tactical:true,rotate:cfg.Rotate!==false,speed:Math.min(.5,(cfg.Speed??5.4)/20)});
     }
     if(!boost.noted){boost.noted=true;this.noteBoost('knockback_confirmed',{knockback:boost.knockback,goal:r.travel.flight?.goal});}
+    if(r.tactics?.trip)Object.assign(r.tactics.trip,{flightAt:now,launchY:b.entity.position.y,airborne:false,landedAt:null});
+    if(r.tactics)r.tactics.usedImpulse=b.lastServerMotion?.at;
+    if(r.travel.flight?.tactical)r.travel.flight.lift=Math.min(.42,boost.knockback.y);
+    r.tactics?.log?.('Jetpack','blast_motion_observed',{delayMs:now-boost.at,lift:boost.knockback.y});
+    this.boostRetryAt=now+1400;
     this.state='Jetpack: 爆風確認・最長1秒';return true;
    }
    if(now-boost.at<1800){this.state='Jetpack: 起爆・ノックバック確認待ち';return false;}
@@ -600,19 +619,26 @@ class CrystalCombat{
    const existing=['obsidian','bedrock'].includes(block?.name);
    if(!existing&&(!air(block)||!solid(b.blockAt(q.offset(0,-1,0)))||!b.find('obsidian')))continue;
    if(!b.reach(existing?block:b.blockAt(q.offset(0,-1,0))))continue;
-   const toward=enemy.position.minus(b.entity.position),behind=center.minus(b.entity.position);options.push({q,existing,score:toward.x*behind.x+toward.z*behind.z});
+   const behind=center.minus(b.entity.position);
+   const projection=(toward.x*behind.x+toward.z*behind.z)/Math.max(.001,horizontal);
+   if(projection>=0)continue;
+   const estimated=require('../targeting/tactics').explosionDamage(b,center,b.entity.position)*require('./damage').profiles(b,{}).own.multiplier;
+   options.push({q,existing,estimated,score:projection+estimated*.2});
   }
   const plan=options.sort((a,c)=>a.score-c.score)[0];if(!plan){this.state='Jetpack: 隣接した設置面がありません';return false;}
+  this.boostEstimate={at:now,self:plan.estimated,hp:b.health,absorption:b.absorption||0,totem:true,estimated:true,
+   exceedsHealth:plan.estimated>=b.health+(b.absorption||0)};
   if(!plan.existing)await b.place(plan.q,b.find('obsidian'),signal,{timeout:1500});
   if(signal?.aborted)return false;
   const center=plan.q.offset(.5,1,.5),base=b.blockAt(plan.q);
   if(!base||!['obsidian','bedrock'].includes(base.name)||!await this.placeCrystal(base,signal))return false;
-  this.boost=boost={at:Date.now(),position:center,crystalId:null};
+  this.boost=boost={at:Date.now(),position:center,crystalId:null,approvedWithTotem:true,retreat:!!r.tactics?.cautious(),dimension:b.dimensionId};
+  r.tactics?.log?.('Jetpack','crystal_requested',{goal:enemy.position.clone(),retreat:boost.retreat});
   (this.boostStats??={attempts:0,knockback:0,failed:0,log:[]}).attempts++;
   // Actor and knockback events continue the sequence on the next pulse.
   // Waiting here used to block melee and other crystal actions for a second.
   const crystal=[...b.actors.values()].find(a=>/end(?:er)?_crystal/.test(a.name)&&a.position.distanceTo(center)<.8);
-  if(crystal&&safety.directSafe(this,crystal.position,'jetpack_attack')){boost.crystalId=String(crystal.id);boost.attackedAt=Date.now();boost.lastAttack=Date.now();await this.rotate(b,crystal.position.offset(0,.5,0),false,false,signal);if(signal?.aborted||b.actors.get(String(crystal.id))!==crystal||b.attack(crystal)===false)boost.lastAttack=0;}
+  if(crystal&&safety.directSafe(this,crystal.position,'jetpack_attack')){boost.crystalId=String(crystal.id);boost.attackedAt=Date.now();boost.lastAttack=Date.now();boost.attacks=1;await this.rotate(b,crystal.position.offset(0,.5,0),false,false,signal);if(signal?.aborted||b.actors.get(String(crystal.id))!==crystal||b.attack(crystal)===false)boost.lastAttack=0;}
   this.state=crystal?'Jetpack: 自分のCrystalを起爆':'Jetpack: 自分のCrystal受信待ち';return true;
  }
 
@@ -822,6 +848,7 @@ class CrystalCombat{
    rotation:{enabled:c.rotateCA!==false,delayMs:c.rotateDelayCA||0,lockHeldBy:b.combatLook?(b.combatLook.owner?.kind||'unknown'):null,handLease:lease,
     lastWireAgeMs:b.wireLook?now-b.wireLook.at:null,commits:rot.commits||0,reusedLook:rot.reused||0,tickTimeouts:rot.timeouts||0,interrupted:rot.interrupted||0,lastReason:rot.lastReason||null,last:this.obs.lastRotation||null,lookGuardBlocked:this.counters.lookGuardBlocked},
    idPredict:{accuracy:this.predictState.accuracy??null,evaluated:this.predictState.evaluated||0,enabled:(c.crystalPredict||0)>0,window:c.crystalPredict||0,windows:this.predictState.windows,matched:this.predictState.matched,missed:this.predictState.missed,fastBreaks:this.counters.fastBreaks,
+    observedAssignments:this.predictState.assignments||[],unconfirmedShots:this.predictState.unconfirmedShots||0,
     preAttack:c.crystalPredictAttack===true,attempts:this.predictState.attempts||0,exact:this.predictState.exact||0,
     exactRate:this.predictState.attempts?this.predictState.exact/this.predictState.attempts:null,
     exactPauseUntil:this.predictState.exactPauseUntil||null,predictionRecovery:this.predictState.recoveredAt||null,

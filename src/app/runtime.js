@@ -141,6 +141,10 @@ class Runtime {
     this.onEquipment = () => this.wakeEquipment();
     this.listen('inventorySnapshot', this.onEquipment);
     this.listen('totemUsed', this.onEquipment);
+    this.listen('totemUsed',()=>{
+      this.tactics.lastPop=Date.now();this.tactics.lastSense=0;
+      this.tactics.log('totem','pop_observed',{predicted:this.tactics.report.input?.predictedPop??null,health:this.bot.health});
+    });
     this.listen('inventory', (_, item) => {
       if (item && equipment.wanted(this.bot.name(item))) {
         this.dirty = true;
@@ -375,6 +379,9 @@ class Runtime {
       }
       this.pendingStrengthUntil=0;
     }
+    if (kind==='力のポーション'&&(this.travel.defenseLocked?.()||this.crystals.boost||this.selfDefense.task||this.selfAnvilBusy)){
+      this.tactics.report.potion='defense_or_launch';return null;
+    }
     if (this.bot.manualInventoryBusy || this.bot.urgentOffhandPending && kind !== '体力回復') return null;
     if (this.consumeTask || this.bot.handUse || this.pearlEscapeTask) return this.consumeTask;
     if (kind === '体力回復' && this.bot.urgentOffhandPending) {
@@ -409,10 +416,14 @@ class Runtime {
       return null;
     }
     this.consumeKind=kind;
+    const previousUse=this.bot.lastItemUse;
+    let outcome='failed';
     const controller = this.consumeAbort = new AbortController();
     this.consumeTask = (async () => {
       try {
         await (['体力回復', 'マグマ対策'].includes(kind) ? this.bot.eat(controller.signal,item) : this.bot.drink(item, controller.signal));
+        outcome=controller.signal.aborted?'aborted':'confirmed';
+        if(controller.signal.aborted)return;
         if (kind === '体力回復') {
           this.lastHeal = Date.now();
           this.healLatch = {
@@ -437,7 +448,7 @@ class Runtime {
       } finally {
         this.consumeTask = null;this.consumeKind=null;
         this.consumeAbort = null;
-        try{this.tactics?.afterConsume(kind,this.bot.lastItemUse?.status||'unknown');this.noteConsume?.(kind);}catch{}
+        try{this.tactics?.afterConsume(kind,controller.signal.aborted?'aborted':outcome,previousUse!==this.bot.lastItemUse);this.noteConsume?.(kind);}catch{}
         this.emptyCombatUntil=0;queueMicrotask(()=>this.wakeCombat());
         this.bot.urgentFoodPending = false;
         this.bot.emit('handAvailable');
@@ -637,6 +648,10 @@ class Runtime {
     const features=this.worker.state?.desktopSettings||{};
     const positionEnabled=features.WallHold?.enabled||features.TacticalStep?.enabled||features.AutoHole?.enabled;
     const enemy = (this.canFight()||positionEnabled) && !this.travel.route ? this.chooseTarget() : null;
+    if(this.travel.escaping||this.travel.anvilExit?.jumping){
+      this.tactics?.sense(enemy,Date.now());
+      if(this.needsFood()&&!this.consumeTask&&!b.mining&&!b.actionHandBusy)this.startUse('体力回復',apple(b));
+    }
     if(this.travel.continueEscape?.())return;
     if(this.travel.anvilExit?.jumping){this.noteMovementOwner('anvil_jump');return;}
     if(!this.travel.route&&!this.followingOwnsMovement()&&!this.paOwnsHand(enemy)&&
@@ -654,7 +669,9 @@ class Runtime {
     // EatStop stops combat. Keep a safe position or use an existing escape
     // route without selecting another item or moving toward the opponent.
     if (eating && this.config.eatStop!==false && !enemy) {
-      this.travel.stopFollowing();
+      // EatStop can end a combat chase, but must not erase unrelated movement.
+      if(['chase','TargetTP','self-hole','retreat'].includes(this.travel.following?.kind))this.travel.stopFollowing();
+      if(this.followingOwnsMovement())this.follower.tick();
       this.combatWaiting='食事中は戦闘を停止';
       return;
     }
@@ -1321,7 +1338,7 @@ class Runtime {
     if (sword) { if(this.meleeTask)await this.meleeTask;else await this.performMelee(enemy,signal); }
     if (signal?.aborted || this.consumeTask || b.handUse) return;
     const goal=this.tactics?.goal;
-    if (mode==='retreat' && this.config.jetpack && goal && this.tactics.owner==='HoleSnap' && b.entity.position.distanceTo(goal)>6 &&
+    if (mode==='retreat' && this.config.jetpack && goal && ['HoleSnap','TargetTP'].includes(this.tactics.owner) && b.entity.position.distanceTo(goal)>(this.tactics.owner==='TargetTP'?3.5:6) &&
         !b.settling && Date.now()>=(this.travel.blockFlightUntil||0)) {
       await this.maintenance('Jetpack', () => this.crystals.jetpackTick({position:goal,player:true}, signal), signal);
       return;

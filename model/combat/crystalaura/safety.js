@@ -16,8 +16,17 @@ function limit(config){
 
 // A yellow heart can be consumed by either blast. Use damage after armor
 // and effects, before absorption, and count each explosion only once.
-function permits(ca,self,phase,points=[]){
+function damageBudget(ca,phase){
  const cap=limit(ca?.runtime?.config);
+ if(!phase?.startsWith('jetpack'))return cap;
+ // Keep the original configured ceiling for a full-health attack.
+ // Retreat and damaged states additionally reserve eight HP.
+ const b=ca.bot,life=(b.health||0)+(b.absorption||0);
+ if(b.health>=20&&!ca.runtime.tactics?.cautious?.()&&!ca.runtime.tactics?.report?.input?.recent)return cap;
+ return Math.min(cap,Math.max(0,life-Math.max(8,ca.runtime?.tactics?.report?.input?.loss1600ms||0)));
+}
+function permits(ca,self,phase,points=[]){
+ const cap=damageBudget(ca,phase);
  if(!Number.isFinite(cap))return true;
  const now=Date.now();
  let pending=0;
@@ -35,7 +44,7 @@ function permits(ca,self,phase,points=[]){
 // Direct mode can still accidentally relay via an existing nearby crystal.
 // Examine only live, same-dimension entities. Transitive links count too.
 function directSafe(ca,point,phase,partner){
- if(!Number.isFinite(limit(ca?.runtime?.config)))return true;
+ if(!Number.isFinite(damageBudget(ca,phase)))return true;
  const b=ca.bot,points=partner?[point,partner]:[point],radius=Math.max(3.07,ca.runtime.config.chain?ca.runtime.config.chainRange||0:0);
  const others=[...b.actors.values()].filter(a=>!a.player&&a.position&&
   (a.dimension==null||a.dimension===b.dimensionId)&&/^(minecraft:)?end(?:er)?_crystal$/.test(a.name)).map(a=>a.position);

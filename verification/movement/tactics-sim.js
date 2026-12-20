@@ -121,4 +121,4 @@ if(require.main===module){
  for(const name of which)test(name,t=>{const line=JSON.stringify(run(name,scenarios[name],t));
   if(process.env.SIM_OUT)fs.appendFileSync(process.env.SIM_OUT,line+'\n');else process.stdout.write(line+'\n');});
 }
-module.exports={scenarios,run};
+module.exports={scenarios,run,world};

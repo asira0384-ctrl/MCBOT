@@ -45,7 +45,7 @@ class Travel{
  rollback(){
   if(this.bot.webMovement?.inside){
    this.webBlockedUntil=Date.now()+1500;
-   this.bot.webMovement.corrections++;
+   this.bot.webMovement.corrections++;this.bot.webMovement.lastCorrectionAt=Date.now();
    this.bot.webMovement.reason='server_correction';
   }
   this.cancelEscape('position_correction');this.anvilExit=null;
@@ -165,7 +165,8 @@ class Travel{
   if(pose.distanceTo(destination)<=stopRadius){this.stopFollowing();this.recordMovement('hold','within_stop_radius',destination);return false;}
   if(this.flight?.combat||this.flight?.gap){this.recordMovement('flight','flight_owns_input',destination);return true;}
   if(Date.now()<(this.runtime.speedBlockedUntil||0)||speed===0){if(this.runtime.protectAnti?.())speed=undefined;else{this.stopFollowing();this.waiting='位置補正後の待機・経路を再確認中';this.recordMovement('wait',speed===0?'speed_zero':'position_correction',destination);return false;}}
-  const old=this.following;this.following={...old,kind,destination:destination.clone(),stopRadius,speed,plannedAt:old?.kind===kind?old.plannedAt||0:0,path:old?.kind===kind?old.path:null};
+  // Do not inherit an unrelated route's failed-plan backoff.
+  const old=this.following?.kind===kind?this.following:null;this.following={...old,kind,destination:destination.clone(),stopRadius,speed,plannedAt:old?.kind===kind?old.plannedAt||0:0,path:old?.kind===kind?old.path:null};
   if(!old||old.kind!==kind||old.destination.distanceTo(destination)>2&&Date.now()-(old.plannedAt||0)>750)this.following.plannedAt=0;
   const f=this.following;
   const world=b.worldMirror?.revision;
@@ -415,6 +416,7 @@ class Travel{
    return true;
   }
   const p=b.entity.position,step=e.crossing;
+  if(e.dimension!=null&&b.dimensionId!==e.dimension){this.cancelEscape('dimension_changed');return false;}
   if(Math.hypot(p.x-e.origin.x,p.z-e.origin.z)>.8&&!p.floored().equals(e.origin.floored())&&
      p.distanceTo(step)<.68&&require('./navigation').pass(b,p.floored())){
    this.finishEscape({result:'escaped',motionVerified:true,exit:p.clone()});return false;
@@ -431,8 +433,9 @@ class Travel{
   if(Date.now()<(this.escapeRetryAt||0))return;
   if(!this.enclosed()){(this.escapeLog??=[]).push({at:Date.now(),result:'skipped',reason:'not_enclosed_route_blocked_elsewhere'});this.escapeLog=this.escapeLog.slice(-12);this.escapeRetryAt=Date.now()+3000;return;}
   const controller=new AbortController();
-  const e=this.escaping={at:Date.now(),origin:b.entity.position.clone(),destination:destination.clone(),controller,phase:'planning',dug:[]};
-  r.selfDefense?.controller?.abort();r.combatAbort?.abort();this.handWantedAt=Date.now();
+  const e=this.escaping={dimension:b.dimensionId,at:Date.now(),origin:b.entity.position.clone(),destination:destination.clone(),controller,phase:'planning',dug:[]};
+  r.selfDefense?.stop?.();r.combatAbort?.abort();r.tactics?.release?.('autobreak');
+  this.stopFollowing();this.handWantedAt=Date.now();
   this.escapeAttempt(destination,stopRadius,controller.signal).then(result=>{
    if(this.escaping!==e)return;
    if(result.crossing){
@@ -443,13 +446,13 @@ class Travel{
  }
  finishEscape(entry){
   const e=this.escaping;if(!e)return;
-  const record={at:e.at,endedAt:Date.now(),ms:Date.now()-e.at,start:{...(e.origin||this.bot.entity.position).floored()},destination:{x:+e.destination.x.toFixed(1),y:+e.destination.y.toFixed(1),z:+e.destination.z.toFixed(1)},dug:e.dug,obstacles:e.obstacles||[],...entry};
+  const record={at:e.at,endedAt:Date.now(),ms:Date.now()-e.at,start:{...(e.origin||this.bot.entity.position).floored()},destination:{x:+e.destination.x.toFixed(1),y:+e.destination.y.toFixed(1),z:+e.destination.z.toFixed(1)},dug:e.dug,obstacles:e.obstacles||[],route:e.route||null,...entry};
   (this.escapeLog??=[]).push(record);this.escapeLog=this.escapeLog.slice(-12);
   const st=this.stats??={};st.escapes=(st.escapes||0)+1;if(entry.motionVerified===true){st.escapeSuccess=(st.escapeSuccess||0)+1;this.escapeFailStreak=0;}else{st.escapeFailures=(st.escapeFailures||0)+1;this.escapeFailStreak=(this.escapeFailStreak||0)+1;this.escapeRetryAt=Date.now()+Math.min(15000,2500*2**(this.escapeFailStreak-1));}
   if(entry.reason==='exit_reblocked'&&(!this.rewallAt||Date.now()-this.rewallAt>8000)){
    this.rewallAt=Date.now();this.escapeRetryAt=Date.now()+350;
   }
-  if(e.dug?.length)this.exitLock={dim:this.bot.dimensionId,until:Date.now()+1250,route:e.obstacles};
+  if(e.dug?.length||entry.motionVerified)this.exitLock={dim:this.bot.dimensionId,until:Date.now()+1250,route:e.obstacles};
   this.escaping=null;if(this.following){this.following.plannedAt=0;this.following.emptyPlans=0;this.following.nextPlanAt=0;}
  }
  escapeDiggable(block){
@@ -458,6 +461,34 @@ class Travel{
   // Our own SelfAnvil support blocks are kept (they are cleaned up by SelfAnvil).
   if((this.runtime.anvilSupport||[]).some(s=>s.position?.x===block.position.x&&s.position?.y===block.position.y&&s.position?.z===block.position.z))return false;
   return true;
+ }
+ // The enemy can be in an unreachable cell. Find a supported first
+ // crossing independently, before committing to a longer tunnel.
+ localExit(pose,destination){
+  const b=this.bot,p=pose.floored(),nav=require('./navigation'),choices=[];
+  const clean=q=>{const v=b.blockAt(q);return !!v&&!/unknown|lava|fire|cactus|magma|tnt|water|sand$|gravel/.test(v.name);};
+  for(const [dx,dz] of [[1,0],[-1,0],[0,1],[0,-1]]){
+   for(const dy of [1,0]){
+    const q=p.offset(dx,dy,dz),floor=q.offset(0,-1,0),goal=q.offset(.5,0,.5);
+    if(!b.blockAt(floor)?.solid||!clean(floor)||this.avoidCell(q))continue;
+    if([...b.actors.values()].some(a=>a.position&&(a.player||/crystal/.test(a.name))&&
+       Math.abs(a.position.y-goal.y)<1.8&&Math.hypot(a.position.x-goal.x,a.position.z-goal.z)<(a.player?.75:1.45)))continue;
+    const cells=[...(dy?[p.offset(0,2,0)]:[]),q.offset(0,1,0),q];
+    if(cells.some(v=>!clean(v)))continue;
+    const digs=cells.filter(v=>b.blockAt(v).solid);
+    if(!digs.length||digs.some(v=>!this.escapeDiggable(b.blockAt(v))||!clean(v.offset(0,1,0))))continue;
+    const ghost={blockAt:v=>digs.some(d=>d.x===Math.floor(v.x)&&d.y===Math.floor(v.y)&&d.z===Math.floor(v.z))?{name:'air',position:new Vec3(v.x,v.y,v.z).floored(),solid:false,shapes:[],boundingBox:'empty'}:b.blockAt(v)};
+    if(!nav.pass(ghost,q)||dy&&!nav.pass(ghost,p.offset(0,1,0)))continue;
+    // Avoid mining a single block into a sealed pocket with no follow-up.
+    if(![[1,0],[-1,0],[0,1],[0,-1]].some(([x,z])=>{
+     const a=q.offset(x,0,z);
+     if(a.x===p.x&&a.z===p.z)return false;
+     return [0,1,-1].some(h=>{const v=a.offset(0,h,0);return clean(v.offset(0,-1,0))&&b.blockAt(v.offset(0,-1,0))?.solid&&nav.pass(ghost,v)&&(!h||nav.pass(ghost,q.offset(0,1,0)));});
+    }))continue;
+    choices.push({goal,digs,kind:dy?'step_up':'side',score:digs.length*4+goal.distanceTo(destination)+(dy?0:.15)});
+   }
+  }
+  return choices.sort((a,c)=>a.score-c.score)[0];
  }
  async escapeAttempt(destination,stopRadius,signal){
   const nav=require('./navigation'),b=this.bot,e=this.escaping;
@@ -470,9 +501,11 @@ class Travel{
     const step=walkable.find(s=>!s.position.equals(pose.floored())&&s.action!=='dig');
     if(step)return {crossing:step.position.offset(.5,0,.5)};
    }
-   const plan=nav.groundPath(b,pose,destination,this.groundOptions({stopRadius,limit:900,dig:true,canDig:block=>this.escapeDiggable(block)}));
-   if(!plan?.reached)return {result:'failed',reason:'no_reachable_exit'};
-   const digs=plan.filter(step=>step.action==='dig').slice(0,1);
+   const exit=this.localExit(pose,destination);
+   if(exit)e.route={kind:exit.kind,goal:exit.goal};
+   const plan=exit?null:nav.groundPath(b,pose,destination,this.groundOptions({stopRadius,limit:900,dig:true,canDig:block=>this.escapeDiggable(block)}));
+   if(!exit&&!plan?.reached)return {result:'failed',reason:'no_reachable_exit'};
+   const digs=exit?[{position:exit.digs[0]}]:plan.filter(step=>step.action==='dig').slice(0,1);
    if(!digs.length){
     const around=[[1,0],[-1,0],[0,1],[0,-1]].map(([x,z])=>{const q=pose.floored().offset(x,0,z),bl=b.blockAt(q),hd=b.blockAt(q.offset(0,1,0));return {x:q.x,y:q.y,z:q.z,feet:bl?.name,head:hd?.name,diggable:this.escapeDiggable(bl)||!bl?.solid};});
     e.obstacles=around;
@@ -480,20 +513,24 @@ class Travel{
    }
    e.phase='digging';e.obstacles=digs.map(d=>({...d.position}));
    for(const step of digs){
-    for(const point of [step.position.offset(0,1,0),step.position]){
+    for(const point of exit?exit.digs:[step.position.offset(0,1,0),step.position]){
      // Opening headroom may make a one-block jump possible.
-     if(point===step.position&&e.dug.length&&nav.groundPath(b,b.entity.position,destination,this.groundOptions({stopRadius,limit:400,dig:false})).reached)break;
+     if(!exit&&point===step.position&&e.dug.length&&nav.groundPath(b,b.entity.position,destination,this.groundOptions({stopRadius,limit:400,dig:false})).reached)break;
      const block=b.blockAt(point);if(!block?.solid)continue;
      if(!this.escapeDiggable(block))return {result:'failed',reason:'block_not_allowed',block:{...point,name:block.name}};
      // The hand is needed: CrystalAura/KillAura yield while escaping.
      const until=Date.now()+2500;while((b.actionHandBusy||b.handUse)&&Date.now()<until)await new Promise(r=>setTimeout(r,50));
      if(signal.aborted||this.escaping!==e||b.actionHandBusy||b.handUse)return {result:'failed',reason:'hand_or_route_changed'};
+     if(!b.entity.position.floored().equals(pose.floored())||b.blockAt(point)?.name!==block.name||!this.escapeDiggable(b.blockAt(point)))return {result:'failed',reason:'route_changed'};
      const started=Date.now();
      try{await this.breakObstacle(block,signal);}catch(err){e.dug.push({...point,name:block.name,ok:false,reason:err.message});return {result:'failed',reason:'dig_failed:'+err.message};}
-     const live=b.blockAt(point);e.dug.push({...point,name:block.name,ok:!live?.solid,ms:Date.now()-started});
+     const live=b.blockAt(point);
+     if(!live||live.name==='unknown')return {result:'failed',reason:'terrain_unconfirmed'};
+     e.dug.push({...point,name:block.name,ok:!live?.solid,ms:Date.now()-started});
      if(live?.solid)return {result:'failed',reason:'block_still_present_after_dig',block:{...point,name:live.name}};
     }
    }
+   if(exit&&nav.pass(b,exit.goal.floored())&&b.blockAt(exit.goal.offset(0,-1,0))?.solid)return {crossing:exit.goal};
   }
   return {result:'failed',reason:'too_many_rounds'};
  }
@@ -642,7 +679,11 @@ class Travel{
   if(f.holdGlide&&!f.roof&&!f.roofScanDone&&b.dimensionId===0&&Math.abs(p.x)<=512&&Math.abs(p.z)<=512&&now>(f.roofScanAt||0)){f.roofScanAt=now+2000;const roof=require('./roof').ceiling(b,p);if(roof&&Math.hypot(f.goal.x-p.x,f.goal.z-p.z)>24)f.roof=new(require('./roof').RoofNavigator)(b,f.goal,roof,sweptClear,.3+(this.runtime.config.flightClearance??1));}
   if(f.roof){const goal=f.roof.next(p);if(f.goal.distanceTo(goal)>.1){f.goal=goal;f.path=null;f.bestDistance=undefined;}this.waiting=f.roof.phase==='done'?'エリトラ移動中':`00の天井: ${f.roof.phase.includes('entry')?'降りる穴':'上へ抜ける穴'}を探索 / 確認${f.roof.searches}回`;}
   if(require('./navigation').water(b.blockAt(p))||require('./navigation').water(b.blockAt(p.offset(0,1.62,0)))){this.flight=null;b.controlState.forward=false;b.controlState.jump=false;if(b.gliding)this.glide(false);this.waiting='水中では飛行を解除し、通常の泳ぎで移動';return false;}
-  if(f.jetpack&&(!f.expires||now>=f.expires)||f.gap&&now>=f.expires){this.flight=null;b.controlState.forward=false;b.controlState.jump=false;if(b.gliding)this.glide(false);this.waiting='追尾飛行を終了・通常落下';return false;}
+  if(f.jetpack&&f.tactical&&f.seenAir&&b.entity.onGround&&now>f.seenAir){
+   this.flight=null;this.stopFollowing();this.runtime.tactics?.log('Jetpack','landed',{position:p.clone()});return false;
+  }
+  if(f.jetpack&&!b.entity.onGround)f.seenAir=now;
+  if(f.jetpack&&(!f.expires||now>=f.expires)||f.gap&&now>=f.expires){if(f.jetpack)this.runtime.tactics?.log('Jetpack','flight_expired',{position:p.clone()});this.flight=null;b.controlState.forward=false;b.controlState.jump=false;if(b.gliding)this.glide(false);this.waiting='追尾飛行を終了・通常落下';return false;}
   if(f.paused){b.controlState.forward=false;b.controlState.jump=false;const preserve=f.holdGlide&&!f.landing&&!f.jetpack&&!f.gap;if(!preserve&&b.gliding)this.glide(false);if(f.paused!=='replan'||now<(f.retryAt||0)){if(preserve&&bodyClear(b,p,.3)){b.entity.velocity=new Vec3(0,0,0);if(!b.gliding)this.glide(true);return true;}return false;}f.paused=false;f.path=null;}
   if(f.miningAir!=='Flight'&&!f.jetpack&&!b.gliding&&b.entity.onGround){b.controlState.jump=true;return false;}
   b.controlState.jump=false;if(f.miningAir!=='Flight'&&!f.jetpack&&!b.gliding)this.glide(true);
@@ -668,8 +709,21 @@ class Travel{
   const glideSpeed=f.miningAir==='Flight'&&delta.y<0&&flightSettings?.Glide!==false?(flightSettings?.['Glide Speed']??.05):airSpeed;
   const hs=Math.min(airSpeed??(f.gap?.17:f.jetpack?Math.min(f.speed??1.4,1.4):this.runtime.config.flyHorizontal*slow),horizontal),vs=Math.min(glideSpeed??(f.gap?.06:f.landing?.15:f.jetpack?.35:this.runtime.config.flyVertical*slow),Math.abs(delta.y));
   let next=p.offset(horizontal?delta.x/horizontal*hs:0,Math.sign(delta.y)*vs,horizontal?delta.z/horizontal*hs:0);
+  if(f.jetpack&&f.tactical&&f.lift>0){
+   const lifted=p.offset(0,f.lift,0);
+   const projected=next.offset(0,f.lift-(next.y-p.y),0);
+   if(!sweptClear(b,p,lifted,margin)||!sweptClear(b,lifted,projected,margin)){
+    this.flight=null;this.stopFollowing();this.blockFlightUntil=now+1200;
+    this.runtime.tactics?.log('Jetpack','lift_blocked',{position:p.clone()});return false;
+   }
+   next=projected;f.lift=Math.max(0,(f.lift-.08)*.98);
+  }
   // A path is followed one axis at a time near obstructions. Climb before crossing.
   if(!f.gap&&!f.landing&&Math.abs(delta.y)>.08&&horizontal>.05&&(!sweptClear(b,p,next,margin)||f.path?.length))next=p.offset(0,Math.sign(delta.y)*vs,0);
+  if(f.jetpack&&f.tactical&&(!sweptClear(b,p,next,margin)||p.distanceTo(next)<.001)){
+   this.flight=null;this.stopFollowing();this.blockFlightUntil=now+1200;
+   this.runtime.tactics?.log('Jetpack','obstacle_ground_fallback',{position:p.clone()});return false;
+  }
   if(!f.gap&&!f.landing&&!bodyClear(b,p,margin)){
    const before=wallDistance(b,p),options=[];
    for(const [x,y,z]of [[1,0,0],[-1,0,0],[0,0,1],[0,0,-1],[1,0,1],[1,0,-1],[-1,0,1],[-1,0,-1],[0,1,0],[0,-1,0]]){

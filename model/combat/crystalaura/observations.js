@@ -144,6 +144,7 @@ class Observations{
       r.slotEcho&&r.slotEcho.count<r.count?'stock_changed_without_spawn':'spawn_unconfirmed');
     if(r.kind==='place'&&r.prediction?.sentIds?.length&&this.ca.predictState){
      const p=this.ca.predictState;
+     p.unconfirmedShots=(p.unconfirmedShots||0)+1;
      push(p.results??=[],{at:r.at,serial:r.serial,expected:r.prediction.sentIds,actual:null,result:'spawn_unconfirmed'},24);
     }
     if(r.kind==='place')require('./safety').wallOutcome(this.b,r,false);
@@ -233,6 +234,9 @@ class Observations{
    r.prediction.matched=delta>0n&&delta<=BigInt(r.prediction.count);
    this.ca.notePrediction?.(r.prediction.matched,idOf(a),r.prediction);
    const p=this.ca.predictState;
+   if(p)push(p.assignments??=[],{at:r.at,serial:r.serial,first:String(BigInt(r.prediction.after)+1n),
+    last:String(BigInt(r.prediction.after)+BigInt(r.prediction.count)),actual:idOf(a),withinWindow:r.prediction.matched,
+    preAttack:r.prediction.sentIds||[],spawnMs:Date.now()-r.at},16);
    if(p&&r.prediction.sentIds?.length){
     const hit=r.prediction.sentIds.includes(idOf(a));
     p.exactMisses=hit?0:(p.exactMisses||0)+1;

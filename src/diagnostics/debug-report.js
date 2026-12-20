@@ -38,18 +38,22 @@ function report(manager,ids){
    packets:packets(exit?.packets),requests:exit?.requests,evidence:exit?.evidence,packetIssue:exit?.issue,rejectedBlockActions:b?.rejectedBlockActions||0,runtimeErrors:w?.runtime?.featureErrors});
   if(w?.runtime)row.combat=clean({
    battle:w.runtime.tactics?.snapshot?.(),noWeb:b?.webMovement,
-   jetpack:{enabled:!!w.runtime.config.jetpack,reason:w.runtime.crystals?.jetpackReason||w.runtime.tactics?.report.jetpack||null,active:!!w.runtime.travel?.flight?.jetpack,allowed:!!b?.creativeFlightAllowed,pausedUntil:w.runtime.travel?.blockFlightUntil,blastBoost:w.runtime.crystals?.boostStats||null},
+   jetpack:{estimate:w.runtime.crystals?.boostEstimate||null,enabled:!!w.runtime.config.jetpack,reason:w.runtime.crystals?.jetpackReason||w.runtime.tactics?.report.jetpack||null,active:!!w.runtime.travel?.flight?.jetpack,allowed:!!b?.creativeFlightAllowed,pausedUntil:w.runtime.travel?.blockFlightUntil,blastBoost:w.runtime.crystals?.boostStats||null},
    combatMode:w.runtime.combatMode||null,healUnavailable:w.runtime.healUnavailable||null,unhittable:w.runtime.unhittableLog||[],lastItemUse:b?.lastItemUse||null,
    jump:w.runtime.travel?.jumpReason,escapePath:w.runtime.travel?.exitLock,
    autoTrap:w.runtime.lastTrapBatch,pendingInventory:b?.pendingStackRequest,anvilExit:w.runtime.travel?.anvilExit,
    // v0.3.35: who currently controls each shared resource, and per-module state.
    controllers:(()=>{const r=w.runtime,t=r.travel,st=b?.lastInventoryStage;return {
+    waits:{movement:r.tactics?.report?.wait||t?.waiting||null,placement:r.selfDefense?.inactive||r.selfDefense?.state||null,
+     inventory:b?.urgentOffhandPending?'offhand':b?.handUse?'consuming':b?.pendingStackRequest?'stack_request':null,
+     breaking:t?.escaping?.phase||t?.collisionRecovery?.phase||null,rotation:b?.rotationStats?.lastReason||null},
+    handOwner:r.consumeKind||(t?.escaping?.phase==='digging'?'AutoBreak':r.selfAnvilBusy?'SelfAnvil':r.selfDefense?.task?'FeetTrap':r.crystals?.piston?'PA':r.crystals?.boost?'Jetpack':null),
     inventory:b?.pendingStackRequest?{id:b.pendingStackRequest.id,ageMs:Date.now()-(b.pendingStackRequest.at||Date.now())}:b?.offhandController?.active?{owner:'Offhand',slot:b.offhandController.active.slot}:null,
     inventoryStage:st?(st.finishedAt?{active:false,source:st.source,target:st.target,window:st.window,durationMs:st.durationMs,status:st.status,confirmedBy:st.confirmedBy,endedAgoMs:Date.now()-st.finishedAt}:{active:true,source:st.source,target:st.target,window:st.window,waitingMs:Date.now()-st.started,timeoutMs:st.timeoutMs}):null,
     rotation:b?.combatLook?{owner:b.combatLook.owner?.kind||null,ageMs:b.combatLook.at?Date.now()-b.combatLook.at:null}:{owner:b?.rotationStats?.lastReason==='sent'?'last:'+Object.keys(b?.rotationStats?.byOwner||{}).at(-1):null},
     movement:{owner:r.movementDebug?.owner||null,walking:t?.walking?.action||null,following:t?.following?.kind||null,positioning:r.holePosition?.ownsInput?r.holePosition.status?.mode||'position':null,escaping:t?.escaping?{phase:t.escaping.phase,ageMs:Date.now()-t.escaping.at}:null,flight:t?.flight?.mode||(t?.flight?'flight':null),collision:b?.collisionState?.held?'held':b?.collisionState?.escaping?'escaping':null,chase:r.chaseState?{idleMs:r.chaseState.idleMs,active:r.chaseState.active,stalled:r.chaseState.stalled,changes:r.chaseState.changes||0}:null},
-    placement:{pendingCells:b?.pendingPlacementCells?.size||0,feetTrap:!!r.selfDefense?.task,selfAnvil:!!r.selfAnvilBusy,crystal:!!r.crystals?.pendingCrystal},
-    breaking:{mining:!!b?.mining,escapeDig:t?.escaping?.phase==='digging',collisionRecovery:t?.collisionRecovery?.phase||null}};})(),
+    placement:{owner:r.selfDefense?.task?'FeetTrap':r.selfAnvilBusy?'SelfAnvil':r.crystals?.pendingCrystal?'CrystalAura':null,pendingCells:b?.pendingPlacementCells?.size||0,feetTrap:!!r.selfDefense?.task,selfAnvil:!!r.selfAnvilBusy,crystal:!!r.crystals?.pendingCrystal},
+    breaking:{owner:t?.escaping?'AutoBreak':b?.mining?'mining':null,mining:!!b?.mining,escapeDig:t?.escaping?.phase==='digging',collisionRecovery:t?.collisionRecovery?.phase||null}};})(),
    modules:(()=>{const r=w.runtime,ds=w.state.desktopSettings||{},on=n=>!!ds[n]?.enabled,cfg=r.config||{};return {
     KillAura:{enabled:!!cfg.killaura,state:r.meleeState||null},CrystalAura:{enabled:!!cfg.crystalaura,state:r.crystals?.state||null,stopReason:r.crystals?.stopReason||null},
     PistonCrystal:{enabled:!!cfg.pistoncrystal,state:r.crystals?.piston?.phase||null},FeetTrap:{enabled:!!cfg.feettrap,state:r.selfDefense?.state||null},
@@ -61,6 +65,9 @@ function report(manager,ids){
      autoSneak:{sneaking:!!w.bot?.shieldSneaking,stats:r.shieldSwap?.sneakStats||null,timeline:r.shieldSwap?.sneakTimeline||[],pending:r.shieldSwap?.timeline||null,note:'sneak is only requested with a shield confirmed in the offhand; conditions must hold ShieldStableMs (800 ms) first'}},
     Offhand:{mode:b?.offhandController?.state?.mode||null,phase:b?.offhandController?.state?.phase||null,desired:b?.offhandController?.state?.desired||null},
     AutoHole:{enabled:on('AutoHole'),status:r.holePosition?.status||null,relocations:r.holePosition?.relocations||0},WallHold:{enabled:on('WallHold')},HoleLock:{enabled:on('HoleLock')},
+    HoleSnap:{enabled:on('HoleSnap'),speed:ds.HoleSnap?.Speed??5.4,status:r.tactics?.report?.availability?.HoleSnap},
+    TargetTP:{enabled:on('TargetTP'),speed:ds.TargetTP?.Speed??10,status:r.tactics?.report?.availability?.TargetTP},
+    NoWeb:{enabled:on('NoWeb'),status:b?.webMovement?.reason},
     Jetpack:{enabled:!!cfg.jetpack},ElytraFly:{enabled:on('ElytraFly'),flight:r.travel?.flight?{mode:r.travel.flight.mode||null,phase:r.travel.flight.phase||null}:null},
     Health:{health:b?.health??null,absorption:b?.absorption??null,food:b?.food??null,saturation:b?.foodSaturation??null,foodUpdatedAgoMs:b?.foodAt?Date.now()-b.foodAt:null,eating:b?.handUse?.kind==='food',needsFood:typeof r.needsFood==='function'?!!r.needsFood():null}};})(),ownAnvil:w.runtime.ownAnvil,paHistory:w.runtime.crystals?.history?.slice(-12),
    shield:w.runtime.shieldSwap?.snapshot(),offhand:w.runtime.urgentTotem?.state,
