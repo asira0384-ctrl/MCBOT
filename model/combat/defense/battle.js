@@ -10,6 +10,17 @@ const key=p=>p.floored().toArray().join(',');
 const distance=(a,b)=>Math.hypot(a.x-b.x,a.z-b.z);
 const danger=b=>!b||/unknown|lava|fire|magma|cactus|respawn_anchor|tnt/.test(b.name);
 const settings=r=>r.worker.state.desktopSettings||{};
+// v0.3.45: Combat -> LumisAI. The decision logic stays in Battle; LumisAI
+// holds its policy (style, retreat thresholds, potion use) and can switch the
+// escape/recover/fortify decisions off. Missing settings keep the 0.3.44
+// behaviour (enabled, Balanced, 10 HP / 14 HP when hit).
+const num=(v,d,lo,hi)=>Number.isFinite(+v)&&v!==''&&v!=null?Math.min(hi,Math.max(lo,+v)):d;
+function aiPolicy(r){
+ const s=settings(r).LumisAI||{};
+ const style=['Aggressive','Balanced','Defensive'].includes(s.Style)?s.Style:'Balanced';
+ return {enabled:s.enabled!==false,style,low:num(s['Retreat Health'],10,2,30),lowHit:num(s['Retreat Health When Hit'],14,2,36),
+  reserveShift:style==='Aggressive'?-1:style==='Defensive'?2:0,potion:s['Strength Potion']!==false,holdHole:style!=='Aggressive'};
+}
 const clamp=(n,lo,hi)=>Math.min(hi,Math.max(lo,n));
 function apple(b){return b.find('enchanted_golden_apple')||b.find('golden_apple');}
 function direct(b,p,to){
@@ -80,11 +91,12 @@ class Battle {
   const gapple=!!apple(b),regenerating=b.effects?.get(10)?.expires>now;
   const hazardous=[cell,cell.offset(0,-1,0),cell.offset(0,1,0)].some(q=>/lava|fire|magma|cactus|tnt/.test(b.blockAt(q)?.name));
   const hard=hardHole(b,cell)||!!(r.ownAnvil&&protectedHole(b,cell,{anvil:true})&&/^(obsidian|bedrock)$/.test(b.blockAt(cell.offset(0,-1,0))?.name));
-  const available=this.life(),reserve=(totem?2:4)+(spare?0:1);
+  const ai=aiPolicy(r);this.policy=ai;
+  const available=this.life(),reserve=Math.max(1,(totem?2:4)+(spare?0:1)+ai.reserveShift);
   const popped=now-(this.lastPop??-Infinity)<1600;
   const recent=popped||now-(this.lastHit??-Infinity)<1250;
   const predicted=available<=Math.max(loss,impact)+reserve;
-  const low=available<=10||available<=14&&recent;
+  const low=available<=ai.low||available<=ai.lowHit&&recent;
   // A just-confirmed placement is already subject to CA's self-damage
   // gate. Do not treat that same event as a new incoming attack.
   const exposed=popped||hazardous||low||predicted&&(recent||outside+reserve>=available||impact>0&&gapple&&r.config.heal);
@@ -104,11 +116,12 @@ class Battle {
    r.crystals.boost=null;r.crystals.boostRetryAt=now+2000;
   }
   let state=enemy?'attack':'idle',reason=enemy?'target_present':'no_target';
-  if(exposed&&(enemy||recent||hazardous||impact)){
+  if(!ai.enabled){reason=enemy?'lumisai_off':'no_target';}
+  else if(exposed&&(enemy||recent||hazardous||impact)){
    state=hard&&!hazardous&&impact+2<available?'recover':'escape';
    reason=popped?'recent_pop':hazardous?'hazard':low?'low_health':'projected_pop';
    this.until=now+800;
-  }else if(this.cautious()&&(now<this.until||recent||r.consumeKind==='体力回復')){
+  }else if(this.cautious()&&ai.enabled&&(now<this.until||recent||r.consumeKind==='体力回復')){
    state=hard?'recover':this.state;reason='stabilizing';
   }else if(enemy&&hard){state='defend';reason='safe_hole';}
   inputs.reserve=reserve;inputs.low=low;inputs.estimatedOnly=true;
@@ -165,6 +178,7 @@ class Battle {
   const effect=b.effects?.get(5);
   this.report.strength=effect?.expires>now?{id:5,level:(effect.amplifier||0)+1,remainingMs:effect.expires-now}:null;
   const reason=effect?.expires>now?'effect_active':!strengthPotion(b)?'no_potion':
+   !aiPolicy(r).potion?'disabled_by_lumisai':
    this.cautious()||this.life()<16||b.health<12?'unsafe_health':
    now-(this.lastHit??-Infinity)<1250?'recent_damage':
    r.needsFood()?'heal_first':now-r.lastStrength<10000?'reuse_delay':
@@ -263,7 +277,16 @@ class Battle {
   this.owner=owner;this.goal=goal;this.active=true;this.report.stop=null;
   this.r.noteMovementOwner(owner);
  }
- snapshot(){const cfg=settings(this.r);return {recentSamples:this.recentSamples||[],lastDeath:this.lastDeath,modules:{HoleSnap:!!cfg.HoleSnap?.enabled,TargetTP:!!cfg.TargetTP?.enabled,Jetpack:!!this.r.config.jetpack,NoWeb:!!cfg.NoWeb?.enabled},trip:this.trip,trips:this.trips||[],state:this.state,reason:this.reason,mode:this.combatMode(),owner:this.owner,goal:this.goal,...this.report,potionLog:this.potionLog||[],
+ lumisReport(){
+  const r=this.r,cfg=settings(r),p=this.policy||aiPolicy(r),sd=r.selfDefense,ab=cfg.AutoBreak||{};
+  return {enabled:p.enabled,style:p.style,retreatHealth:p.low,retreatHealthWhenHit:p.lowHit,strengthPotion:p.potion,
+   decision:{state:this.state,reason:this.reason,mode:this.combatMode(),owner:this.owner||null},
+   links:{HoleSnap:!!cfg.HoleSnap?.enabled,TargetTP:!!cfg.TargetTP?.enabled,Jetpack:!!r.config.jetpack,FeetTrap:!!(r.config.feettrap||sd?.required),
+    FeetTrapState:sd?.state||null,FeetTrapInactive:sd?.inactive||null,AutoBreak:!!ab.enabled,AutoBreakEscaping:!!r.travel?.escaping,
+    SelfAnvil:!!r.config.selfanvil||!!cfg.SelfAnvil?.enabled,Heal:!!r.config.heal,healUnavailable:r.healUnavailable||null},
+   note:'Decisions are made by the Battle module with these settings; links show the module switches as currently set.'};
+ }
+ snapshot(){const cfg=settings(this.r);return {lumisAI:this.lumisReport(),recentSamples:this.recentSamples||[],lastDeath:this.lastDeath,modules:{HoleSnap:!!cfg.HoleSnap?.enabled,TargetTP:!!cfg.TargetTP?.enabled,Jetpack:!!this.r.config.jetpack,NoWeb:!!cfg.NoWeb?.enabled},trip:this.trip,trips:this.trips||[],state:this.state,reason:this.reason,mode:this.combatMode(),owner:this.owner,goal:this.goal,...this.report,potionLog:this.potionLog||[],
   history:this.history,units:'blocks/s, 20 ticks/s; local displacement is not server confirmation'};}
  jet(goal,now,speed,rotate){
   const b=this.b,r=this.r,t=r.travel,m=b.lastServerMotion;
@@ -388,7 +411,11 @@ class Battle {
   }else if(this.previousHole&&key(p)!==this.previousHole){
    this.ignoredHole={key:this.previousHole,until:now+2200};this.previousHole=null;
   }
-  if(landed&&(this.state==='recover'||snap.enabled&&(!enemy||now<this.holdUntil||!r.chaseNeeded(enemy)||r.holdCombatHole(enemy))&&!risk)){
+  // LumisAI style: Aggressive leaves a safe hole to chase when the target is
+  // out of reach; Defensive keeps it while an enemy is within 12 blocks.
+  const policy=this.policy||aiPolicy(r);
+  const keepHole=policy.style==='Defensive'&&enemy&&p.distanceTo(enemy.position)<=12||policy.holdHole&&r.holdCombatHole(enemy);
+  if(landed&&(this.state==='recover'||snap.enabled&&(!enemy||now<this.holdUntil||!r.chaseNeeded(enemy)||keepHole)&&!risk)){
    if(this.active)this.release('held_other_safe_hole');
    if(t.following)t.stopFollowing();
    this.nextScan=0;this.report.hold='safe_hole';
@@ -485,4 +512,4 @@ class Battle {
  }
 }
 const DEFENSIVE_SELF=2;
-module.exports={Battle,apple,direct,DEFENSIVE_SELF};
+module.exports={Battle,apple,direct,aiPolicy,DEFENSIVE_SELF};

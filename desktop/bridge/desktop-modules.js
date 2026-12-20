@@ -72,8 +72,11 @@ for(const n of ['KillAura','CrystalAura','PistonCrystal'])catalog[n].settings.pu
 for(const n of ['KillAura','CrystalAura','PistonCrystal']){catalog[n].settings.push(B('Rotate',true),R('Rotation Delay',0,0,500,5));}
 
 catalog.Offhand={...catalog.AutoTotem,settings:[E('Item','Totem',['Totem','Shield','Auto']),E('Mode','Packet',['Packet','Normal','2b2e']),B('Spam',true),R('Delay',0,0,1000)]};delete catalog.AutoTotem;
-const positionModules=['WallHold','TacticalStep','AutoHole','HoleSnap','TargetTP','NoWeb'];
+const positionModules=['WallHold','TacticalStep','AutoHole','HoleSnap','TargetTP','NoWeb','LumisAI'];
+// v0.3.45: LumisAI is on unless it was switched off (0.3.44 behaviour had no switch).
+const defaultOn=n=>n==='LumisAI';
 const routeFields=(speed=5.4)=>[R('Speed',speed,.1,10,.1),B('Phase',false),B('Rotate',true),B('Obstacle Logic',true),R('Timeout Ticks',60,10,200)];
+catalog.LumisAI={group:'Combat',settings:[E('Style','Balanced',['Aggressive','Balanced','Defensive']),R('Retreat Health',10,2,30),R('Retreat Health When Hit',14,2,36),B('Strength Potion',true)]};
 catalog.HoleSnap={group:'Movement',settings:[R('Range',10,2,24),R('Vertical Range',3,0,8),...routeFields()]};
 catalog.TargetTP={group:'Movement',settings:[E('Mode','Smart',['Smart','Attack','Escape']),...routeFields(10)]};
 catalog.NoWeb={group:'Movement',settings:[]};
@@ -107,7 +110,7 @@ function snapshot(m){return [...m.names.keys()].map(id=>{const s=m.store.bot(id)
  values.Speed={Speed:+((cfg.chaseSpeed??.27)*20).toFixed(1),'Input Sprint':s.desktopSettings?.Speed?.['Input Sprint']!==false,'Rollback Slowdown':s.desktopSettings?.Speed?.['Rollback Slowdown']??300};values.Timer={Multiplier:cfg.straightTimer};values.LavaWalk={'Lava Speed':cfg.lavaSpeed};values.NoSlow={'Eat Speed':cfg.eatSpeed};values.AutoKit={Kit:s.ignActions?.kitName||''};values.AutoWorld={World:s.ignActions?.worldName||''};values.ElytraFly={...values.ElytraFly,Horizontal:cfg.flyHorizontal,Vertical:cfg.flyVertical};values.AutoEmote={Interval:s.cosmetic?.seconds||10,'Emote ID':s.cosmetic?.emoteId||''};states.EmoteStealer=!!s.cosmetic?.observeEmote;values.EmoteStealer={Player:s.cosmetic?.observeEmotePlayer||'','Last Emote ID':w?.bot?.lastObservedEmote?.id||''};values.FeetTrap['Rear Upper']=s.desktopSettings?.FeetTrap?.['Rear Upper']===true;values.SkinStealer={Player:s.cosmetic?.target||''};values.Follow={Target:s.follow?.name||'',Mode:s.follow?.mode||'direct',Distance:s.follow?.distance||2};
  states.MobAura=!!s.mobAura?.enabled;values.MobAura={Range:s.mobAura?.range??4,'Chase Range':s.mobAura?.chaseRange??16,'Attack Delay':s.mobAura?.delay??500,Weapon:s.mobAura?.weapon||'Auto',Targets:s.mobAura?.targets||'Hostile'};
  values.Nuke=require('../../model/world/nuke').values(s);
- for(const n of ['PearlEscape','AutoGG','AutoBreak','AntiPiston',...positionModules]){const settings=s.desktopSettings?.[n]||{};states[n]=!!settings.enabled;values[n]={...settings};delete values[n].enabled;}
+ for(const n of ['PearlEscape','AutoGG','AutoBreak','AntiPiston',...positionModules]){const settings=s.desktopSettings?.[n]||{};states[n]=defaultOn(n)?settings.enabled!==false:!!settings.enabled;values[n]={...settings};delete values[n].enabled;}
  states.ShieldSwap=!!s.desktopSettings?.ShieldSwap?.enabled;values.ShieldSwap={AutoSneak:s.desktopSettings?.ShieldSwap?.AutoSneak??s.desktopSettings?.AutoSneak?.enabled??true,RequireBackWall:!!s.desktopSettings?.ShieldSwap?.RequireBackWall,Heart:s.desktopSettings?.ShieldSwap?.Heart??8,AntiPiston:s.desktopSettings?.ShieldSwap?.AntiPiston!==false,AntiAnchor:s.desktopSettings?.ShieldSwap?.AntiAnchor!==false,AntiCrystal:s.desktopSettings?.ShieldSwap?.AntiCrystal!==false,AntiBreak:s.desktopSettings?.ShieldSwap?.AntiBreak!==false};
  const job=s.miningModule||'Nuke',active=states.Nuke;
  for(const name of ['Nuke','NukerPlus','StairsNuker']){
@@ -184,7 +187,7 @@ async function apply(web,session,d){
  if(['PearlEscape','AutoGG','AutoBreak','AntiPiston',...positionModules].includes(n)){
   const previous=s.desktopSettings?.[n]||{};
   const next=positionModules.includes(n)?validate(n,{...previous,...d.values}):v;
-  (s.desktopSettings??={})[n]={...previous,...next,enabled:on===null?!!previous.enabled:on};
+  (s.desktopSettings??={})[n]={...previous,...next,enabled:on===null?(defaultOn(n)?previous.enabled!==false:!!previous.enabled):on};
   if(on===false&&w?.runtime?.tactics?.owner===n)w.runtime.tactics.release('disabled');
  }
  if(n==='ShieldSwap'){

@@ -134,12 +134,19 @@ test('strength potion: an active effect blocks every drinking path; death clears
 test('a target that never takes a hit while idle and harmless is skipped for 20 s; a moving one is not',t=>{
  const {r,enemy}=scene(t,{},{attackAll:true});
  enemy.position=new Vec3(2.5,64,.5);
- for(let i=0;i<12;i++)r.noteMeleeResult('12',false);
+ // v0.3.45: 12 misses inside the hurt window (under a second at 20 CPS) are normal
+ for(let i=0;i<12;i++){r.noteMeleeResult('12',false);t.mock.timers.tick(50);}
+ assert(!r.unhittable?.get('12'),'misses within one second must not exclude a target');
+ r.noteMeleeResult('12',true);
+ for(let i=0;i<12;i++){r.noteMeleeResult('12',false);t.mock.timers.tick(750);}
  assert(r.unhittable.get('12'));assert.equal(r.chooseTarget?.()?.id,undefined);
  t.mock.timers.tick(20001);r.targetCache=null;
  r.unhittable.clear();
- for(let i=0;i<11;i++){r.noteMeleeResult('12',false);enemy.position=enemy.position.offset(i%2?1:-1,0,0);}
+ for(let i=0;i<11;i++){r.noteMeleeResult('12',false);enemy.position=enemy.position.offset(i%2?1:-1,0,0);t.mock.timers.tick(750);}
  r.noteMeleeResult('12',false);assert(!r.unhittable.get('12'));
+ // a hurt notice from any source (observations call noteMeleeResult(id,true)) clears the count
+ r.meleeMisses.clear();for(let i=0;i<11;i++){r.noteMeleeResult('12',false);t.mock.timers.tick(750);}
+ r.noteMeleeResult('12',true);r.noteMeleeResult('12',false);t.mock.timers.tick(750);assert(!r.unhittable.get('12'));
 });
 test('FeetTrap stops trying where the server confirmed nothing four times in a row',t=>{
  const {r,b}=scene(t);

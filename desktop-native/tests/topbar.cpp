@@ -1,0 +1,27 @@
+// Linux unit test for topbar-layout.h. Build: g++ -std=c++17 -I.. topbar.cpp -o topbar
+#include "topbar-layout.h"
+#include <cassert>
+#include <iostream>
+#include <vector>
+int main(){
+ int checked=0;
+ for(float W=480;W<=2560;W+=8)for(int offlog=0;offlog<2;++offlog)for(int pilot=0;pilot<2;++pilot){
+  auto l=topbar::compute(W,offlog,pilot&&!offlog);
+  std::vector<topbar::Box> all={l.toggle,l.pilot,l.protocolA,l.protocolB,l.search,l.profile,l.logout,l.inventory};
+  for(size_t i=0;i<all.size();++i){
+   if(all[i].show){assert(all[i].x>=0&&all[i].x+all[i].w<=W);}
+   for(size_t j=i+1;j<all.size();++j)assert(!topbar::overlaps(all[i],all[j]));
+  }
+  // the controls that were always visible stay visible
+  assert(l.toggle.show&&l.logout.show);
+  if(!offlog)assert(l.pilot.show);
+  if(!offlog&&!(pilot&&!offlog))assert(l.inventory.show);
+  ++checked;
+ }
+ auto big=topbar::compute(1920,false,false);
+ assert(big.search.show&&big.protocolA.show&&big.profile.show&&big.subtitle.show);
+ assert(big.toggle.x==300&&big.pilot.x==455);   // wide windows keep the old positions
+ auto small=topbar::compute(480,false,false);
+ assert(!small.search.show&&!small.protocolA.show&&!small.subtitle.show);
+ std::cout<<"topbar: "<<checked<<" widths/modes without overlap or clipping\n";
+}

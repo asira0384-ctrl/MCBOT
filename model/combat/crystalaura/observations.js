@@ -61,7 +61,8 @@ class Observations{
     (this.hurtSources??={blast:0,ka:0,other:0})[source]++;
     if(source==='blast'){bestB.judged=true;this.blastHurtRate=(this.blastHurtRate??0)*.8+.2;}
     if(row&&source==='ka')this.complete(row,'hurt_notification');
-    if(source==='ka'||source==='other')try{this.ca.runtime?.noteMeleeResult?.(id,true);}catch{}
+    // v0.3.45: any hurt notice (KA, blast or other) proves the target can be damaged.
+    try{this.ca.runtime?.noteMeleeResult?.(id,true);}catch{}
    }
   };
   this.health=new Map();this.samples=[];

@@ -1,9 +1,38 @@
 #pragma once
 
+#include "binds.h"
 const std::vector<std::string> pilotModules={"KillAura","CrystalAura","AutoEat","AutoArmor","AutoTotem"};
 std::string pilotBinding(const std::string& name){
- if(prefs.contains("pilotBindings"))return str(prefs["pilotBindings"],name,name=="clickgui"?"P":"");
+ if(prefs.contains("pilotBindings")&&prefs["pilotBindings"].is_object())return str(prefs["pilotBindings"],name,name=="clickgui"?"P":"");
  return name=="clickgui"?"P":"";
+}
+// v0.3.45: every catalog module can be bound (was: the five above only).
+std::map<std::string,std::string> bindMap(){
+ std::map<std::string,std::string> out={{"clickgui",pilotBinding("clickgui")}};
+ if(prefs.contains("pilotBindings")&&prefs["pilotBindings"].is_object())
+  for(auto& [k,v]:prefs["pilotBindings"].items())if(v.is_string()&&!v.get<std::string>().empty()&&(k=="clickgui"||catalog.contains(k)))out[k]=v.get<std::string>();
+ return out;
+}
+std::vector<std::string> bindableModules(){std::vector<std::string> out;for(auto& [k,v]:catalog.items())out.push_back(k);return out;}
+std::vector<int> pilotMovementKeys(){std::vector<int> out;for(int i=0;i<7;++i)out.push_back(prefs.contains("pilotKeys")?prefs["pilotKeys"].value(pilotNames[i],pilotDefaults[i]):pilotDefaults[i]);return out;}
+bool guiHidden=false;
+// Returns true when the message was a .b command (handled locally, never sent to chat).
+bool runBindCommand(const std::string& message){
+ if(message.rfind(".b",0)!=0||(message.size()>2&&message[2]!=' '))return false;
+ auto current=bindMap();
+ auto c=binds::parse(message,bindableModules(),current,binds::reserved(pilotMovementKeys()));
+ if(c.kind==binds::Command::Invalid)throw std::runtime_error(c.error);
+ if(c.kind==binds::Command::List){std::string text;for(auto& [m,k]:current)text+=(text.empty()?"":", ")+m+"="+k;toast(text.empty()?"No binds":text);return true;}
+ if(c.kind==binds::Command::Unbind){prefs["pilotBindings"][c.module]="";persist();toast(c.module+" unbound");return true;}
+ prefs["pilotBindings"][c.module]=c.key;persist();toast(c.module+" bound to "+c.key);return true;
+}
+// A bound key outside text fields: ClickGUI key opens the Pilot menu (Pilot
+// view) or hides/shows the panels (main view); module keys toggle the module.
+bool pressBound(const std::string& key){
+ if(key==pilotBinding("clickgui")){if(pilotView){pilotMenu=!pilotMenu;pilotMouse=false;}else guiHidden=!guiHidden;return true;}
+ auto m=binds::moduleFor(bindMap(),key);
+ if(!m.empty()&&catalog.contains(m)){sendModule(m,!on(m));toast(m+(on(m)?" ON":" OFF"));return true;}
+ return false;
 }
 struct PilotTiles{
  const BYTE* pixels=nullptr;
@@ -178,10 +207,14 @@ void drawPilot(Graphics& g,float W,float H){
  for(int i=0;i<7;i++){int vk=prefs.contains("pilotKeys")?prefs["pilotKeys"].value(pilotNames[i],pilotDefaults[i]):pilotDefaults[i];char caption[48]={};GetKeyNameTextA(MapVirtualKeyA(vk,MAPVK_VK_TO_VSC)<<16,caption,48);
  inlineButton(g,std::string(pilotNames[i])+"   "+(pilotRebind==i?"Press key":caption),bx+8,125+i*32,202,"pilot-control",std::to_string(i));}
  float x=std::max(250.f,W-302);
- box(g,x,117,273,208,Color(253,24,40,43),5);hit(x,117,273,208,"block");
+ std::vector<std::string> menuModules=pilotModules;
+ for(auto& [m,k]:bindMap())if(m!="clickgui"&&std::find(menuModules.begin(),menuModules.end(),m)==menuModules.end())menuModules.push_back(m);
+ const float menuH=std::min(H-170.f,54.f+29.f*menuModules.size());
+ box(g,x,117,273,menuH,Color(253,24,40,43),5);hit(x,117,273,menuH,"block");
  txt(g,"CLIENT CLICKGUI",x+12,130,250,26,Color(255,124,225,198),13);
  y=162;
- for(auto& name:pilotModules){
+ for(auto& name:menuModules){
+  if(y+29>117+menuH)break;
   if(!catalog.contains(name))continue;
   auto key=pilotBinding(name);
   inlineButton(g,name+(key.empty()?"":" ["+key+"]")+(on(name)?"  ON":"  OFF"),x+12,y,172,"pilot-module",name);
@@ -192,14 +225,6 @@ void drawPilot(Graphics& g,float W,float H){
 void pilotChat(){
  auto message=sv("Pilot","Message");
  if(message.empty())return;
- if(message.rfind(".b ",0)==0){
-  std::istringstream input(message.substr(3));std::string name,key,extra;input>>name>>key>>extra;
-  for(auto& module:pilotModules)if(_stricmp(module.c_str(),name.c_str())==0)name=module;
-  if((name!="clickgui"&&std::find(pilotModules.begin(),pilotModules.end(),name)==pilotModules.end())||key.size()!=1||!std::isalnum((unsigned char)key[0])||!extra.empty())throw std::runtime_error("Use .b clickgui P or .b KillAura E");
-  key[0]=(char)std::toupper((unsigned char)key[0]);if(std::string("WASDT").find(key)!=std::string::npos)throw std::runtime_error("WASD and T are reserved");
-  for(auto& module:pilotModules)if(module!=name&&pilotBinding(module)==key)throw std::runtime_error("Key already bound");
-  if(name!="clickgui"&&pilotBinding("clickgui")==key)throw std::runtime_error("Key already bound");
-  prefs["pilotBindings"][name]=key;persist();toast(name+" bound to "+key);
- }else enqueue("/api/desktop/chat",{{"target",target},{"type","public"},{"message",message}});
  values["Pilot"]["Message"]="";
+ if(!runBindCommand(message))enqueue("/api/desktop/chat",{{"target",target},{"type","public"},{"message",message}});
 }

@@ -159,6 +159,7 @@ void sendModule(std::string m,J enabled){if(!ready){toast("Sign in first",true);
 J R(std::string n,double v,double lo,double hi,double step=1){return J::array({n,"range",v,lo,hi,step});}J T(std::string n,std::string v=""){return J::array({n,"text",v});}J B(std::string n,bool v){return J::array({n,"checkbox",v});}J E(std::string n,std::string v,J opts){return J::array({n,"select",v,opts});}J C(std::string n,std::string v){return J::array({n,"color",v});}
 void localSchemas(){localDefs["ClickGUI"]=J::array({R("Scale",100,65,140),E("Layout Mode","Auto",{"Auto","Custom"}),R("Category Spacing",8,4,24),R("HUD Scale",100,65,150),E("Language","Japanese",{"Japanese","English"}),R("Tooltip Opacity",92,25,100),R("Animation FPS",30,5,60),R("Animation Speed",1,.25,3,.05),R("Expand Duration",140,0,350,10),E("Animation","Slide",{"Fade","Slide","None"}),B("Description",true),B("Separators",true),R("Separator Alpha",30,0,100),B("Enabled Marker",true),E("Marker","Bar",{"Bar","Dot","Check"}),E("Font","Mojangles",{"Segoe UI","Consolas","Arial","Mojangles"}),R("Font Size",12,9,18),R("Background Blur",0,0,20),R("Background Dim",45,0,80),R("Panel Alpha",80,10,100),C("Panel","#211d2b"),C("Text","#e5e1ed"),C("Accent","#ad94d9"),C("On Fill","#74578b"),C("Off Text","#b9b1c5"),C("Field","#282330"),R("Field Alpha",20,0,100),R("Row Height",26,22,36),B("Shader",false),E("Shader Mode","Flow",{"Flow","Wave","Nebula","Galaxy","Purple Galaxy","Lava","Water","Gradient"}),R("Shader Speed",12,0,60),R("Shader Direction",90,0,359),R("Shader Alpha",10,0,60),C("Shader Color","#ad94d9"),R("Shader Width",1,0,4),R("Shader Spacing",32,12,90),B("Shader Fill",true),B("Shader Border",true),R("Shader Border Alpha",70,0,100),R("Shader Border Width",1,0,4),B("Shader Outline",true),C("Outline Color","#ad94d9"),R("Outline Width",1,0,4,.1),R("Outline Core",70,0,100),B("Outline Smooth",true),B("Glow",true),R("Glow Radius",4,0,10,.5),R("Glow Intensity",25,0,100),B("Inner Edges",false),B("Rainbow",false),B("Gradient",true),C("Gradient Color","#5c79c9")});
 localDefs["Notification"]=J::array({R("Duration",3,1,10,.5),R("Width",300,220,600),R("Maximum",3,1,5),R("Fade Out",300,0,1000,25),B("Progress Bar",true),B("Success",true),B("Errors",true),C("Background","#211d2b"),C("Accent","#ad94d9"),R("Opacity",95,30,100)});
+localDefs["Piano"]=J::array({E("Keys","61",{"25","37","49","61","76","88"}),R("Width",720,300,1600),R("Height",240,120,600),R("Keyboard Height",32,15,60),R("Opacity",80,5,100),E("Mode","MIDI",{"MIDI","Manual"}),T("MIDI File"),B("Loop",false),R("Tempo",100,25,300,5),R("Transpose",0,-24,24),R("Fall Time",2.5,.5,8,.1),B("Sound",true),R("Instrument",0,0,127),B("Fixed Instrument",true),B("Drums",false),R("Volume",100,0,127),B("Keyboard Input",false),R("Base Octave",4,1,7),B("MIDI Input",false),E("Note Colors","Single",{"Single","Channel","Rainbow"}),C("Note","#ad94d9"),C("Active","#7ee0c8"),C("White Key","#f2eff7"),C("Black Key","#1d1a24"),B("Glow",true),R("Glow Strength",60,0,100),R("Glow Fade",350,60,2000,10),B("Labels",false),E("Lyrics","MIDI",{"Off","MIDI","Text"}),T("Lyric Lines"),R("Lyric Delay",3,.2,30,.1),R("Lyric Size",16,10,36),C("Lyric Color","#ffffff"),B("Chat Lyrics",false),R("Chat Interval",3,1,30,.5)});
 localDefs["Weather"]=J::array({E("Mode","Snow",{"Snow","Rain","Lava","Crystal"}),R("Density",65,0,220),R("Speed",1,.1,4,.1),R("Size",1,.3,3,.1),R("Wind",.1,-2,2,.1),C("Color","#d3d9eb"),R("Alpha",60,0,100)});
 J modes=J::array();std::set<std::string>done;for(auto it=soundInfo.begin();it!=soundInfo.end();++it){auto k=it.key();auto at=k.rfind("_on");if(at!=std::string::npos){auto n=k.substr(0,at);if(done.insert(n).second)modes.push_back(n);}}localDefs["ToggleSound"]=J::array({E("Mode","click",modes),R("Volume",45,0,100)});
 localDefs["Connect"]=J::array({E("Server","ign",{"ign","2b2e"}),B("Custom IP",false),T("IP"),T("Port","19132")});
@@ -214,7 +215,7 @@ g["World"].push_back("StashHunter");g["Player"].push_back("MidClick");
 g["World"].push_back("AutoBuilder");localDefs["AutoBuilder"]=J::array({T("Copy A"),T("Copy B"),T("Paste XYZ"),T("Scaffold ID","3")});
 g["Chat"]={"PublicChat","PrivateChat","Gemini","Greeter","AutoReply","ChatSuffix","Spam","TellSpam","Lyrics","ChatQueue","ChatLog","CustomCommand"};
 g["Misc"].insert(g["Misc"].end(),{"KitNow","WorldNow","BackNow","TPA","AutoTPA","ToggleSound","Notification"});
-g["GUI"]={"ClickGUI","Weather","NameTags","Wallpaper","FontFile"};g["HUD"]={"HUDMap","HUDHealth","HUDBps","HUDHotbar","HUDPlayers","HUDIGNGPT"};
+g["GUI"]={"ClickGUI","Weather","NameTags","Wallpaper","FontFile"};g["HUD"]={"HUDMap","HUDHealth","HUDBps","HUDHotbar","HUDPlayers","HUDIGNGPT","Piano"};
 auto&exp=g["Exploit"];for(auto&m:exp)if(m!="AutoTPA"&&m!="CustomCommand")g["Movement"].push_back(m);
 if(offlogView){
  g["Control"]={"Connect","Disconnect","Stop","Offline Debug","Remove Account"};
@@ -666,7 +667,7 @@ else if(job.kind=="debug"){auto r=api(job.path,job.data);if(!r.contains("report"
  std::lock_guard<std::recursive_mutex> lock(dataMutex);
  const auto now=GetTickCount64();
  const int frames=std::count_if(mapPaintTimes.begin(),mapPaintTimes.end(),[now](auto t){return now-t<1000;});
- r["report"]["client"]={{"version","0.3.43"},{"apiVersion",2},{"width",cw},{"height",ch},{"dpi",GetDpiForWindow(hwnd)},
+ r["report"]["client"]={{"version","0.3.45"},{"apiVersion",2},{"width",cw},{"height",ch},{"dpi",GetDpiForWindow(hwnd)},
   {"layout",sv("ClickGUI","Layout Mode","Auto")},{"map",[&]{
    const auto&st=mapRenderer.stats;
    int pending=0,meshes=0;double buildMs=0;std::string meshError;size_t meshQuads=0;
@@ -857,7 +858,7 @@ void drawDescriptions(Graphics&g){
  hoverShown=true;
 }
 void drawNotifications(Graphics&g,float W,float H){notificationsVisible=false;if(!ready||!localOn["Notification"])return;float duration=nv("Notification","Duration",3),width=std::min(W-20,(float)nv("Notification","Width",300)),fade=nv("Notification","Fade Out",300)/1000.f;int limit=nv("Notification","Maximum",3);auto now=GetTickCount64();float y=H-14;std::lock_guard<std::mutex>l(toastMutex);while(!noticeQueue.empty()&&now-noticeQueue.front().at>(ULONGLONG)(duration*1000))noticeQueue.pop_front();int count=0;for(auto it=noticeQueue.rbegin();it!=noticeQueue.rend()&&count<limit;++it){if(it->error?!bv("Notification","Errors",true):!bv("Notification","Success",true))continue;float age=(now-it->at)/1000.f;if(age>duration)continue;float alpha=asira::notificationAlpha(age,duration,fade);y-=65;float x=W-width-14;box(g,x,y,width,57,color(sv("Notification","Background","#211d2b"),(int)(nv("Notification","Opacity",95)*2.55*alpha)),3);std::string text=it->text;std::replace(text.begin(),text.end(),'\n',' ');if(text.size()>200)text=text.substr(0,197)+"...";txt(g,text,x+11,y+9,width-22,39,Color((BYTE)(255*alpha),it->error?240:229,it->error?152:224,it->error?157:238),10.5);if(bv("Notification","Progress Bar",true))box(g,x,y+55,width*asira::notificationProgress(age,duration),2,color(sv("Notification","Accent","#ad94d9"),(int)(255*alpha)),0);count++;notificationsVisible=true;}}
-float drawField(Graphics&g,std::string m,const J&d,float x,float y,float w){std::string name=d[0],type=d[1];bool multi=name=="Messages"||name=="Join"||name=="Leave"||name=="Chat"||name=="Allowed Players"||name=="Map Players";float h=type=="text"?(multi?78:43):33;if(y+h<clipTop||y>clipBottom)return y+h+4;auto v=m=="MidClick"&&name=="Enabled"?J(state.value("midClickEnabled",false)):value(m,name,d[2]);hit(x,y,w,h,"setting-info",m,name);if(type!="checkbox")txt(g,(m=="Spam"||m=="TellSpam")&&name=="Interval"?"Interval (s)":name,x,y,type=="range"?w-36:w-6,16,theme("Text"),type=="range"?8.5:10.5);
+float drawField(Graphics&g,std::string m,const J&d,float x,float y,float w){std::string name=d[0],type=d[1];bool multi=name=="Lyric Lines"||name=="Join"||name=="Leave"||name=="Chat"||name=="Allowed Players"||name=="Map Players";float h=type=="text"?(multi?78:43):33;if(y+h<clipTop||y>clipBottom)return y+h+4;auto v=m=="MidClick"&&name=="Enabled"?J(state.value("midClickEnabled",false)):value(m,name,d[2]);hit(x,y,w,h,"setting-info",m,name);if(type!="checkbox")txt(g,(m=="Spam"||m=="TellSpam")&&name=="Interval"?"Interval (s)":name,x,y,type=="range"?w-36:w-6,16,theme("Text"),type=="range"?8.5:10.5);
 if(type=="checkbox"){bool enabled=v.is_boolean()&&v.get<bool>();if(enabled)box(g,x-3,y,w+6,h-3,theme("On Fill",135),0);txt(g,name,x+3,y+7,w-9,20,theme(enabled?"Text":"Off Text"),11.5);hit(x-3,y,w+6,h,"check",m,name);}
 
 else if(type=="range"){double lo=d[3],hi=d[4],n=v.is_number()?v.get<double>():lo;std::string ntext=std::to_string(n);while(ntext.size()&&ntext.back()=='0')ntext.pop_back();if(ntext.size()&&ntext.back()=='.')ntext.pop_back();if(m=="CrystalAura"&&name=="SelfDamage"&&n>=hi)ntext="MAX";txtRight(g,ntext,x+w-34,y,34,18,theme("Accent"),9);box(g,x,y+22,w,3,theme("Field",180),0);float t=(float)((n-lo)/(hi-lo));box(g,x+std::clamp(t,0.f,1.f)*(w-8),y+18,8,10,theme("Accent"),2);hit(x,y+13,w,20,"range",m,name,d);}
@@ -873,6 +874,7 @@ bool hiddenShaderSetting(const std::string&k){static const std::set<std::string>
 
 #include "server-forms-ui.h"
 #include "nuke-status-ui.h"
+#include "piano-hud.h"
 float drawSettings(Graphics&g,std::string m,float x,float y,float w){
 if(m!="Lyrics"&&combatCatalogMissing(m)){
  txt(g,"サーバー側にこの機能がありません。更新を反映してください。",x,y,w,64,Color(255,236,150,156),10);
@@ -941,6 +943,7 @@ if(m=="Lyrics"){
  inlineButton(g,"Stop",x,y,w,"lyrics","Stop");y+=28;
 }
 if(m=="ClickGUI"){inlineButton(g,"Reset Layout",x,y,w,"layout-reset");y+=28;}
+if(m=="Piano"){inlineButton(g,"Open MIDI",x,y,w,"piano","open");y+=28;inlineButton(g,pianoRt.playing?"Pause":"Play",x,y,w,"piano","play");y+=28;inlineButton(g,"Stop",x,y,w,"piano","stop");y+=28;}
 if(m=="HUDMap"){inlineButton(g,"Go to Coordinates",x,y,w,"map-go");y+=28;}
 if(m=="MidClick"){inlineButton(g,"Save MidClick",x,y,w,"midclick-save");y+=28;}
 if(m=="AdminUser"){inlineButton(g,"Save",x,y,w,"save-admin","AdminUser");y+=28;}
@@ -971,7 +974,7 @@ if(m=="TeamMode")h+=28*(1+arrayMember(state,"miningTeams").size());
 if(m=="RecoveryLog"||m=="KillLog")h+=28*(m=="RecoveryLog"?2:1)+std::max(25.f,55.f*(float)std::min<size_t>(35,arrayMember(logReports.value(m,J::object()),"rows").size()));
 if(m=="AutoBuilder")h+=156;
 if(m=="StashHunter")h+=118;
-if(m=="AdminUser"||m=="ClickGUI"||m=="HUDMap"||m=="MidClick")h+=28;
+if(m=="AdminUser"||m=="ClickGUI"||m=="HUDMap"||m=="MidClick")h+=28;if(m=="Piano")h+=84;
 if(m=="Lyrics")h+=56+(localLyricsMode()||localLyrics.active?26:0);
 if(m=="Xbox Friends")h+=150+52*arrayMember(state.value("xboxFriends",J::object()).value(target,J::object()),"worlds").size();
 if(m=="GroupCreate")h+=28*(1+arrayMember(state,"bots").size());
@@ -1266,6 +1269,7 @@ void drawMap2D(Graphics&g,float x,float y,float w,float h,const std::string&note
 }
 
 #include "pilot-view.h"
+#include "topbar-layout.h"
 void heart(Graphics&g,float x,float y,float size,Color c){GraphicsPath p;p.AddBezier(x+size*.5,y+size*.3,x,y-size*.2,x-size*.25,y+size*.45,x+size*.5,y+size);p.AddBezier(x+size*.5,y+size,x+size*1.25,y+size*.45,x+size,y-size*.2,x+size*.5,y+size*.3);SolidBrush b(c);g.FillPath(&b,&p);}
 void drawAssistant(Graphics&g,Panel&p){
  const auto savedFont=fontName;
@@ -1327,7 +1331,12 @@ void drawAssistant(Graphics&g,Panel&p){
  fontName=savedFont;
 }
 
-void drawHUD(Graphics&g,std::string m){if(!localOn[m])return;if(!huds.count(m)){Panel p;p.title=m;p.x=20+(huds.size()%3)*270;p.y=520+(huds.size()/3)*120;p.w=250;p.hud=true;if(prefs.contains("hud")&&prefs["hud"].contains(m)){auto xy=prefs["hud"][m];if(xy.is_array()&&xy.size()==2&&xy[0].is_number()&&xy[1].is_number()){p.x=xy[0];p.y=xy[1];}}huds[m]=p;}auto&p=huds[m];const double hudScale=nv("ClickGUI","HUD Scale",100)/100;p.w=std::min(cw/guiScale-8,nv(m,"Width",250)*hudScale);p.h=m=="HUDIGNGPT"?(float)(nv(m,"Height",350)*hudScale):m=="HUDMap"?(float)(nv("HUDMap","Height",260)*hudScale):std::min(340.f,30.f+bots().size()*(m=="HUDHotbar"?55.f:42.f));p.h=std::min(p.h,std::max(85.f,ch/(float)guiScale-50));p.x=std::clamp(p.x,0.f,std::max(0.f,cw/(float)guiScale-p.w));p.y=std::clamp(p.y,42.f,std::max(42.f,ch/(float)guiScale-p.h));if(m=="HUDIGNGPT"){
+void drawHUD(Graphics&g,std::string m){if(!localOn[m])return;if(!huds.count(m)){Panel p;p.title=m;p.x=20+(huds.size()%3)*270;p.y=520+(huds.size()/3)*120;p.w=250;p.hud=true;if(prefs.contains("hud")&&prefs["hud"].contains(m)){auto xy=prefs["hud"][m];if(xy.is_array()&&xy.size()==2&&xy[0].is_number()&&xy[1].is_number()){p.x=xy[0];p.y=xy[1];}}huds[m]=p;}auto&p=huds[m];const double hudScale=nv("ClickGUI","HUD Scale",100)/100;p.w=std::min(cw/guiScale-8,nv(m,"Width",250)*hudScale);p.h=m=="Piano"?(float)(nv(m,"Height",240)*hudScale):m=="HUDIGNGPT"?(float)(nv(m,"Height",350)*hudScale):m=="HUDMap"?(float)(nv("HUDMap","Height",260)*hudScale):std::min(340.f,30.f+bots().size()*(m=="HUDHotbar"?55.f:42.f));p.h=std::min(p.h,std::max(85.f,ch/(float)guiScale-50));p.x=std::clamp(p.x,0.f,std::max(0.f,cw/(float)guiScale-p.w));p.y=std::clamp(p.y,42.f,std::max(42.f,ch/(float)guiScale-p.h));if(m=="Piano"){
+ panelBackground(g,p);txt(g,"Piano",p.x+7,p.y+5,60,22,theme("Text"),11);hit(p.x,p.y,p.w,p.h,"block");hit(p.x,p.y,p.w,26,"hud",m);
+ drawPiano(g,p);
+ hit(p.x+p.w-12,p.y+p.h-12,12,12,"hud-resize",m);
+ return;
+}if(m=="HUDIGNGPT"){
  drawAssistant(g,p);
  hit(p.x+p.w-12,p.y+p.h-12,12,12,"hud-resize",m);
  return;
@@ -1387,16 +1396,25 @@ if(rebuildBackground){Graphics bg(backgroundBuffer.dc);bg.Clear(Color(255,18,17,
 g.Flush(FlushIntentionSync);BitBlt(mem,0,0,cw,ch,backgroundBuffer.dc,0,0,SRCCOPY);
 }
 
-uiPhase="paint-panels";if(ready){if(!pilotView)drawWeather(g);box(g,0,0,W,42,Color(245,26,27,38),0);txt(g,"Lumis",15,7,100,30,Color(255,240,236,246),21);txt(g,"NOCTURNE  /  CLICKGUI",105,16,220,20,Color(255,189,183,203),10);localDefs["Search"]=J::array({T("Query")});box(g,W-425,10,190,23,theme("Field",100),2);if(!(editWnd&&editing.m=="Search"))txt(g,sv("Search","Query").empty()?"Search modules  /":sv("Search","Query"),W-420,14,180,20,Color(255,189,183,203),11);hit(W-425,10,190,23,"text","Search","Query");inlineButton(g,offlogView?"ToggleMode: Offlog":"ToggleMode: Normal",300,9,150,"toggle-mode");inlineButton(g,"ログアウト",W-224,9,76,"logout");if(W>=1360)txt(g,str(state.value("profile",J::object()),"name"),W-552,13,120,20,theme("Text"),11);if(!offlogView){
- inlineButton(g,pilotView?"Close Pilot":"Launch Pilot",455,9,108,"pilot-toggle");
- if(!pilotView)inlineButton(g,"Inventory",W-110,9,100,"inventory-page");
- if(W>=1160){
+uiPhase="paint-panels";if(ready){if(!pilotView)drawWeather(g);box(g,0,0,W,42,Color(245,26,27,38),0);txt(g,"Lumis",15,7,100,30,Color(255,240,236,246),21);
+ // v0.3.45: responsive top bar (topbar-layout.h); same controls, nothing overlaps at any width.
+ const auto bar=topbar::compute(W,offlogView,pilotView);
+ if(bar.subtitle.show)txt(g,"NOCTURNE  /  CLICKGUI",bar.subtitle.x,16,bar.subtitle.w,20,Color(255,189,183,203),10);
+ localDefs["Search"]=J::array({T("Query")});
+ if(bar.search.show){box(g,bar.search.x,10,bar.search.w,23,theme("Field",100),2);if(!(editWnd&&editing.m=="Search"))txt(g,sv("Search","Query").empty()?"Search modules  /":sv("Search","Query"),bar.search.x+5,14,bar.search.w-10,20,Color(255,189,183,203),11);hit(bar.search.x,10,bar.search.w,23,"text","Search","Query");}
+ inlineButton(g,bar.compact?(offlogView?"Offlog":"Normal"):(offlogView?"ToggleMode: Offlog":"ToggleMode: Normal"),bar.toggle.x,9,bar.toggle.w,"toggle-mode");
+ inlineButton(g,"ログアウト",bar.logout.x,9,bar.logout.w,"logout");
+ if(bar.profile.show)txt(g,str(state.value("profile",J::object()),"name"),bar.profile.x,13,bar.profile.w,20,theme("Text"),11);
+ if(!offlogView){
+ inlineButton(g,bar.compact?(pilotView?"Close":"Pilot"):(pilotView?"Close Pilot":"Launch Pilot"),bar.pilot.x,9,bar.pilot.w,"pilot-toggle");
+ if(bar.inventory.show)inlineButton(g,bar.compact?"Inv":"Inventory",bar.inventory.x,9,bar.inventory.w,"inventory-page");
+ if(bar.protocolA.show){
   auto version=str(state.value("protocolSelections",J::object()),target);
-  inlineButton(g,"1.21.2",569,9,78,"protocol-select","1.21.2");
-  inlineButton(g,"Latest",651,9,78,"protocol-select","Latest");
-  if(!version.empty())box(g,version=="latest"?651:569,31,78,2,theme("Accent"),0);
+  inlineButton(g,"1.21.2",bar.protocolA.x,9,78,"protocol-select","1.21.2");
+  inlineButton(g,"Latest",bar.protocolB.x,9,78,"protocol-select","Latest");
+  if(!version.empty())box(g,version=="latest"?bar.protocolB.x:bar.protocolA.x,31,78,2,theme("Accent"),0);
  }
-}if(pilotView)drawPilot(g,W,H);else{layoutCategories(W,H);for(int i=0;i<panels.size();i++)drawPanel(g,i);}if(!offlogView&&!pilotView)for(auto m:{"HUDMap","HUDHealth","HUDBps","HUDHotbar","HUDPlayers","HUDIGNGPT"})drawHUD(g,m);}
+}if(pilotView)drawPilot(g,W,H);else if(guiHidden){txt(g,"ClickGUI hidden  -  press "+pilotBinding("clickgui"),12,48,400,20,theme("Off Text"),10);}else{layoutCategories(W,H);for(int i=0;i<panels.size();i++)drawPanel(g,i);}if(!offlogView&&!pilotView)for(auto m:{"HUDMap","HUDHealth","HUDBps","HUDHotbar","HUDPlayers","HUDIGNGPT"})drawHUD(g,m);if(!offlogView)drawHUD(g,"Piano");}
 else drawDeviceAccess(g,W,H);
 
 
@@ -1570,6 +1588,8 @@ if(h.type=="elytra-survey"){
 }
 if(h.type=="builder"){if(bots().size()!=1)throw std::runtime_error("Select one bot");enqueue("/api/desktop/builder",{{"target",target},{"op",m},{"a",sv("AutoBuilder","Copy A")},{"b",sv("AutoBuilder","Copy B")},{"at",sv("AutoBuilder","Paste XYZ")},{"scaffold",sv("AutoBuilder","Scaffold ID")}},"builder");return;}
 if(h.type=="protocol-select"){auto chosen=bots();if(chosen.size()!=1||target=="all")throw std::runtime_error("Select one bot");enqueue("/api/desktop/builder",{{"target",target},{"op","Version"},{"version",m}},"protocol");return;}
+if(h.type=="piano-key"){if(h.data.is_number_integer())pianoMouseDown(h.data.get<int>());return;}
+if(h.type=="piano"){if(h.m=="open"){wchar_t f[32768]={};OPENFILENAMEW o{};o.lStructSize=sizeof(o);o.hwndOwner=hwnd;o.lpstrFile=f;o.nMaxFile=32768;o.lpstrFilter=L"MIDI files\0*.mid;*.midi;*.kar\0";o.Flags=OFN_FILEMUSTEXIST;if(GetOpenFileNameW(&o)){pianoLoad(f);if(sv("Piano","Mode","MIDI")!="MIDI")change("Piano","Mode","MIDI");}}else if(h.m=="play"){if(pianoRt.playing)pianoStop(false);else pianoPlay();}else if(h.m=="stop")pianoStop(true);return;}
 if(h.type=="pilot-toggle"){pilotInventory=false;pilotSlot=-1;if(!pilotView){auto chosen=bots();if(chosen.size()!=1||!chosen[0]->value("connected",false))throw std::runtime_error("Select one connected bot");pilotScene=J::object();}pilotView=!pilotView;pilotMenu=false;pilotCapture.clear();return;}
 if(h.type=="pilot-send"){pilotChat();return;}
 if(h.type=="pilot-take"||h.type=="pilot-store"){if(pilotScene.contains("container")&&pilotScene["container"].is_array())enqueue("/api/desktop/pilot-action",{{"target",target},{"op",h.type=="pilot-take"?"take":"store"},{"slot",std::stoi(m)}});return;}
@@ -1743,6 +1763,7 @@ if(h.type=="device-enroll"||h.type=="device-enroll-named"||h.type=="device-retry
 }
 if(h.type=="logout"){pilotView=false;autoDeviceLogin=false;accessStatus="ログアウトしました。";accessError=false;SetWindowTextW(hwnd,L"LumisBot · ログイン");enqueue("/api/desktop/logout",J::object(),"device-logout");ready=false;stage=0;return;}
 if(h.type=="relation"){enqueue("/api/desktop/control",{{"action","relation"},{"kind",m=="Friendlist"?"friend":"enemy"},{"operation",k},{"target",target},{"name",k=="remove"?h.data.get<std::string>():sv(m,"MCID")}});return;}
+if(h.type=="send"&&m=="PublicChat"&&runBindCommand(sv("PublicChat","Message"))){values["PublicChat"]["Message"]="";return;}
 if(h.type=="send"){if(m=="CustomCommand"){sendModule(m,true);return;}if(m=="KitNow"||m=="WorldNow"){enqueue("/api/desktop/control",{{"action","instant"},{"target",target},{"kind",m=="KitNow"?"kit":"world"},{"value",sv(m,m=="KitNow"?"Kit":"World")}});return;}if(m=="TPA"){auto a=sv(m,"Action");enqueue("/api/desktop/control",{{"action","tpa"},{"target",target},{"kind",a=="Request"?"request":a=="Accept"?"accept":"deny"},{"player",sv(m,"Player")}});return;}enqueue("/api/desktop/chat",{{"target",target},{"type",m=="PrivateChat"?"whisper":"public"},{"recipient",sv(m,"Player")},{"message",sv(m,"Message")}});return;}
 if(h.type=="server"){enqueue("/api/desktop/control",{{"action","endpoint"},{"target",target},{"realm",sv(m,"Server","ign")},{"custom",bv(m,"Custom IP")},{"host",sv(m,"IP")},{"port",(int)nv(m,"Port",19132)}});return;}
 if(h.type=="teamcreate"){
@@ -1787,14 +1808,18 @@ case WM_KEYDOWN:if(pilotView&&ready&&!(lp&(1LL<<30))){
  else if((wp>='A'&&wp<='Z')||(wp>='0'&&wp<='9')){
   std::string key(1,(char)wp);
   if(!pilotCapture.empty()){values["Pilot"]["Message"]=".b "+pilotCapture+" "+key;pilotCapture.clear();pilotChat();}
-  else if(key==pilotBinding("clickgui")){pilotMenu=!pilotMenu;pilotMouse=false;}
-  else {
-   bool bound=false;
-   for(auto&m:pilotModules)if(catalog.contains(m)&&key==pilotBinding(m)){sendModule(m,!on(m));bound=true;break;}
-
-  }
+  else pressBound(key);
  }
  InvalidateRect(w,0,FALSE);return 0;}
+ if(!pilotView&&ready&&!editWnd&&!(lp&(1LL<<30))){std::lock_guard<std::recursive_mutex> l(dataMutex);if(pianoKey((int)wp,true)){InvalidateRect(w,0,FALSE);return 0;}}
+ // v0.3.45: binds also work on the main ClickGUI screen (no text field focused).
+ if(!pilotView&&ready&&!editWnd&&!(lp&(1LL<<30))&&((wp>='A'&&wp<='Z')||(wp>='0'&&wp<='9'))&&!(GetKeyState(VK_CONTROL)&0x8000)&&!(GetKeyState(VK_MENU)&0x8000)){
+  std::lock_guard<std::recursive_mutex> l(dataMutex);
+  if(pressBound(std::string(1,(char)wp)))InvalidateRect(w,0,FALSE);
+  return 0;
+ }
+ return 0;
+case WM_KEYUP:{std::lock_guard<std::recursive_mutex> l(dataMutex);if(pianoKey((int)wp,false))InvalidateRect(w,0,FALSE);}return 0;
 case WM_PAINT:paint(w);return 0;
 case WM_CTLCOLOREDIT:{HDC d=(HDC)wp;auto tc=theme("Text"),fc=theme("Field");SetTextColor(d,RGB(tc.GetRed(),tc.GetGreen(),tc.GetBlue()));SetBkColor(d,RGB(fc.GetRed(),fc.GetGreen(),fc.GetBlue()));COLORREF c=RGB(fc.GetRed(),fc.GetGreen(),fc.GetBlue());if(!editBrush||c!=editBrushColor){if(editBrush)DeleteObject(editBrush);editBrush=CreateSolidBrush(c);editBrushColor=c;}return(LRESULT)editBrush;}
 case WM_COMMAND:if(HIWORD(wp)==EN_CHANGE&&editWnd){std::lock_guard<std::recursive_mutex>lk(dataMutex);editSuggestions.clear();if(editing.k=="Target"||editing.k=="Player"||editing.k=="MCID"||editing.k=="Gamertag"){int n=GetWindowTextLengthW(editWnd);std::wstring t(n+1,0);GetWindowTextW(editWnd,t.data(),n+1);t.resize(n);std::string q=utf(t);std::transform(q.begin(),q.end(),q.begin(),[](unsigned char c){return (char)std::tolower(c);});std::set<std::string>names;for(auto&b:arrayMember(state,"bots")){names.insert(str(b,"name"));for(auto&s:b.value("onlinePlayers",J::array()))names.insert(s.get<std::string>());}for(auto name:names){auto match=name;std::transform(match.begin(),match.end(),match.begin(),[](unsigned char c){return (char)std::tolower(c);});if(!q.empty()&&match.find(q)!=std::string::npos&&editSuggestions.size()<6)editSuggestions.push_back(name);}RECT area={(LONG)(editing.x*guiScale),(LONG)((editing.y+editing.h)*guiScale),(LONG)((editing.x+std::max(180.f,editing.w))*guiScale),(LONG)((editing.y+editing.h+150)*guiScale)};InvalidateRect(w,&area,FALSE);}}if(HIWORD(wp)==EN_KILLFOCUS&&editWnd)PostMessage(w,WM_APP+3,(WPARAM)editWnd,0);return 0;
@@ -1819,8 +1844,8 @@ case WM_RBUTTONDOWN:if(pilotView&&pilotMouse){enqueue("/api/desktop/pilot-action
 case WM_MOUSEMOVE:{if(pilotView&&pilotMouse&&!editWnd&&GetForegroundWindow()==w){int dx=GET_X_LPARAM(lp)-cw/2,dy=GET_Y_LPARAM(lp)-ch/2;if(dx||dy){pilotYaw+=dx*.0028;pilotPitch=std::clamp(pilotPitch-dy*.0028,-1.52,1.52);POINT c{cw/2,ch/2};ClientToScreen(w,&c);SetCursorPos(c.x,c.y);InvalidateRect(w,0,FALSE);}SetCursor(nullptr);return 0;}float x=GET_X_LPARAM(lp)/inputScale,y=GET_Y_LPARAM(lp)/inputScale;loginPointerX=x;loginPointerY=y;std::lock_guard<std::recursive_mutex>l(dataMutex);
 if(!resizeHud.empty()){
  const auto&p=huds[resizeHud];const double scale=nv("ClickGUI","HUD Scale",100)/100;
- change(resizeHud,"Width",std::clamp((x-p.x)/scale,resizeHud=="HUDMap"?160.:320.,resizeHud=="HUDMap"?700.:850.));
- change(resizeHud,"Height",std::clamp((y-p.y)/scale,resizeHud=="HUDMap"?190.:240.,700.));
+ change(resizeHud,"Width",std::clamp((x-p.x)/scale,resizeHud=="HUDMap"?160.:resizeHud=="Piano"?300.:320.,resizeHud=="HUDMap"?700.:resizeHud=="Piano"?1600.:850.));
+ change(resizeHud,"Height",std::clamp((y-p.y)/scale,resizeHud=="HUDMap"?190.:resizeHud=="Piano"?120.:240.,resizeHud=="Piano"?600.:700.));
  InvalidateRect(w,0,FALSE);return 0;
 }
 if(mapRotate){
@@ -1874,7 +1899,7 @@ case WM_MBUTTONDOWN:{
   {"add",selected.value("relation","")!="friend"}},"friend-marker");
  return 0;
 }
-case WM_LBUTTONUP:if(!resizeHud.empty()){resizeHud.clear();ReleaseCapture();persist();return 0;}if(mapPan){
+case WM_LBUTTONUP:if(pianoRt.mouseNote>=0){std::lock_guard<std::recursive_mutex>l(dataMutex);pianoMouseUp();InvalidateRect(w,0,FALSE);}if(!resizeHud.empty()){resizeHud.clear();ReleaseCapture();persist();return 0;}if(mapPan){
  mapPan=false;ReleaseCapture();
  if(!mapMoved){
   // Click without dragging: show position info for the nearest player marker (or clear it).
@@ -1920,12 +1945,14 @@ case WM_MOUSEWHEEL:{if(pilotView&&!pilotMenu&&!pilotInventory&&!editWnd){std::lo
  InvalidateRect(w,0,FALSE);return 0;
 }
 for(auto&[m,h]:huds)if(localOn[m]&&x>=h.x&&x<=h.x+h.w&&y>=h.y&&y<=h.y+h.h){h.scroll=std::max(0.f,h.scroll+d);InvalidateRect(w,0,FALSE);return 0;}for(auto it=panels.rbegin();it!=panels.rend();++it)if(x>=it->x&&x<=it->x+it->w&&y>=it->y&&y<=it->y+it->h){it->scroll=std::max(0.f,it->scroll+d);break;}InvalidateRect(w,0,FALSE);return 0;}
-case WM_DROPFILES:{wchar_t p[32768];DragQueryFileW((HDROP)wp,0,p,32768);DragFinish((HDROP)wp);std::lock_guard<std::recursive_mutex>l(dataMutex);if(fs::path(p).extension()==L".json")readConfig(p);else if(fs::path(p).extension()==L".ttf"||fs::path(p).extension()==L".otf"){if(!loadFontFile(p,true))throw std::runtime_error("Cannot load font file");}else{cachedBackgroundSource=nullptr;cachedBlur=-1;auto next=readWallpaper(p);if(!next)throw std::runtime_error("Image cannot be decoded. Choose PNG/JPG.");wallpaper=std::move(next);if(!wallpaper||wallpaper->GetLastStatus()!=Ok)throw std::runtime_error("Drop image or config JSON");prefs["wallpaper"]=utf(p);}persist();InvalidateRect(w,0,FALSE);return 0;}
+case WM_DROPFILES:{wchar_t p[32768];DragQueryFileW((HDROP)wp,0,p,32768);DragFinish((HDROP)wp);std::lock_guard<std::recursive_mutex>l(dataMutex);{auto ext=fs::path(p).extension().wstring();std::transform(ext.begin(),ext.end(),ext.begin(),::towlower);if(ext==L".mid"||ext==L".midi"||ext==L".kar"){pianoLoad(p);localOn["Piano"]=true;if(sv("Piano","Mode","MIDI")!="MIDI")change("Piano","Mode","MIDI");persist();InvalidateRect(w,0,FALSE);return 0;}}if(fs::path(p).extension()==L".json")readConfig(p);else if(fs::path(p).extension()==L".ttf"||fs::path(p).extension()==L".otf"){if(!loadFontFile(p,true))throw std::runtime_error("Cannot load font file");}else{cachedBackgroundSource=nullptr;cachedBlur=-1;auto next=readWallpaper(p);if(!next)throw std::runtime_error("Image cannot be decoded. Choose PNG/JPG.");wallpaper=std::move(next);if(!wallpaper||wallpaper->GetLastStatus()!=Ok)throw std::runtime_error("Drop image or config JSON");prefs["wallpaper"]=utf(p);}persist();InvalidateRect(w,0,FALSE);return 0;}
 case WM_TIMER:{static int oldKeys=0;static double sentYaw=0,sentPitch=0;static ULONGLONG sentAt=0;
  if(pilotView&&ready){static ULONGLONG paintAt=0;if(GetTickCount64()-paintAt>=40&&GetForegroundWindow()==w){paintAt=GetTickCount64();InvalidateRect(w,0,FALSE);}int keys=0;if(!pilotInventory&&!pilotMenu&&!editWnd&&GetForegroundWindow()==w){for(int i=0;i<7;++i)if(GetAsyncKeyState(prefs.contains("pilotKeys")?prefs["pilotKeys"].value(pilotNames[i],pilotDefaults[i]):pilotDefaults[i])&0x8000)keys|=1<<i;}
  pilotHeld=keys;auto tick=GetTickCount64();if(keys!=oldKeys||(tick-sentAt>=100&&(sentYaw!=pilotYaw||sentPitch!=pilotPitch))||(keys&&tick-sentAt>=250)){
  enqueue("/api/desktop/pilot-input",{{"target",target},{"keys",keys},{"yaw",pilotYaw},{"pitch",pilotPitch}},"pilot-input","pilot-input");oldKeys=keys;sentYaw=pilotYaw;sentPitch=pilotPitch;sentAt=tick;}}
- else {pilotMouse=false;oldKeys=0;}if(IsIconic(w))return 0;std::lock_guard<std::recursive_mutex>l(dataMutex);ULONGLONG now=GetTickCount64();for(auto it=dirty.begin();it!=dirty.end();)if(now>=it->second){sendModule(it->first,nullptr);it=dirty.erase(it);}else++it;bool fading=false;{std::lock_guard<std::mutex>n(toastMutex);fading=ready&&localOn["Notification"]&&!noticeQueue.empty()&&now-noticeQueue.back().at<(ULONGLONG)(nv("Notification","Duration",3)*1000);}float dt=tweenTick?std::min(.1,(now-tweenTick)/1000.):.025;tweenTick=now;tweening=false;for(auto&[m,f]:expansion){float goal=isOpen(m)?1.f:0.f;if(f!=goal){float step=nv("ClickGUI","Expand Duration",140)<=0?1.f:dt*1000*(float)nv("ClickGUI","Animation Speed",1)/(float)nv("ClickGUI","Expand Duration",140);f=goal>f?std::min(goal,f+step):std::max(goal,f-step);tweening|=f!=goal;InvalidateRect(w,0,FALSE);}}
+ else {pilotMouse=false;oldKeys=0;}
+ {std::lock_guard<std::recursive_mutex>pl(dataMutex);try{pianoTick();}catch(std::exception&e){pianoRt.status=e.what();}static ULONGLONG pianoPaint=0;if(pianoAnimating()&&!IsIconic(w)&&GetTickCount64()-pianoPaint>=16){pianoPaint=GetTickCount64();InvalidateRect(w,0,FALSE);}}
+ if(IsIconic(w))return 0;std::lock_guard<std::recursive_mutex>l(dataMutex);ULONGLONG now=GetTickCount64();for(auto it=dirty.begin();it!=dirty.end();)if(now>=it->second){sendModule(it->first,nullptr);it=dirty.erase(it);}else++it;bool fading=false;{std::lock_guard<std::mutex>n(toastMutex);fading=ready&&localOn["Notification"]&&!noticeQueue.empty()&&now-noticeQueue.back().at<(ULONGLONG)(nv("Notification","Duration",3)*1000);}float dt=tweenTick?std::min(.1,(now-tweenTick)/1000.):.025;tweenTick=now;tweening=false;for(auto&[m,f]:expansion){float goal=isOpen(m)?1.f:0.f;if(f!=goal){float step=nv("ClickGUI","Expand Duration",140)<=0?1.f:dt*1000*(float)nv("ClickGUI","Animation Speed",1)/(float)nv("ClickGUI","Expand Duration",140);f=goal>f?std::min(goal,f+step):std::max(goal,f-step);tweening|=f!=goal;InvalidateRect(w,0,FALSE);}}
 if(hoverValid&&!hoverShown&&now-hoverAt>=380)InvalidateRect(w,0,FALSE);if(!fading&&notificationsVisible)InvalidateRect(w,0,FALSE);bool pressed=false;for(auto it=pressedUntil.begin();it!=pressedUntil.end();)if(now>=it->second){it=pressedUntil.erase(it);InvalidateRect(w,0,FALSE);}else{pressed=true;++it;}bool animate=(!ready&&!editWnd)||pressed||asira::animationNeeded(ready,editWnd!=nullptr,localOn["Weather"],bv("ClickGUI","Shader",false),fading);unsigned interval=asira::frameInterval(nv("ClickGUI","Animation FPS",30));if(animate&&now-lastAnim>=(ULONGLONG)interval){lastAnim=now-((now-lastAnim)%interval);InvalidateRect(w,0,FALSE);}return 0;}
 case WM_APP+1:if(!ready)SetWindowTextW(w,L"LumisBot · ログイン");if(!ready&&stage==1){ShowWindow(w,SW_RESTORE);SetForegroundWindow(w);}if(ready){ShowWindow(w,SW_RESTORE);SetForegroundWindow(w);std::lock_guard<std::recursive_mutex>l(dataMutex);loadValues();if(!editWnd)buildPanels();}InvalidateRect(w,0,FALSE);return 0;
 case WM_APP+2:if(!editWnd)InvalidateRect(w,0,FALSE);return 0;
@@ -1951,7 +1978,7 @@ const wchar_t* accessTitle=L"LumisBot · 管理コンソール";
 #else
 const wchar_t* accessTitle=L"LumisBot · ログイン";
 #endif
-http=WinHttpOpen(L"LumisBot/0.3.43",WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,WINHTTP_NO_PROXY_NAME,WINHTTP_NO_PROXY_BYPASS,0);WinHttpSetTimeouts(http,8000,8000,12000,12000);
+http=WinHttpOpen(L"LumisBot/0.3.45",WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,WINHTTP_NO_PROXY_NAME,WINHTTP_NO_PROXY_BYPASS,0);WinHttpSetTimeouts(http,8000,8000,12000,12000);
 WNDCLASSEXW wc{};wc.cbSize=sizeof(wc);wc.hInstance=inst;wc.lpfnWndProc=wndproc;wc.lpszClassName=L"AsiraNative";wc.hCursor=LoadCursor(0,IDC_ARROW);wc.hIcon=wc.hIconSm=LoadIconW(inst,MAKEINTRESOURCEW(1));RegisterClassExW(&wc);hwnd=CreateWindowExW(WS_EX_ACCEPTFILES,wc.lpszClassName,accessTitle,WS_OVERLAPPEDWINDOW|WS_CLIPCHILDREN,CW_USEDEFAULT,CW_USEDEFAULT,1500,930,0,0,inst,0);ShowWindow(hwnd,show);UpdateWindow(hwnd);std::thread network(worker);MSG msg;while(GetMessageW(&msg,0,0,0)>0){if(editWnd&&msg.hwnd==editWnd&&msg.message==WM_KEYDOWN&&(msg.wParam==VK_ESCAPE&&!editComposing||msg.wParam==VK_RETURN&&!imeOwnsEnter(editWnd)&&(!(GetWindowLongPtrW(editWnd,GWL_STYLE)&ES_MULTILINE)||(GetAsyncKeyState(VK_CONTROL)&0x8000)))){bool send=editing.m=="HUDIGNGPT"&&msg.wParam==VK_RETURN;commitEdit();if(send)invoke(Hit{0,0,0,0,"aisend"});InvalidateRect(hwnd,0,FALSE);continue;}TranslateMessage(&msg);DispatchMessageW(&msg);}running=false;WinHttpCloseHandle(http);if(network.joinable())network.join();if(assistantThread.joinable())assistantThread.join();return 0;}
 
 

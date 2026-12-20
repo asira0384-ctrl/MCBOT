@@ -504,11 +504,14 @@ class Runtime {
     row.misses++;m.set(id,row);if(m.size>32)m.delete(m.keys().next().value);
     const moved=a?.position&&row.pos?a.position.distanceTo(row.pos)>.75:true;
     const hurtUs=now-(this.tactics?.lastHit??-Infinity)<10000;
-    if(row.misses>=12&&!moved&&!hurtUs){
+    // v0.3.45: 12 misses alone happen within a second at 20 CPS while the
+    // target is in its hurt window (Debug 153431: real players in holes were
+    // skipped). Require 8 s without any hurt notice for that target as well.
+    if(row.misses>=12&&now-row.since>=8000&&!moved&&!hurtUs){
       (this.unhittable??=new Map()).set(id,{until:now+20000,misses:row.misses,name:a?.name||null,at:now});
       (this.unhittableLog??=[]).push({at:now,id,name:a?.name||null,misses:row.misses});if(this.unhittableLog.length>8)this.unhittableLog.shift();
       m.delete(id);this.targetCache=null;if(String(this.target?.id)===id)this.target=null;
-    }else if(moved||hurtUs){row.misses=Math.min(row.misses,6);row.pos=a?.position?.clone?.();}
+    }else if(moved||hurtUs){row.misses=Math.min(row.misses,6);row.pos=a?.position?.clone?.();row.since=now;}
   }
   sprintPossible(){
     const b=this.bot,c=b.controlState||{};
