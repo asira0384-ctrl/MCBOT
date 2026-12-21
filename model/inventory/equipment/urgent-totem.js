@@ -58,6 +58,9 @@ class UrgentTotem {
     };
     this.onPop = () => {
       const at = now();
+      this.state.lastPop = {at, previous:this.state.current, observed:kind(this.bot.name(this.bot.offhand?.[0])),
+        stockBefore:this.state.totemStock, pendingSlot:this.active?.slot, eating:!!this.bot.handUse};
+      this.stock=null;
       this.state.pops++;
       this.late = null;
       if (this.popAt != null) this.state.unconfirmedPops++;
@@ -139,6 +142,8 @@ class UrgentTotem {
     op.emptyMs = elapsed(op.emptyAt, op.confirmedAt);
     op.popToEquipMs = elapsed(op.popAt, op.confirmedAt);
     op.durationMs = elapsed(op.startAt, op.confirmedAt);
+    op.sendToEquipMs = elapsed(op.sentAt,op.confirmedAt);
+    op.observed = kind(this.bot.name(this.bot.offhand?.[0]));
     op.responseMs = elapsed(op.sentAt, op.responseAt);
     op.dispatchMs = elapsed(op.startAt, op.sentAt);
     if (op.popAt != null && this.popAt === op.popAt) {
@@ -186,6 +191,8 @@ class UrgentTotem {
     if (override === 'shield') desired = 'Shield';
     if (override === 'totem' && (item !== 'Auto' || total || current === 'Totem' ||
         shieldSwap.decision?.cooldown || shieldSwap.cooldownUntil > Date.now())) desired = 'Totem';
+    // An emergency refill and a shield swap share this single decision.
+    if(this.popAt!=null&&current===null&&total&&item!=='Shield')desired='Totem';
     const mode = config.offhandMode || (config.offhandPacket === false ? 'Normal' : 'Packet');
     Object.assign(state, {
       current, desired, item, mode, spam:config.offhandSpam ?? true,
@@ -206,9 +213,12 @@ class UrgentTotem {
         try { this.sync(); } catch (error) { state.lastError = error.message; }
       }
     }
-    const source = usable.find(i => !inventory.touches(b,i.slot) &&
-      !hand.protects(b,'inventory',i.slot) && !use.protects(b,'inventory',i.slot));
-    state.blocked = current === desired ? null : b.manualInventoryBusy ? 'manual_inventory' :
+    const free=usable.filter(i=>!inventory.touches(b,i.slot)&&
+      !hand.protects(b,'inventory',i.slot)&&!use.protects(b,'inventory',i.slot));
+    const source=free.find(i=>i.slot!==this.failedSlot)||free[0];
+    state.onHandStock=this.stock.reduce((n,i)=>n+(kind(i.name)==='Totem'?(i.count??1):0),0);
+    if(this.popAt!=null&&state.lastPop)state.lastPop.stockAvailable=total;
+    state.blocked = current === desired ? null : b.pendingStackRequest&&[b.pendingStackRequest.source,b.pendingStackRequest.destination].some(ref=>(ref?.slot_type?.container_id||ref?.slot_type)==='offhand')?'offhand_busy':b.manualInventoryBusy ? 'manual_inventory' :
       source ? null : usable.length ? 'source_busy' : candidates.length ? 'invalid_stack_id' : this.uncertain.size ? 'source_unconfirmed' : 'no_available_source';
     return source;
   }
@@ -217,7 +227,7 @@ class UrgentTotem {
     if (!this.enabled()) return;
     const b = this.bot, state = this.state;
     this.evaluate();
-    if (this.task) return this.task;
+    if (this.task){this.recheck=true;return this.task;}
     if (state.current === state.desired) {
       state.phase = 'equipped';
       return;
@@ -258,7 +268,12 @@ class UrgentTotem {
       state.active = null;
       this.direct = false;
       this.task = null;
-      if (again && this.enabled() && !b.offhand?.[0]) this.request();
+      const recheck=this.recheck;
+      this.recheck=false;
+      if ((again||recheck)&&this.enabled()) {
+        this.evaluate();
+        if(state.current!==state.desired)this.request();
+      }
     });
     return this.task;
   }
@@ -279,6 +294,7 @@ class UrgentTotem {
       const op = this.active = state.active = {
         slot:source.slot, sourceBefore:b.items?.[source.slot] ? structuredClone(b.items[source.slot]) : null,
         sourceAfter:b.offhand?.[0] ? structuredClone(b.offhand[0]) : null, desired:state.desired, startAt, queueMs, openMs:elapsed(openingAt,now()), mode:state.mode, popAt:this.popAt ?? null,
+        before:state.current,stockBefore:state.totemStock,moving:!!(b.desiredMoveWorld||b.motion?.flight||b.controlState?.forward),
         emptyAt:this.emptyAt ?? null, eating:state.eating, sentAt:null, responseAt:null, confirmedAt:null
       };
       state.phase = 'sent';
@@ -287,6 +303,7 @@ class UrgentTotem {
         if (kind(b.name(b.offhand?.[0])) !== op.desired) throw Error('Offhand更新を確認できません');
         this.confirm('slot_after_swap',true);
       }
+      this.failedSlot=null;this.rejectStreak=0;
       state.success++;
       state.consecutive++;
       this.retryAt = 0;
@@ -324,7 +341,10 @@ class UrgentTotem {
     const op = this.active || {startAt:now()};
     op.error = error.message;
     op.consumed = !!error.consumed;
-    const reason = op.consumed ? 'pop_before_confirmation' : error.inventoryUnconfirmed ?
+    op.outcome=error.outcome||null;
+    op.failedAt=now();op.waitMs=elapsed(op.sentAt,op.failedAt);
+    this.failedSlot=op.slot;
+    const reason = error.staleOldItem?'stale_source':error.outcome==='rejected_by_snapshot'?'rejected_by_snapshot':op.consumed ? 'pop_before_confirmation' : error.inventoryUnconfirmed ?
       (op.responseAt ? 'partial_update' : 'no_response') : error.code || 'rejected_or_invalid';
     op.reason = reason;
     if (op.sentAt && error.inventoryUnconfirmed) this.late = op;
@@ -341,6 +361,12 @@ class UrgentTotem {
     this.failedRevision = b.inventoryRevision;
     this.recheckAt=now()+(op.sentAt?Math.max(250,b.inventoryEchoMs||0):500);
     this.retryAt = op.consumed ? 0 : now() + Math.max(50, Math.min(1000,b.rttMs || 100));
+    if(reason==='server_rejected'||reason==='rejected_by_snapshot'){
+      this.rejectStreak=Math.min(5,(this.rejectStreak||0)+1);
+      this.retryAt=now()+Math.min(3000,Math.max(100,b.rttMs||100)*2**(this.rejectStreak-1));
+    }
+    if(reason==='stale_source')this.retryAt=0;
+    state.nextRetryAt=this.retryAt;
     this.runtime.featureErrors ??= {};
     this.runtime.featureErrors['オフハンド装着'] = {message:error.message,at:Date.now()};
     this.record(op);

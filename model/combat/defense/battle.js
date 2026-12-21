@@ -9,6 +9,7 @@ const {inspect}=require('../../../src/bedrock/positions');
 const key=p=>p.floored().toArray().join(',');
 const distance=(a,b)=>Math.hypot(a.x-b.x,a.z-b.z);
 const danger=b=>!b||/unknown|lava|fire|magma|cactus|respawn_anchor|tnt/.test(b.name);
+const {phaseRoute}=require('../../movement/navigation/phase');
 const settings=r=>r.worker.state.desktopSettings||{};
 // v0.3.45: Combat -> LumisAI. The decision logic stays in Battle; LumisAI
 // holds its policy (style, retreat thresholds, potion use) and can switch the
@@ -62,7 +63,7 @@ class Battle {
   const now=Date.now();this.report.lastCorrection={at:now,owner:this.owner,reason:this.b.lastCorrection?.kind,phase:this.phaseMode||null,
    distance:Number.isFinite(this.b.lastCorrection?.distance)?+this.b.lastCorrection.distance.toFixed(2):null,
    requestedBps:this.report.requestBps??null,limitBps:this.r.travel?.speedLimit?.bps??null};
-  if(this.phaseMode==='straight'||this.phaseMode==='exit'){
+  if(this.phaseMode==='passage'||this.phaseMode==='straight'||this.phaseMode==='exit'){
    this.phaseCorrections=(this.phaseCorrections||[]).filter(t=>now-t<6000);this.phaseCorrections.push(now);
    if(this.phaseCorrections.length>=2){this.phaseBlockedUntil=now+10000;this.phaseCorrections=[];this.log('phase','correction_backoff');}
   }
@@ -233,7 +234,8 @@ class Battle {
   for(const row of sorted.slice(start,start+6)){
    const path=nav.groundPath(b,p,row.goal,{radius:range+3,maxDrop:3,limit:480,stopRadius:.12,jumpGaps:false,
     blocked:(a,c)=>this.r.travel.edgeBlocked(a,c)});
-   const reason=!path.reached||!path.length?'unreachable':cfg['Obstacle Logic']===false&&!direct(b,p,row.goal)?'obstacle':null;
+   const pass=cfg.Phase&&now>=(this.phaseBlockedUntil||0)&&phaseRoute(b,p,row.goal);
+   const reason=pass?null:!path.reached||!path.length?'unreachable':cfg['Obstacle Logic']===false&&!direct(b,p,row.goal)?'obstacle':null;
    trace.top.push({...row,reason,steps:path.length});
    if(reason){skip(reason);continue;}
    this.scanStart=0;trace.selection=escape?'low_exposure_exit':'reachable_shelter';return row.goal;
@@ -248,6 +250,14 @@ class Battle {
   tr.distance=+p.distanceTo(tr.goal).toFixed(2);
   tr.displacement=+p.distanceTo(tr.origin).toFixed(2);
   if(tr.displacement>.08&&tr.movedAt==null)tr.movedAt=now;
+  // Only a fresh server position for this trip is evidence of arrival.
+  const move=b.lastOwnMove;
+  if(move?.position&&move.at>=tr.requestedAt&&move.at>=(tr.goalSince||0)&&move.mode==='normal'&&now-move.at<=500){
+   const q=move.position;
+   const gap=Math.hypot(q.x-tr.goal.x,q.y-tr.goal.y,q.z-tr.goal.z);
+   tr.server={at:move.at,position:q,distance:+gap.toFixed(3),onGround:move.onGround,
+    inRange:tr.owner==='HoleSnap'?!!move.onGround&&Math.floor(q.x)===Math.floor(tr.goal.x)&&Math.floor(q.z)===Math.floor(tr.goal.z)&&Math.abs(q.y-tr.goal.y)<.08:gap<=(tr.stop??0)+.05};
+  }
   if(tr.flightAt){
    tr.rise=Math.max(tr.rise||0,+(p.y-tr.launchY).toFixed(2));
    if(!b.entity.onGround)tr.airborne=true;
@@ -260,9 +270,12 @@ class Battle {
    if(this.report.availability)this.report.availability[this.trip.owner]=reason;
    this.observeTrip(Date.now());
    const done={...this.trip,reason,endedAt:Date.now(),arrived:reason==='arrived'||reason==='within_attack_range'};
+   done.serverConfirmed=!!(done.arrived&&done.server?.inRange&&done.endedAt-done.server.at<=500);
    (this.trips??=[]).push(done);if(this.trips.length>18)this.trips.shift();this.trip=null;
   }
   if(this.owner)this.log('release',reason,{from:this.owner});
+  if(t.passage)t.stopFollowing();
+  t.passage=null;
   if(reason!=='autobreak'){this.phaseMode=null;this.report.phase='off';this.report.phaseAttempt=false;this.report.obstacleAction=null;}delete this.report.path;delete this.report.wait;
   if(t.following?.kind==='HoleSnap'||t.following?.kind==='TargetTP')t.stopFollowing();
   if(t.flight?.tactical)t.flight=null;
@@ -272,6 +285,7 @@ class Battle {
  set(owner,goal){
   if(owner!==this.owner&&this.owner)this.release('owner_changed');
   if(!this.trip)this.trip={owner,requestedAt:Date.now(),origin:this.b.entity.position.clone(),epoch:this.b.positionEpoch,corrections:0};
+  if(this.trip.goal&&this.trip.goal.distanceTo(goal)>.25){this.trip.goalSince=Date.now();delete this.trip.server;}
   this.trip.goal=goal.clone();this.trip.escape=this.cautious();
   if(owner!==this.owner){this.log('move',owner,{from:this.owner,goal});this.progress=null;}
   this.owner=owner;this.goal=goal;this.active=true;this.report.stop=null;
@@ -294,21 +308,20 @@ class Battle {
   const why=!r.config.jetpack?'disabled':now<(t.blockFlightUntil||0)?'correction_backoff':
     t.embed?'embedded':!impulse?'no_server_lift':!goal?'no_destination':b.handUse?'using_item':null;
   if(why){this.report.jetpack=why;return false;}
-  const delta=goal.minus(b.entity.position);
-  const next=b.entity.position.plus(delta.scaled(Math.min(1,.45/Math.max(.01,delta.norm()))));
-  if(!require('../../movement/navigation/travel').sweptClear(b,b.entity.position,next,.3)){
+  const next=require('../../movement/navigation/jet').route(b,b.entity.position,goal);
+  if(!next){
    this.report.jetpack='launch_blocked';return false;
   }
   t.stopFollowing();this.usedImpulse=m.at;
   if(this.trip)Object.assign(this.trip,{flightAt:now,launchY:b.entity.position.y,airborne:false,landedAt:null});
-  t.flight={lift:Math.min(.42,m.applied.y),tactical:true,jetpack:true,combat:true,expires:now+800,goal:goal.clone(),speed,rotate};
+  t.flight={stopRadius:this.trip?.stop,lift:Math.min(.42,m.applied.y),tactical:true,jetpack:true,combat:true,expires:now+800,goal:goal.clone(),speed,rotate};
   this.report.jetpack='server_motion';this.log('Jetpack','server_motion',{goal});return true;
  }
  drive(owner,goal,cfg,stop,now){
   const b=this.b,r=this.r,t=r.travel,p=b.entity.position;
   r.holePosition?.cancel();
   if(r.selfDefense.task||r.selfDefense.adjust)r.selfDefense.stop();
-  this.set(owner,goal);
+  this.set(owner,goal);this.trip.stop=stop;
   const bps=clamp(cfg.Speed??(owner==='TargetTP'?10:5.4),.1,10),speed=bps/20;
   if(this.report.availability)this.report.availability[owner]='requested';
   this.report.requestBps=bps;this.trip.requestBps=bps;
@@ -317,6 +330,9 @@ class Battle {
    this.progress.goal=goal.clone();this.progress.dist=p.distanceTo(goal);
   }
   this.report.limitBps=t.speedLimit?.bps??null;
+  if(t.escaping||t.anvilExit?.jumping||now<(r.speedBlockedUntil||0)){
+   this.report.wait='recovery';t.stopFollowing();return true;
+  }
   if(!this.progress||this.progress.goal.distanceTo(goal)>.75||this.progress.dist>p.distanceTo(goal)+.09||movingTarget&&distance(p,this.progress.pos)>.4){
    this.progress={pos:p.clone(),goal:goal.clone(),dist:p.distanceTo(goal),at:now};
   }
@@ -325,12 +341,26 @@ class Battle {
    if(this.cool.size>=32)this.cool.delete(this.cool.keys().next().value);this.cool.set(key(goal),now+2000);this.nextScan=0;this.release('path_timeout');return true;
   }
   if(t.flight?.combat){this.report.jetpack='active';return true;}
-  if(!r.crystals?.boost&&this.jet(goal,now,speed,cfg.Rotate!==false))return true;
+  if(t.passage&&(!cfg.Phase||!b.serverNoClip||t.passage.owner!==owner))t.passage=null;
+  if(!t.passage&&!r.crystals?.boost&&this.jet(goal,now,speed,cfg.Rotate!==false))return true;
   // v0.3.43 Phase: the straight line is used only while it is clear; a
   // blocked line goes back to the ground path (which digs through with
   // AutoBreak when no path exists). Two corrections while going straight
   // switch the shortcut off for 10 s instead of repeating it.
   const phaseBackoff=(this.phaseBlockedUntil||0)>now;
+  if(cfg.Phase&&!phaseBackoff&&b.serverNoClip===true){
+   const route=t.passage||phaseRoute(b,p,goal);
+   if(route){
+    if(!t.passage){
+     t.stopFollowing();
+     t.passage={...route,owner,epoch:b.positionEpoch,until:now+Math.min(6500,1000+route.length*1600/bps),rotate:cfg.Rotate!==false};
+     this.log('phase','server_permission',{exit:route.exit});
+    }
+    this.phaseMode='passage';this.report.phase='authorized_passage';this.report.phaseAttempt=true;
+    t.passage.speed=t.movementSpeed(speed);return true;
+   }
+  }
+  this.report.phaseAuthorized=b.serverNoClip===true;
   const shortcut=!phaseBackoff&&(cfg.Phase||cfg['Obstacle Logic']===false)&&direct(b,p,goal);
   this.report.phase=!cfg.Phase?'off':phaseBackoff?'correction_backoff':shortcut?'clear_corridor':t.escaping?'dig_through':'blocked_use_path';
   this.phaseMode=shortcut&&cfg.Phase?'straight':null;
@@ -369,6 +399,14 @@ class Battle {
      +(1000*distance(p,this.sampleAt.pos)/(now-this.sampleAt.at)).toFixed(2):null;
    this.sampleAt={at:now,pos:p.clone(),epoch:b.positionEpoch};
   }
+  // A normal echo can arrive just after local movement has already stopped.
+  const last=this.trips?.at(-1),echo=b.lastOwnMove;
+  if(last?.arrived&&!last.serverConfirmed&&last.epoch===b.positionEpoch&&echo?.mode==='normal'&&
+     echo.at>=last.endedAt&&echo.at-last.endedAt<800&&echo.position){
+   const q=echo.position,goal=last.goal,gap=Math.hypot(q.x-goal.x,q.y-goal.y,q.z-goal.z);
+   const match=last.owner==='HoleSnap'?echo.onGround&&Math.floor(q.x)===Math.floor(goal.x)&&Math.floor(q.z)===Math.floor(goal.z)&&Math.abs(q.y-goal.y)<.08:gap<=last.stop+.05;
+   if(match){last.serverConfirmed=true;last.server={...echo,inRange:true,distance:gap};}
+  }
   if(!this.lastSense||now-this.lastSense>=50||this.hp!==this.life()||this.targetId!==enemy?.id){
    this.sense(enemy,now);this.lastSense=now;this.targetId=enemy?.id;
   }
@@ -380,6 +418,11 @@ class Battle {
     this.cautious()&&tp.Mode==='Attack'||!this.cautious()&&tp.Mode==='Escape'?'mode_mismatch':
     this.owner==='TargetTP'?'requested':this.arrived?'within_attack_range':'ready'
   };
+  if(t.passage&&(t.passage.epoch!==b.positionEpoch||now>=t.passage.until||!b.serverNoClip)){
+   this.phaseBlockedUntil=now+4000;
+   this.log('phase',b.serverNoClip?'passage_timeout':'permission_revoked');
+   this.release('passage_cancelled');t.stopFollowing();return true;
+  }
   if(this.owner==='HoleSnap'&&!snap.enabled||this.owner==='TargetTP'&&!tp.enabled)this.release('disabled');
   if(this.r.config.jetpack&&!t.flight?.jetpack)this.report.jetpack=now<t.blockFlightUntil?'correction_backoff':!enemy?'no_target':this.report.input?.hard?'sheltered':'waiting_for_launch';
   if(this.phaseMode==='exit'&&!t.escaping){
@@ -393,6 +436,15 @@ class Battle {
   const risk=this.cautious(),i=this.report.input;
   if(this.owner==='TargetTP'&&this.trip&&this.trip.escape!==risk)this.release('danger_changed');
   if(!i)return false;
+  if(t.passage){
+   const cfg=this.owner==='HoleSnap'?snap:tp;
+   if(cfg.enabled&&cfg.Phase&&this.trip?.escape===risk&&this.goal){
+    // Finish a short authorized crossing before switching to a new target.
+    // A close enemy is not a reason to stop inside a wall.
+    r.noteMovementOwner(this.owner);return true;
+   }
+   this.release('passage_preempted');
+  }
   if(this.trip?.escape!==undefined&&this.trip.escape!==risk&&this.owner==='HoleSnap'&&!i.hard){
    this.release('risk_changed');this.nextScan=0;
   }
@@ -400,12 +452,13 @@ class Battle {
   // A safe cell is a verified arrival only after the feet have landed in the target cell.
   const landed=i.hard&&b.entity.onGround!==false&&Math.abs(p.y-Math.round(p.y))<.06;
   const atGoal=landed&&this.owner==='HoleSnap'&&this.goal?.floored().equals(p.floored())&&!this.invalid(this.goal);
-  if(this.fortify&&(landed||!enemy||t.defenseLocked?.())){
+  const needsRear=landed&&r.config.feettrap&&s.FeetTrap?.['Rear Upper']&&enemy&&!r.selfDefense.rearComplete?.(enemy);
+  if(this.fortify&&((landed&&!needsRear)||!enemy||t.defenseLocked?.())){
    this.fortify=null;this.fortifyFails=0;
    this.report.fortify={state:landed?'built':'released'};this.log('fortify',landed?'hole_built':'preempted');
   }
   if(atGoal){this.release('arrived');this.holdUntil=now+850;}
-  if(this.fortify&&!risk&&(!enemy||i.distance>Math.min(4,r.config.range*.85)))this.fortify=null;
+  if(this.fortify&&!risk&&!needsRear&&(!enemy||i.distance>Math.min(4,r.config.range*.85)))this.fortify=null;
   if(landed){
    this.previousHole=key(p);
   }else if(this.previousHole&&key(p)!==this.previousHole){
@@ -415,23 +468,35 @@ class Battle {
   // out of reach; Defensive keeps it while an enemy is within 12 blocks.
   const policy=this.policy||aiPolicy(r);
   const keepHole=policy.style==='Defensive'&&enemy&&p.distanceTo(enemy.position)<=12||policy.holdHole&&r.holdCombatHole(enemy);
-  if(landed&&(this.state==='recover'||snap.enabled&&(!enemy||now<this.holdUntil||!r.chaseNeeded(enemy)||keepHole)&&!risk)){
+  if(landed&&needsRear&&this.fortify&&now-this.fortify.at>4000){
+   this.report.fortify={state:'incomplete',reason:'rear_unconfirmed'};this.fortify=null;
+  }
+  if(landed&&(this.state==='recover'||(snap.enabled||tp.enabled||r.config.jetpack||r.config.feettrap)&&(!enemy||now<this.holdUntil||!r.chaseNeeded(enemy)||keepHole)&&!risk)){
    if(this.active)this.release('held_other_safe_hole');
    if(t.following)t.stopFollowing();
+   if(t.flight?.jetpack)b.entity.velocity.x=b.entity.velocity.z=0;
    this.nextScan=0;this.report.hold='safe_hole';
    if(t.flight?.combat)t.flight=null;
    r.noteMovementOwner('hole_hold');
-   if(enemy&&!t.defenseLocked?.())r.selfDefense.motion(enemy);
+   if(enemy&&!t.defenseLocked?.()){
+    r.selfDefense.motion(enemy);
+    if(this.fortify&&needsRear)this.report.fortify={state:'checking_rear',rear:r.selfDefense.inspection?.rear};
+   }
    return true;
   }
   this.report.hold=null;
+  if(t.flight?.combat&&t.flight.jetpack&&!t.flight.tactical&&enemy&&!risk)t.flight.goal=enemy.position.clone();
   if(t.flight?.combat){
-   if(this.owner==='TargetTP'&&!enemy){this.release('target_lost');t.stopFollowing();return true;}
-   if(t.flight.tactical&&this.owner==='TargetTP'&&!risk&&enemy)t.flight.goal=enemy.position.clone();
+   if((this.owner==='TargetTP'||!t.flight.tactical&&t.flight.jetpack)&&!enemy){this.release('target_lost');t.flight=null;t.stopFollowing();return true;}
+   if(t.flight.tactical&&this.owner==='TargetTP'&&!risk&&enemy){
+    t.flight.goal=enemy.position.clone();this.goal=enemy.position.clone();
+    if(this.trip)this.trip.goal=this.goal.clone();
+   }
    if(!r.config.jetpack&&t.flight.jetpack||risk&&!t.flight.tactical||t.flight.tactical&&this.owner==='HoleSnap'&&this.goal&&this.invalid(this.goal)){
     t.flight=null;this.log('Jetpack','invalidated');
    }else{r.noteMovementOwner('Jetpack');this.report.jetpack='active';return true;}
   }
+  if(!snap.enabled)delete this.report.holes;
   if(snap.enabled){
    let goal=this.owner==='HoleSnap'&&this.goal;
    if(goal){
@@ -452,11 +517,17 @@ class Battle {
    }
   }
   const close=enemy&&i.distance<=Math.min(4,r.config.range*.85)&&r.canSeeEnemy(enemy);
-  const buildHere=!risk&&close&&snap.enabled&&r.config.feettrap&&!i.hard&&b.entity.onGround&&
-   !t.following&&!t.flight&&!b.desiredMoveWorld&&this.report.holes?.selection==='no_reachable_hole';
+  const buildHere=!risk&&close&&r.config.feettrap&&!i.hard&&b.entity.onGround&&
+   !t.flight&&!t.passage&&(!t.following||['chase','TargetTP','retreat'].includes(t.following.kind))&&
+   (!snap.enabled||this.report.holes?.selection==='no_reachable_hole')&&
+   /^(obsidian|bedrock)$/.test(b.blockAt(p.floored().offset(0,-1,0))?.name);
+  // Transfer the last chase input only after the combat destination is reached.
+  // Waiting for the chase itself to clear it deadlocks the placement guard.
+  if(buildHere&&t.following)t.stopFollowing();
   if((risk||buildHere||this.fortify&&close)&&enemy&&!i.hard&&!t.defenseLocked?.()&&this.canFortify(enemy,now)){
    if(this.active)this.release('fortify');
    if(t.following)t.stopFollowing();
+   r.holePosition?.cancel();
    if(!this.fortify){this.fortify={at:now,cell:p.floored()};this.log('fortify','no_reachable_hole',{cell:this.fortify.cell});}
    r.noteMovementOwner('fortify');
    const sd=r.selfDefense;sd.motion(enemy);
@@ -470,13 +541,17 @@ class Battle {
    }
    return true;
   }
-  if(this.fortify){this.fortify=null;if(i.hard){this.fortifyFails=0;this.log('fortify','hole_built');this.report.fortify={state:'built'};}}
+  if(this.fortify){this.fortify=null;if(landed&&!needsRear){this.fortifyFails=0;this.log('fortify','hole_built');this.report.fortify={state:'built'};}}
   if(tp.enabled&&enemy&&(risk?tp.Mode!=='Attack':tp.Mode!=='Escape')){
    const stop=risk?.35:Math.max(.85,Math.min(3.6,r.config.range*.75));
    const d=enemy.position.distanceTo(p);
    this.report.targetVisible=r.canSeeEnemy(enemy);
    if(this.arrivalTarget!==enemy.id){this.arrivalTarget=enemy.id;this.arrived=false;}
    if(!risk&&d<=stop+(this.arrived?.55:0)&&this.report.targetVisible){
+    if(this.trip&&this.owner==='TargetTP'){
+     if(this.trip.goal.distanceTo(enemy.position)>.25)delete this.trip.server;
+     this.trip.goal=enemy.position.clone();
+    }
     this.arrived=true;this.release('within_attack_range');
     if(!r.selfDefense?.adjust)t.stopFollowing();
     if(!t.defenseLocked?.()&&r.config.feettrap)r.selfDefense.motion(enemy);r.noteMovementOwner('target_hold');return true;
@@ -496,6 +571,10 @@ class Battle {
    this.report.targetFailure=goal?'blocked_or_arrived':'no_safe_retreat';
   }
   if(this.active)this.release('normal_control');
+  if(!risk&&enemy&&r.config.jetpack&&!r.crystals?.boost&&!i.hard&&i.distance>Math.min(4,r.config.range*.85)&&!r.holdCombatHole(enemy)&&
+     this.jet(enemy.position,now,Math.min(1.4,r.config.jetpackSpeed??1.4),s.Jetpack?.Rotate!==false)){
+   t.flight.tactical=false;r.noteMovementOwner('Jetpack');return true;
+  }
   if(risk&&enemy){
    if(t.enclosed()&&s.AutoBreak?.enabled&&(!i.hard||i.estimatedHit+2>=this.life()||i.hazardous)){
     const away=p.minus(enemy.position),horizontal=Math.hypot(away.x,away.z);

@@ -51,7 +51,11 @@ function physicsPlugin(bot) {
         if (bot._runtimeEntityId != null && String(packet.runtime_entity_id) === String(bot._runtimeEntityId) && packet.velocity && bot.entity && !bot.dead && ['x','y','z'].every(k => Number.isFinite(packet.velocity[k]))) {
             const config=bot.motion?.runtime?.config||{}
             const horizontal=config.velocity?Math.max(0,Math.min(100,config.velocityHorizontal??0))/100:1
-            const vertical=config.velocity?Math.max(0,Math.min(100,config.velocityVertical??0))/100:1
+            // Keep the actual lift of a requested Jetpack launch. Regular
+            // hits retain the saved Velocity settings.
+            const boost=bot.motion?.runtime?.crystals?.boost
+            const launching=boost?.approvedWithTotem&&boost.attackedAt&&!boost.noted&&Date.now()-boost.attackedAt<1000
+            const vertical=launching?1:config.velocity?Math.max(0,Math.min(100,config.velocityVertical??0))/100:1
             const oldY=bot.entity.velocity.y
             const vy=vertical===0 && oldY<0 && !bot.entity.onGround ? oldY : packet.velocity.y*vertical
             bot.entity.velocity = new Vec3(packet.velocity.x*horizontal, vy, packet.velocity.z*horizontal)
@@ -154,7 +158,7 @@ function _simulateTick(bot) {
     if (!manual && !escapingWater && !(bot.settling && (!bot.motion?.flight||bot.motion.flight.combat) && !bot.motion?.floorEscape && !bot.motion?.elytra) && bot.motion?.step()) {
         markPhysics(bot, 'motion_override', bot.motion.embed ? 'AntiCrystalの位置制御' : bot.motion.floorEscape || bot.collisionState?.jumpedFromFloor ? '受信済みの床の重なりからジャンプ復帰' : '飛行・着地の位置制御')
         bot.position = bot.entity.position.clone()
-        _sendPositionPacket(bot, 0, (bot.motion?.following || bot.motion?.flight) && bot.controlState.forward ? -1 : 0); bot.tick++; bot.emit('physicsTick'); return
+        _sendPositionPacket(bot, 0, (bot.motion?.following || bot.motion?.flight || bot.motion?.passage) && bot.controlState.forward ? -1 : 0); bot.tick++; bot.emit('physicsTick'); return
     }
     if (require('../../../../src/bedrock/positions').guardPenetration(bot)) {
         markPhysics(bot, 'collision_hold', '体とブロックの重なり・位置補正待ち')

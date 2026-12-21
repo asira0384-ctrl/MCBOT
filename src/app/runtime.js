@@ -248,7 +248,8 @@ class Runtime {
     this.onCombatActor = actor => {
       if(actor?.player){this.targetCache=null;this.emptyCombatUntil=0;}
       const ca=this.crystals;
-      if(this.config.crystalaura && /end(?:er)?_crystal/.test(actor?.name) &&
+      if(ca.boost&&/end(?:er)?_crystal/.test(actor?.name))this.expediteCombat(Date.now());
+      else if(this.config.crystalaura && /end(?:er)?_crystal/.test(actor?.name) &&
           (ca.pendingCrystal || ca.pipeline.pending || ca.chain.sent.size || ca.chain.strike || ca.pendingBreak || ca.obs.lastNotice!=null)){
         this.expediteCombat(Date.now());
       } else this.wakeCombat();
@@ -965,6 +966,9 @@ class Runtime {
       return;
     }
     if (await this.autoLog.check()) return;
+    // A new config or inventory can become available between equipment pulses.
+    // Do not await this transaction on the movement/maintenance lane.
+    if(!this.paused&&!this.urgentTotem?.task&&!b.offhand?.[0])this.urgentTotem?.request(true);
     if (b.pilotApply || b.pilotHandAction) return;
     this.ignActions.tick();
     if (w.startRequested) {
@@ -1162,7 +1166,7 @@ class Runtime {
     require('../../model/combat/crystalaura/safety').temporaryCap(this.config,
       this.combatMode==='normal'?null:this.combatMode==='defensive'?require('../../model/combat/defense/battle').DEFENSIVE_SELF:
       this.combatMode==='retreat'?Math.max(0,b.health+(b.absorption||0)-8):0);
-    if(this.holePosition.plan&&!this.config.crystalaura)return;
+    if(this.holePosition.plan&&!this.config.crystalaura&&!this.config.jetpack)return;
     const observations=this.crystals.obs;
     observations.pulseNotice();
     const enemy = this.chooseTarget();
@@ -1209,7 +1213,7 @@ class Runtime {
     const b = this.bot,
       point = enemy.position.offset(0, 1, 0),
       manualFollow = this.followingOwnsMovement()||!!this.holePosition?.plan||!!b.settling&&!!b._physicsInterval;
-    if (!manualFollow && this.config.anticrystal && !b.handUse && !this.travel.embed && !this.travel.flight?.jetpack && !this.travel.floorEscape && Date.now() > (this.burrowBlockedUntil || 0)) this.travel.bury(this.config.burrowDepth);
+    if (!manualFollow && !this.tactics?.active && !this.crystals.boost && this.config.anticrystal && !b.handUse && !this.travel.embed && !this.travel.flight?.jetpack && !this.travel.floorEscape && Date.now() > (this.burrowBlockedUntil || 0)) this.travel.bury(this.config.burrowDepth);
     const effect = b.effects.get(5);
     const potion = equipment.strengthPotion(b);
     const crystalPending=this.crystals.obs.noticeActive()||this.crystals.pipeline.pending||
@@ -1219,21 +1223,30 @@ class Runtime {
       else this.tactics.potion();
     }
     const mode=this.combatMode||'normal';
-    if (mode==='normal' && potion && !crystalPending && (!effect || effect.expires <= Date.now()) && Date.now() - this.lastStrength > 10000) this.startUse('力のポーション', potion);
+    const goal=this.tactics?.goal||enemy.position;
+    const launchWanted=!manualFollow&&this.config.jetpack&&!b.settling&&!this.travel.passage&&!this.travel.flight&&
+      !this.tactics?.fortify&&!this.crystals.piston&&!this.selfDefense.task&&!this.travel.defenseLocked?.()&&
+      !this.tactics?.report.hold&&b.entity.position.distanceTo(goal)>(this.tactics?.trip?.stop??Math.min(3.6,this.config.range*.75))+1&&
+      !this.holdCombatHole(enemy);
+    if (mode==='normal' && potion && !this.crystals.boost && !(launchWanted&&b.find('end_crystal')&&b.name(b.offhand?.[0]).includes('totem')&&Date.now()>=(this.crystals.boostRetryAt||0)) && !crystalPending && (!effect || effect.expires <= Date.now()) && Date.now() - this.lastStrength > 10000) this.startUse('力のポーション', potion);
     if (signal?.aborted || !b.actors.has(String(enemy.id)) || !require('../../model/combat/targeting/tactics').eligible(this, enemy)) return;
     if (mode!=='normal') return this.restrictedCombat(enemy, mode, signal);
     if (this.consumeTask || b.handUse) {
       this.combatWaiting = '飲食しながら追尾中';
       return;
     }
-    if (blockTactics.enabled(this,'AutoFill') && this.fillHole?.walls.some(q => require('../shared/util').air(b.blockAt(q)))) {
+    if(launchWanted&&!this.crystals.boost&&Date.now()>=(this.travel.blockFlightUntil||0)){
+      await this.maintenance('Jetpack',()=>this.crystals.jetpackTick({position:goal,player:true,reserveHP:mode==='retreat'?8:4},signal),signal);
+      if(this.crystals.boost||this.travel.flight?.jetpack)return;
+    }
+    if (!this.crystals.boost && blockTactics.enabled(this,'AutoFill') && this.fillHole?.walls.some(q => require('../shared/util').air(b.blockAt(q)))) {
       let filled=false;
       await this.maintenance('AutoFill',async()=>{filled=await blockTactics.fill(this,null,signal);},signal);
       if(filled)return;
     }
     if (!manualFollow && !b.settling && Date.now()>=(this.travel.blockFlightUntil||0) && this.config.jetpack && this.crystals.boost) {
       await this.maintenance('Jetpack', () => this.crystals.jetpackTick(this.tactics?.active&&this.tactics.goal?{position:this.tactics.goal,player:true}:enemy, signal), signal);
-      if (this.travel.flight?.jetpack) return;
+      if (this.travel.flight?.jetpack||this.crystals.boost) return;
     }
     if (!manualFollow && this.selfDefense.required && !this.crystals.piston) this.selfDefense.motion(enemy);
     if (!manualFollow && (!this.selfDefense.required || require('../../model/combat/defense/self-defense').protectedHole(b, this.selfDefense.pose().floored(), {anvil:true})) && this.crystals.pistonReady() && (this.crystals.piston || this.crystals.canPiston(enemy))) {
@@ -1248,13 +1261,6 @@ class Runtime {
         this.pistonExclusive = false;
       }
       return;
-    }
-    const tacticalGoal=this.tactics?.active&&this.tactics.goal;
-    const jetTarget=tacticalGoal?{position:tacticalGoal,player:true}:enemy;
-    if (!manualFollow && !b.settling && Date.now()>=(this.travel.blockFlightUntil||0) && this.config.jetpack &&
-        !this.crystals.boost && !this.holdCombatHole(enemy) && b.entity.position.distanceTo(jetTarget.position) > this.config.range) {
-      await this.maintenance('Jetpack', () => this.crystals.jetpackTick(this.tactics?.active&&this.tactics.goal?{position:this.tactics.goal,player:true}:enemy, signal), signal);
-      if (this.travel.flight?.jetpack) return;
     }
     this.syncCombatHand(enemy);
     const doCrystals = async () => {
@@ -1341,9 +1347,9 @@ class Runtime {
     if (sword) { if(this.meleeTask)await this.meleeTask;else await this.performMelee(enemy,signal); }
     if (signal?.aborted || this.consumeTask || b.handUse) return;
     const goal=this.tactics?.goal;
-    if (mode==='retreat' && this.config.jetpack && goal && ['HoleSnap','TargetTP'].includes(this.tactics.owner) && b.entity.position.distanceTo(goal)>(this.tactics.owner==='TargetTP'?3.5:6) &&
+    if (mode==='retreat' && this.config.jetpack && goal && ['HoleSnap','TargetTP'].includes(this.tactics.owner) && (this.crystals.boost||b.entity.position.distanceTo(goal)>(this.tactics.owner==='TargetTP'?3.5:6)) &&
         !b.settling && Date.now()>=(this.travel.blockFlightUntil||0)) {
-      await this.maintenance('Jetpack', () => this.crystals.jetpackTick({position:goal,player:true}, signal), signal);
+      await this.maintenance('Jetpack', () => this.crystals.jetpackTick({position:goal,player:true,reserveHP:mode==='retreat'?8:4}, signal), signal);
       return;
     }
     if (mode==='defensive') {

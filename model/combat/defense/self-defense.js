@@ -130,6 +130,11 @@ class SelfDefense{
  // v0.3.43: while Battle is fortifying (low HP, no reachable hole) FeetTrap
  // builds even though healing is wanted and the enemy is not in sight.
  enabled(enemy){const r=this.runtime,b=this.bot,fortify=!!r.tactics?.fortify;return !r.tactics?.active&&!r.travel?.defenseLocked?.()&&!this.destroyed&&!!enemy&&(this.required||r.config.feettrap)&&!r.paused&&!r.travel.route&&!r.pendingMove&&!r.follower?.config.enabled&&!r.travel.flight&&!b.dead&&!b.manualInventoryBusy&&!b.handUse&&(fortify||!r.needsFood())&&(fortify?this.pose().distanceTo(enemy.position)<=12:this.pose().distanceTo(enemy.position)<=r.config.range*.85&&(typeof r.canSeeEnemy!=='function'||r.canSeeEnemy(enemy)));}
+ rearComplete(enemy){
+  const p=this.pose().floored(),v=enemy.position.minus(this.pose());
+  const x=Math.abs(v.x)>=Math.abs(v.z)?-(Math.sign(v.x)||1):0,z=x?0:-(Math.sign(v.z)||1);
+  return [0,1].every(y=>full(this.bot.blockAt(p.offset(x,y,z))));
+ }
  inactiveReason(enemy){const r=this.runtime,b=this.bot;return r.tactics?.active?'tactical_move':r.travel?.defenseLocked?.()?'escape_corridor':!enemy?'no_target':!(this.required||r.config.feettrap)?'disabled':r.travel.flight?'flight':b.handUse?'hand_busy':!r.tactics?.fortify&&r.needsFood()?'healing':this.pose().distanceTo(enemy.position)>r.config.range*.85?'enemy_far':'enemy_not_visible';}
  motion(enemy){
   const started=performance.now();
@@ -260,7 +265,10 @@ class SelfDefense{
    if(reason==='no_support'&&!this.skip(below))plans.push({position:below});
    else this.skipped.push({position:wall,reason});
   }
-  if(!plans.length){this.state='no_placeable_wall';return false;}
+  if(!plans.length){
+   const pending=this.skipped.some(x=>['pending','confirmation_backoff','crystal_clearing'].includes(x.reason));
+   this.state=pending?'waiting_for_wall_update':'no_placeable_wall';return pending;
+  }
   this.placeWall(p,plans.map(plan=>plan.position),'自分の足元の囲いを作成',enemy);return true;
  }
  placeWall(center,position,label,enemy){
@@ -297,6 +305,7 @@ class SelfDefense{
    this.walls=this.walls.slice(-32);
    this.noteBatch(center,this.lastBatch);
    this.inspection=inspectHole(b,center);
+   this.inspection.hardHole=require('../../movement/navigation/hole-position').hardHole(b,center);
    const rearNeeded=this.runtime.config.feettrap&&this.runtime.worker.state.desktopSettings?.FeetTrap?.['Rear Upper'];
    if(rearNeeded&&this.rear?.center.equals(center)){
     const lower=center.offset(this.rear.dx,0,this.rear.dz),upper=this.rear.positions[0];

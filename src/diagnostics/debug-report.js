@@ -38,7 +38,7 @@ function report(manager,ids){
    packets:packets(exit?.packets),requests:exit?.requests,evidence:exit?.evidence,packetIssue:exit?.issue,rejectedBlockActions:b?.rejectedBlockActions||0,runtimeErrors:w?.runtime?.featureErrors});
   if(w?.runtime)row.combat=clean({
    battle:w.runtime.tactics?.snapshot?.(),noWeb:b?.webMovement,
-   jetpack:{estimate:w.runtime.crystals?.boostEstimate||null,enabled:!!w.runtime.config.jetpack,reason:w.runtime.crystals?.jetpackReason||w.runtime.tactics?.report.jetpack||null,active:!!w.runtime.travel?.flight?.jetpack,allowed:!!b?.creativeFlightAllowed,pausedUntil:w.runtime.travel?.blockFlightUntil,blastBoost:w.runtime.crystals?.boostStats||null},
+   jetpack:{rejected:w.runtime.crystals?.boostRejected||null,leg:w.runtime.travel?.jetTrace||null,estimate:w.runtime.crystals?.boostEstimate||null,enabled:!!w.runtime.config.jetpack,reason:w.runtime.crystals?.jetpackReason||w.runtime.tactics?.report.jetpack||null,active:!!w.runtime.travel?.flight?.jetpack,allowed:!!b?.creativeFlightAllowed,pausedUntil:w.runtime.travel?.blockFlightUntil,blastBoost:w.runtime.crystals?.boostStats||null},
    combatMode:w.runtime.combatMode||null,healUnavailable:w.runtime.healUnavailable||null,unhittable:w.runtime.unhittableLog||[],lastItemUse:b?.lastItemUse||null,
    jump:w.runtime.travel?.jumpReason,escapePath:w.runtime.travel?.exitLock,
    autoTrap:w.runtime.lastTrapBatch,pendingInventory:b?.pendingStackRequest,anvilExit:w.runtime.travel?.anvilExit,

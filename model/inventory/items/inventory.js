@@ -108,6 +108,7 @@ async function openInventory(bot,signal){signal??=bot.operationSignal;
  try{await bot.inventoryOpening;}finally{bot.inventoryOpening=null;}
 }
 function applyResponse(bot,list,response){
+   bot.inventoryRevision=(bot.inventoryRevision||0)+1;
    for(const c of list){const array=bot.array(c.type);if(!array)throw Error('コンテナが閉じました');array[c.slot]=clone(c.item);}
    for(const container of response.containers||[]){const t=canonical(typeof container.slot_type==='string'?container.slot_type:container.slot_type?.container_id),array=bot.array(t);if(!array)continue;
     for(const slot of container.slots||[]){if(slot.count===0)array[slot.slot]=null;else if(array[slot.slot]){array[slot.slot].count=slot.count;if(slot.item_stack_id!==undefined)array[slot.slot].stack_id=slot.item_stack_id;if(slot.durability_correction>0)array[slot.slot].metadata=slot.durability_correction;}}
@@ -175,8 +176,8 @@ async function transact(bot,action,changes,signal,force){signal??=bot.operationS
   });
   if(action.type_id==='drop')actions.push(legacyAction('world_interaction',undefined,0,legacyItem(null),{...before[0],count:action.count},0));
   stats.attempts++;
-  bot.client.queue('inventory_transaction',{transaction:{legacy:{legacy_request_id:0},transaction_type:'normal',actions}});
   if(managed)controller.recordPacket();
+  bot.client.queue('inventory_transaction',{transaction:{legacy:{legacy_request_id:0},transaction_type:'normal',actions}});
   bot.client._tick?.();
   trace(bot,'send-legacy',{attempt:stats.attempts,actions:actions.map(a=>({window:a.window_id,slot:a.slot,old:itemName(bot,a.old_item),new:itemName(bot,a.new_item)}))});
  };
@@ -227,9 +228,16 @@ async function transact(bot,action,changes,signal,force){signal??=bot.operationS
     if(includesContainer&&bot.window!==originWindow){fail(Error('応答前にコンテナが変わりました'));return;}
     trace(bot,'stack-response',{status:r.status});
     if(managed)controller.response();
-    if(r.status!=='ok'&&r.status!==0){fail(Error('サーバーがアイテム操作を拒否しました'));return;}
+    if(r.status!=='ok'&&r.status!==0){
+     const error=Error('サーバーがアイテム操作を拒否しました');
+     error.code='server_rejected';error.outcome='rejected_by_response';fail(error);return;
+    }
     const proof=new Map();for(const container of r.containers||[]){const t=canonical(typeof container.slot_type==='string'?container.slot_type:container.slot_type?.container_id);for(const slot of container.slots||[])proof.set(`${t}:${slot.slot}`,slot);}
-    if(!matches(bot,list)&&!list.every(c=>proof.get(`${c.type}:${c.slot}`)?.count===(c.item?.count||0))){fail(Error('変更したスロットのサーバー確認がありません'));return;}
+    if(!matches(bot,list)&&!list.every(c=>proof.get(`${c.type}:${c.slot}`)?.count===(c.item?.count||0))){
+     // Some peers ACK with an empty/partial list and report equipment separately.
+     if(managed){partial=true;trace(bot,'await_equipment',{id});return;}
+     fail(Error('変更したスロットのサーバー確認がありません'));return;
+    }
     // With equal counts the response alone cannot identify either swapped item.
     if(managed){
      // For equal counts only a matching stack identity or the slot echo proves a swap.
@@ -274,8 +282,8 @@ async function transact(bot,action,changes,signal,force){signal??=bot.operationS
     }else{
      stats.attempts++;
      trace(bot,'send-stack',{action:action.type_id,source:action.source?.slot,destination:action.destination?.slot});
-     bot.client.queue('item_stack_request',request(id,[action]));
      if(managed)controller.recordPacket();
+     bot.client.queue('item_stack_request',request(id,[action]));
      bot.client._tick?.();
     }
    }catch(e){fail(e);}
@@ -285,7 +293,9 @@ async function transact(bot,action,changes,signal,force){signal??=bot.operationS
  }catch(e){bot[result]={id,status:'failed',mode:type,...stats,at:Date.now(),reason:e.message,outcome:e.staleOldItem?'rejected_stale_old_item':e.outcome||(e.consumed?'consumed':'failed')};
    // A stale old_item is a definite rejection: rebuild the swap from the
    // server's current slots and send it once more immediately.
-   if(e.staleOldItem&&!action._staleRetry&&action.type_id==='swap'&&list.length===2&&bot.connected&&!signal?.aborted&&epoch===bot.abortVersion){
+   // The new item in this slot may be a sword, not a totem. Re-select
+   // through the controller instead of replaying a swap on that slot.
+   if(!managed&&e.staleOldItem&&!action._staleRetry&&action.type_id==='swap'&&list.length===2&&bot.connected&&!signal?.aborted&&epoch===bot.abortVersion){
     const a=clone(current(bot,list[0])),b1=clone(current(bot,list[1]));
     (bot.inventoryStats??={ops:0,ok:0,failed:0,timeouts:0,optimistic:0,totalMs:0,maxMs:0,recent:[],byKind:{}}).staleRetries=(bot.inventoryStats.staleRetries||0)+1;
     return transact(bot,{...action,_staleRetry:true},[{type:list[0].type,slot:list[0].slot,item:b1},{type:list[1].type,slot:list[1].slot,item:a}],signal,force);
