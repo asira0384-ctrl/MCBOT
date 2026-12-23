@@ -1,29 +1,29 @@
-FROM public.ecr.aws/docker/library/node:24-bookworm-slim AS inference
-RUN apt-get update && apt-get install -y --no-install-recommends python3 python3-venv python3-dev build-essential cmake ninja-build curl ca-certificates && rm -rf /var/lib/apt/lists/*
-WORKDIR /opt/lumis
-COPY model/chat/ai/inference/requirements.txt .
-RUN python3 -m venv /opt/lumis/venv && \
-    CMAKE_ARGS="-DGGML_NATIVE=OFF -DGGML_OPENMP=OFF" CMAKE_BUILD_PARALLEL_LEVEL=2 \
-    /opt/lumis/venv/bin/pip install --no-cache-dir -r requirements.txt
-RUN curl --fail --location --retry 3 --max-time 600 \
-    "https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF/resolve/6dd44a1fb35d11b5d1b28902876ce3cc9e882d0e/qwen2.5-0.5b-instruct-q4_k_m.gguf" -o model.gguf && \
-    echo "74a4da8c9fdbcd15bd1f6d01d621410d31c6fc00986f5eb687824e7b93d7a9db  model.gguf" | sha256sum -c -
-
-FROM public.ecr.aws/docker/library/node:24-bookworm-slim
+# ---- ビルド ----
+FROM node:22-bookworm-slim AS build
 WORKDIR /app
-RUN apt-get update && apt-get install -y --no-install-recommends git ca-certificates python3 libstdc++6 && rm -rf /var/lib/apt/lists/*
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl && rm -rf /var/lib/apt/lists/*
+
+# 声の照合モデル（約28MB）。中身が変わっていないかも確認する
+RUN mkdir -p models \
+ && curl -fsSL --retry 3 -o models/speaker.onnx \
+    https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx \
+ && echo "53cab20ba8f2eb2f6e2d89ecc18e88ef3222169b61b4419cbc13666744a4574b  models/speaker.onnx" | sha256sum -c -
+
 COPY package.json package-lock.json ./
-COPY scripts ./scripts
-RUN git config --global url."https://github.com/".insteadOf "ssh://git@github.com/" && npm ci --omit=dev --ignore-scripts && node scripts/prepare-raknet.js
-COPY --from=inference /opt/lumis /opt/lumis
+# 部品は全部ビルド済みのものが入っているので、インストール時のスクリプト（ソースからの作り直し）は不要
+RUN npm ci --ignore-scripts
+COPY tsconfig.json ./
 COPY src ./src
-COPY model ./model
-COPY desktop ./desktop
-COPY desktop-native/descriptions-ja.h desktop-native/descriptions-detail.h desktop-native/main.cpp ./desktop-native/
-COPY discord ./discord
-COPY data/*.js ./data/
-COPY web ./web
-COPY vendor ./vendor
-ENV NODE_ENV=production
-EXPOSE 830
-CMD ["node", "src/index.js"]
+RUN npm run build && npm prune --omit=dev --ignore-scripts
+
+# ---- 実行 ----
+FROM node:22-bookworm-slim
+WORKDIR /app
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates && rm -rf /var/lib/apt/lists/*
+ENV NODE_ENV=production DATA_DIR=/data
+COPY --from=build /app/node_modules ./node_modules
+COPY --from=build /app/models ./models
+COPY --from=build /app/dist ./dist
+COPY knowledge ./knowledge
+COPY package.json ./
+CMD ["node", "dist/index.js"]

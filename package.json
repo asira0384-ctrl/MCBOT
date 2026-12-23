@@ -1,27 +1,29 @@
 {
-  "name": "lumisbot",
-  "version": "0.3.46",
+  "name": "discord-voice-ai-bot",
+  "version": "2.0.0",
   "private": true,
-  "description": "LumisBot management for Minecraft Bedrock",
-  "main": "src/index.js",
+  "type": "module",
+  "description": "VCで会話できる日本語AI Discordボット",
   "scripts": {
-    "start": "node src/index.js",
-    "test": "node --test \"verification/**/*.test.js\"",
-    "prestart": "node scripts/prepare-raknet.js",
-    "pretest": "node scripts/prepare-raknet.js"
+    "build": "tsc -p tsconfig.json",
+    "start": "node dist/index.js",
+    "check": "tsc -p tsconfig.json --noEmit"
   },
   "engines": {
-    "node": ">=24 <25"
+    "node": ">=22.12.0"
   },
   "dependencies": {
-    "bedrock-protocol": "3.61.0",
-    "discord.js": "14.27.0",
-    "minecraft-data": "3.119.0",
-    "prismarine-auth": "3.1.1",
-    "prismarine-chunk": "1.41.0",
-    "prismarine-nbt": "2.8.0",
-    "prismarine-registry": "1.12.0",
-    "raknet-native": "1.2.3",
-    "vec3": "0.2.0"
+    "@discordjs/voice": "^0.19.2",
+    "better-sqlite3": "^13.2.0",
+    "discord.js": "^14.28.1",
+    "opusscript": "^0.0.8",
+    "sherpa-onnx-node": "^2.0.4",
+    "ws": "^8.23.4"
+  },
+  "devDependencies": {
+    "@types/better-sqlite3": "^9.6.0",
+    "@types/node": "^22.20.8",
+    "@types/ws": "^8.18.2",
+    "typescript": "^7.1.2"
   }
 }
