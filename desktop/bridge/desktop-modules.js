@@ -137,7 +137,7 @@ function snapshot(m){return [...m.names.keys()].map(id=>{const s=m.store.bot(id)
  for(const n of ['KillAura','CrystalAura','PistonCrystal'])values[n].Targets=cfg.attackAll?'All Players':'Enemies';for(const n of ['KillAura','CrystalAura','PistonCrystal']){values[n].Rotate=cfg[n==='KillAura'?'rotateKA':n==='CrystalAura'?'rotateCA':'rotatePA']!==false;values[n]['Rotation Delay']=cfg[n==='KillAura'?'rotateDelayKA':n==='CrystalAura'?'rotateDelayCA':'rotateDelayPA']??0;}const live=w?.runtime?.config;
  const combatEffective=live?Object.fromEntries(['kaCps','attackDelay','crystalPlaceRange','crystalBreakRange','blockReach','crystalPipeline','rotateDelayCA','crystalSync','crystalPostDelay','chainRange','chainTriggerRange','maxMyChainDamage','crystalSelfDamage','crystalWallPlace'].map(k=>[k,live[k]??(k==='crystalBreakRange'?live.blockReach:undefined)])):null;
  const stats=w?.runtime?.bowStats;
- return {id,states,values,combatEffective,bow:stats?{phase:stats.phase,requests:stats.requests,confirmed:stats.confirmed}:{}};});}
+ return {id,states,values,combatEffective,bow:stats?{phase:stats.phase,requests:stats.requests,confirmed:stats.confirmed,arrows:stats.arrows,hits:stats.hits,perSecond:stats.confirmedPerSecond,best:stats.bestPerSecond}:{}};});}
 async function apply(web,session,d){
  if(typeof d.module!=='string'||!Object.hasOwn(catalog,d.module)||!(typeof d.enabled==='boolean'||d.enabled===null))throw fail('Specify a module and its ON/OFF state');
  const m=web.manager,n=d.module,c=catalog[n],v=validate(n,d.values),ids=web.targets(d.target),on=d.enabled; if(!ids.length)throw fail('Select bots');
@@ -151,7 +151,7 @@ async function apply(web,session,d){
    const s=m.store.bot(id),w=m.workers.get(id),ds=s.desktopSettings??={};
    ds[n]={...validate(n,{...ds[n],...d.values}),enabled:on??!!ds[n]?.enabled};
    if(on===true){s.runtimePaused=false;if(w?.runtime)w.runtime.paused=false;}
-   if(on===false)w?.runtime?.bowAbort?.abort();
+   if(on===false&&w?.runtime?.bowAbort){w.runtime.bowStopReason='turned_off';w.runtime.bowAbort.abort();}
    m.changed?.(id,'desktop');
   }
   m.store.save();return {ok:true,result:'FastCrossbow settings saved'};

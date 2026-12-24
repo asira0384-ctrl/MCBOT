@@ -675,7 +675,7 @@ else if(job.kind=="debug"){auto r=api(job.path,job.data);if(!r.contains("report"
  std::lock_guard<std::recursive_mutex> lock(dataMutex);
  const auto now=GetTickCount64();
  const int frames=std::count_if(mapPaintTimes.begin(),mapPaintTimes.end(),[now](auto t){return now-t<1000;});
- r["report"]["client"]={{"version","0.3.47"},{"apiVersion",2},{"width",cw},{"height",ch},{"dpi",GetDpiForWindow(hwnd)},
+ r["report"]["client"]={{"version","0.3.48"},{"apiVersion",2},{"width",cw},{"height",ch},{"dpi",GetDpiForWindow(hwnd)},
   {"layout",sv("ClickGUI","Layout Mode","Auto")},{"map",[&]{
    const auto&st=mapRenderer.stats;
    int pending=0,meshes=0;double buildMs=0;std::string meshError;size_t meshQuads=0;
@@ -953,13 +953,15 @@ if(m=="Lyrics"){
 }
 if(m=="ClickGUI"){inlineButton(g,"Reset Layout",x,y,w,"layout-reset");y+=28;}
 if(m=="FastCrossbow"){
- std::string line="Select a connected bot",counts="Requests 0    /    Arrows 0";
+ std::string line="Select a connected bot",counts="Sent 0  Confirmed 0  Arrows 0  Hits 0",rate="";
  for(auto &row:state["desktopModules"])if(target=="all"||target==std::to_string(row.value("id",0))){
   auto s=row.value("bow",J::object());
   line="Bot "+std::to_string(row.value("id",0))+"   "+str(s,"phase","idle");
-  counts="Requests "+std::to_string(s.value("requests",0))+"   /   Arrows "+std::to_string(s.value("confirmed",0));break;
+  // v0.3.48: shots sent / shots confirmed by an owned arrow / all arrows / hurt notices, and the best second
+  counts="Sent "+std::to_string(s.value("requests",0))+"  Confirmed "+std::to_string(s.value("confirmed",0))+"  Arrows "+std::to_string(s.value("arrows",0))+"  Hits "+std::to_string(s.value("hits",0));
+  rate="Now "+std::to_string(s.value("perSecond",0))+"/s   Best "+std::to_string(s.value("best",0))+"/s (confirmed)";break;
  }
- txt(g,line,x+5,y,w-10,20,theme("Text"),10);y+=21;txt(g,counts,x+5,y,w-10,20,theme("Off Text"),10);y+=21;
+ txt(g,line,x+5,y,w-10,20,theme("Text"),10);y+=21;txt(g,counts,x+5,y,w-10,20,theme("Off Text"),10);y+=21;txt(g,rate,x+5,y,w-10,20,theme("Off Text"),10);y+=21;
 }
 if(m=="AutoCreateKit"){inlineButton(g,"Open Kit Studio",x,y,w,"kit-open","open");y+=28;}
 if(m=="Piano"){inlineButton(g,"Open MIDI",x,y,w,"piano","open");y+=28;inlineButton(g,pianoRt.playing?"Pause":"Play",x,y,w,"piano","play");y+=28;inlineButton(g,"Stop",x,y,w,"piano","stop");y+=28;}
@@ -993,7 +995,7 @@ if(m=="TeamMode")h+=28*(1+arrayMember(state,"miningTeams").size());
 if(m=="RecoveryLog"||m=="KillLog")h+=28*(m=="RecoveryLog"?2:1)+std::max(25.f,55.f*(float)std::min<size_t>(35,arrayMember(logReports.value(m,J::object()),"rows").size()));
 if(m=="AutoBuilder")h+=156;
 if(m=="StashHunter")h+=118;
-if(m=="AdminUser"||m=="ClickGUI"||m=="HUDMap"||m=="MidClick")h+=28;if(m=="FastCrossbow")h+=42;if(m=="AutoCreateKit")h+=28;if(m=="Piano")h+=84;
+if(m=="AdminUser"||m=="ClickGUI"||m=="HUDMap"||m=="MidClick")h+=28;if(m=="FastCrossbow")h+=63;if(m=="AutoCreateKit")h+=28;if(m=="Piano")h+=84;
 if(m=="Lyrics")h+=56+(localLyricsMode()||localLyrics.active?26:0);
 if(m=="Xbox Friends")h+=150+52*arrayMember(state.value("xboxFriends",J::object()).value(target,J::object()),"worlds").size();
 if(m=="GroupCreate")h+=28*(1+arrayMember(state,"bots").size());
@@ -2002,7 +2004,7 @@ const wchar_t* accessTitle=L"LumisBot · 管理コンソール";
 #else
 const wchar_t* accessTitle=L"LumisBot · ログイン";
 #endif
-http=WinHttpOpen(L"LumisBot/0.3.47",WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,WINHTTP_NO_PROXY_NAME,WINHTTP_NO_PROXY_BYPASS,0);WinHttpSetTimeouts(http,8000,8000,12000,12000);
+http=WinHttpOpen(L"LumisBot/0.3.48",WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,WINHTTP_NO_PROXY_NAME,WINHTTP_NO_PROXY_BYPASS,0);WinHttpSetTimeouts(http,8000,8000,12000,12000);
 WNDCLASSEXW wc{};wc.cbSize=sizeof(wc);wc.hInstance=inst;wc.lpfnWndProc=wndproc;wc.lpszClassName=L"AsiraNative";wc.hCursor=LoadCursor(0,IDC_ARROW);wc.hIcon=wc.hIconSm=LoadIconW(inst,MAKEINTRESOURCEW(1));RegisterClassExW(&wc);hwnd=CreateWindowExW(WS_EX_ACCEPTFILES,wc.lpszClassName,accessTitle,WS_OVERLAPPEDWINDOW|WS_CLIPCHILDREN,CW_USEDEFAULT,CW_USEDEFAULT,1500,930,0,0,inst,0);ShowWindow(hwnd,show);UpdateWindow(hwnd);std::thread network(worker);MSG msg;while(GetMessageW(&msg,0,0,0)>0){if(editWnd&&msg.hwnd==editWnd&&msg.message==WM_KEYDOWN&&(msg.wParam==VK_ESCAPE&&!editComposing||msg.wParam==VK_RETURN&&!imeOwnsEnter(editWnd)&&(!(GetWindowLongPtrW(editWnd,GWL_STYLE)&ES_MULTILINE)||(GetAsyncKeyState(VK_CONTROL)&0x8000)))){bool send=editing.m=="HUDIGNGPT"&&msg.wParam==VK_RETURN;commitEdit();if(send)invoke(Hit{0,0,0,0,"aisend"});InvalidateRect(hwnd,0,FALSE);continue;}TranslateMessage(&msg);DispatchMessageW(&msg);}running=false;WinHttpCloseHandle(http);if(network.joinable())network.join();if(assistantThread.joinable())assistantThread.join();return 0;}
 
 

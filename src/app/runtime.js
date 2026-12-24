@@ -846,7 +846,7 @@ class Runtime {
     }
   }
   stop(cancelSafety = true) {
-    this.worker.kitJob?.stop('Stopped');this.bowAbort?.abort();
+    this.worker.kitJob?.stop('Stopped');if(this.bowAbort){this.bowStopReason??='runtime_stop';this.bowAbort.abort();}
     this.resumeCleanup = false;
     this.resumeMining = false;
     this.selfDefense.stop();
@@ -1144,7 +1144,7 @@ class Runtime {
   }
   async combatPulse() {
     const b = this.bot;
-    const blocked=this.bowTask?'fast_crossbow':this.worker.running||this.worker.startRequested||this.worker.cleanupRequested?'mining':
+    const blocked=this.bowTask||this.bowWants?'fast_crossbow':this.worker.running||this.worker.startRequested||this.worker.cleanupRequested?'mining':
       this.combatBusy?'combat_busy':this.destroyed||!b.connected||b.ended||b.loggingOut||b.dead?'inactive':
       this.paused?'paused':this.safety.active?'safety':this.travel.route||this.pendingMove?'route':
       !this.canFight()?'combat_disabled':this.restock.running||this.receiving||b.manualInventoryBusy?'inventory':null;
@@ -1500,7 +1500,7 @@ class Runtime {
     this.botListeners.push([event,handler]);
   }
   destroy() {
-    this.worker.kitJob?.stop('Disconnected');this.bowAbort?.abort();this.bowDetach?.();
+    this.worker.kitJob?.stop('Disconnected');if(this.bowAbort){this.bowStopReason='disconnected';this.bowAbort.abort();}this.bowDetach?.();
     if (this.destroyed) return;
     this.destroyed = true;
     this.postMelee=null;

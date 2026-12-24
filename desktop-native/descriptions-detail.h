@@ -2,7 +2,7 @@
 
 // Verified UI actions and settings. Scope-specific keys take priority.
 static const std::map<std::string,std::array<std::string,2>> detailedHelp={
- {"FastCrossbow",{"射程内で視線が通る相手に、指定の矢で連射します。装填済みを優先し、自分のBotとFriendは除外します。発射要求と、所有者を確認できた矢を別々に数えます。","Fires selected arrows at visible targets, using charged crossbows first. Friends and managed bots are excluded. Requests and observed shots are counted separately."}},
+ {"FastCrossbow",{"射程内で視線が通る相手に、指定の矢で連射します。装填済みのクロスボウ（ホットバー）を順に撃ち、空になったら1本ずつ装填します。装填は1本あたり1.25秒（Quick Chargeで短縮）かかるため、10本/秒に近い速度は装填済みのクロスボウが複数ある間だけです。表示はSent＝送信、Confirmed＝サーバーから自分の矢を確認、Arrows＝矢の総数（Multishot含む）、Hits＝発射後1.5秒以内の被弾通知です。","Fires selected arrows at visible targets. Loaded hotbar crossbows fire one after another; empty ones are reloaded one at a time (1.25 s each, less with Quick Charge), so near 10 per second only lasts while several are loaded. Sent = requests, Confirmed = own arrows seen from the server, Arrows = all own arrows (Multishot), Hits = hurt notices within 1.5 s."}},
  {"FastCrossbow/Arrow",{"Harming IIは致傷II、Harming Iは致傷I、Normalは通常の矢です。Anyは矢の種類を限定しません。指定と違う装填済みの矢は発射しません。","Choose Harming II, Harming I or Normal arrows. Any accepts all arrows. Crossbows loaded with another type are skipped."}},
  {"FastCrossbow/Interval ms",{"発射要求の最短間隔を100～3000ミリ秒で指定します。装填、持ち替え、サーバーの応答によって実際の間隔は長くなります。","Minimum time between shot requests in milliseconds, from 100 to 3000. Charging, switching and server updates can take longer."}},
  {"FastCrossbow/Range",{"対象を探す最大距離を2～48ブロックで指定します。遮蔽物がある場合は発射を見送ります。","Maximum targeting distance in blocks, from 2 to 48. Blocked targets are skipped."}},
