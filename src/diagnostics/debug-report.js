@@ -37,6 +37,7 @@ function report(manager,ids){
    connection:manager.connectionKeeper?.snapshot(id),lastExit:s.lastConnectionExit?{kind:s.lastConnectionExit.kind,reason:s.lastConnectionExit.reason,at:s.lastConnectionExit.at,packets:packets(s.lastConnectionExit.packets),packetIssue:s.lastConnectionExit.packetIssue,requests:s.lastConnectionExit.requests,evidence:s.lastConnectionExit.evidence}:null,
    packets:packets(exit?.packets),requests:exit?.requests,evidence:exit?.evidence,packetIssue:exit?.issue,rejectedBlockActions:b?.rejectedBlockActions||0,runtimeErrors:w?.runtime?.featureErrors});
   if(w?.runtime)row.combat=clean({
+   fastCrossbow:w.runtime.bowStats||null,autoCreateKit:w.kitStatus||null,
    battle:w.runtime.tactics?.snapshot?.(),noWeb:b?.webMovement,
    jetpack:{rejected:w.runtime.crystals?.boostRejected||null,leg:w.runtime.travel?.jetTrace||null,estimate:w.runtime.crystals?.boostEstimate||null,enabled:!!w.runtime.config.jetpack,reason:w.runtime.crystals?.jetpackReason||w.runtime.tactics?.report.jetpack||null,active:!!w.runtime.travel?.flight?.jetpack,allowed:!!b?.creativeFlightAllowed,pausedUntil:w.runtime.travel?.blockFlightUntil,blastBoost:w.runtime.crystals?.boostStats||null},
    combatMode:w.runtime.combatMode||null,healUnavailable:w.runtime.healUnavailable||null,unhittable:w.runtime.unhittableLog||[],lastItemUse:b?.lastItemUse||null,

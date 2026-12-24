@@ -3,7 +3,7 @@ const {Vec3}=require('vec3');
 const {norm}=require('../../../src/shared/util');
 function sameRealm(a,b){return a.dimensionId===b.dimensionId&&a.config?.host===b.config?.host&&Number(a.config?.port)===Number(b.config?.port);}
 function friend(runtime,name){const n=norm(name);return [...(runtime.manager.names?.values()||[])].some(v=>norm(v)===n)||(runtime.manager.store?.data?.friends||[]).some(v=>norm(v.name||v)===n)||(runtime.manager.store?.data?.admins||[]).some(v=>norm(v.name)===n);}
-function eligible(runtime,actor){
+function eligible(runtime,actor,allRange=30){
  if(!actor?.player||!actor.position||actor.dimension!==runtime.bot.dimensionId||String(actor.id)===String(runtime.bot._runtimeEntityId)||friend(runtime,actor.name))return false;
  // v0.3.43: an actor carrying the bot's own name is the bot (a second
  // runtime id after a respawn/transfer), and a target the server has shown
@@ -12,7 +12,7 @@ function eligible(runtime,actor){
  if((runtime.unhittable?.get(String(actor.id))?.until||0)>Date.now())return false;
  const entry=(runtime.manager.store?.data?.enemies||[]).find(e=>norm(e.name)===norm(actor.name));
  if(entry)return !entry.xuid||runtime.bot.players.get(norm(actor.name))?.xuid===entry.xuid;
- if(runtime.config.attackAll&&actor.position.distanceTo(runtime.bot.entity.position)<=30)return true;
+ if(runtime.config.attackAll&&actor.position.distanceTo(runtime.bot.entity.position)<=allRange)return true;
  return runtime.config.assist&&[...(runtime.manager.workers?.values()||[])].some(w=>w.runtime&&w.runtime!==runtime&&!w.runtime.paused&&sameRealm(w.bot,runtime.bot)&&w.bot.connected&&w.bot.entity?.position.distanceTo(runtime.bot.entity.position)<=30&&w.runtime.target&&norm(w.runtime.target.name)===norm(actor.name)&&Date.now()-(w.runtime.engagedAt||0)<2000);
 }
 function target(runtime,range){

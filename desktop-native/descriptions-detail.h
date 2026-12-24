@@ -2,6 +2,13 @@
 
 // Verified UI actions and settings. Scope-specific keys take priority.
 static const std::map<std::string,std::array<std::string,2>> detailedHelp={
+ {"FastCrossbow",{"射程内で視線が通る相手に、指定の矢で連射します。装填済みを優先し、自分のBotとFriendは除外します。発射要求と、所有者を確認できた矢を別々に数えます。","Fires selected arrows at visible targets, using charged crossbows first. Friends and managed bots are excluded. Requests and observed shots are counted separately."}},
+ {"FastCrossbow/Arrow",{"Harming IIは致傷II、Harming Iは致傷I、Normalは通常の矢です。Anyは矢の種類を限定しません。指定と違う装填済みの矢は発射しません。","Choose Harming II, Harming I or Normal arrows. Any accepts all arrows. Crossbows loaded with another type are skipped."}},
+ {"FastCrossbow/Interval ms",{"発射要求の最短間隔を100～3000ミリ秒で指定します。装填、持ち替え、サーバーの応答によって実際の間隔は長くなります。","Minimum time between shot requests in milliseconds, from 100 to 3000. Charging, switching and server updates can take longer."}},
+ {"FastCrossbow/Range",{"対象を探す最大距離を2～48ブロックで指定します。遮蔽物がある場合は発射を見送ります。","Maximum targeting distance in blocks, from 2 to 48. Blocked targets are skipped."}},
+ {"FastCrossbow/Rotation",{"ONで相手に視点を合わせます。OFFでは送信済みの視線が相手から4度以内の場合だけ発射します。","Turn to aim before firing. When off, fire only if the last sent aim is within four degrees of the target."}},
+ {"FastCrossbow/Targets",{"Enemiesは敵リスト、All Playersは周辺プレイヤーを対象にします。いずれもFriendと自分のBotを除外します。","Enemies uses the enemy list. All Players also considers nearby players. Neither targets friends or your bots."}},
+ {"AutoCreateKit",{"Botを1体選び、Kit Studioで配置を編集します。Saveは設計だけを保存します。Startで看板から不足分を集め、全41枠が一致したときに作成を要求します。Create Nowは現在の持ち物を使います。","Select one bot and edit its layout in Kit Studio. Save stores only the plan. Start collects missing items and requests creation after all 41 slots match. Create Now uses the current inventory."}},
  {"StashHunter",{"許可範囲（スコープ）の登録と探索を行います。From/Toを入力してSave Scopeを押すと、選択Botの接続先・ディメンションに許可範囲を保存します（所有者のみ、Railwayの環境変数は不要）。同じ座標でDelete Scopeを押すと削除します。地形記録・Playerマーカーもこの範囲を使います。","Registers approved areas (scopes) and runs exploration. Enter From/To and press Save Scope to store the area for the selected bot's server and dimension (owner only, no Railway variable needed). Delete Scope with the same coordinates removes it. Terrain recording and player markers use the same scopes."}},
  {"StashHunter/From X",{"探索範囲の片方の角のX座標を、ブロック単位で指定します。許可されたX/Z範囲内に収めてください。","Set the block X coordinate of the first corner of the approved search rectangle."}},
  {"StashHunter/From Z",{"探索範囲の片方の角のZ座標を、ブロック単位で指定します。","Set the block Z coordinate of the first corner."}},

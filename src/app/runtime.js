@@ -272,8 +272,10 @@ class Runtime {
       this.loopTiming.lagMs = lag;
       this.loopTiming.maxLagMs = Math.max(this.loopTiming.maxLagMs, lag);
       try {
+        if(this.bot.kitActive)return;
         try{this.shieldSwap?.tick();}catch(error){(this.featureErrors??={}).ShieldSwap={at:Date.now(),message:error.message};}
         try{blockTactics.watchOwnHole(this);}catch(error){(this.featureErrors??={}).AutoFill={at:Date.now(),message:error.message};}
+        require('../../model/combat/fast-crossbow').pulse(this);
         this.motionTick();
         this.applyInputSprint();
       } catch (e) {
@@ -622,6 +624,7 @@ class Runtime {
     return (!enemy||this.meleeMayReach(enemy))&&!!cfg?.enabled&&cfg.HoleLock!==false&&require('../../model/movement/navigation/hole-position').hardHole(this.bot,this.selfDefense.pose().floored());
   }
   motionTick() {
+    if(this.bot.kitActive)return;
     try{this.travel.sampleSpeed?.();}catch{}
     const b = this.bot;
     this.telemetry.sample();
@@ -843,6 +846,7 @@ class Runtime {
     }
   }
   stop(cancelSafety = true) {
+    this.worker.kitJob?.stop('Stopped');this.bowAbort?.abort();
     this.resumeCleanup = false;
     this.resumeMining = false;
     this.selfDefense.stop();
@@ -965,7 +969,7 @@ class Runtime {
       if (w.state.respawn) b.requestRespawn();
       return;
     }
-    if (await this.autoLog.check()) return;
+    if (await this.autoLog.check()||b.kitActive) return;
     // A new config or inventory can become available between equipment pulses.
     // Do not await this transaction on the movement/maintenance lane.
     if(!this.paused&&!this.urgentTotem?.task&&!b.offhand?.[0])this.urgentTotem?.request(true);
@@ -1140,7 +1144,7 @@ class Runtime {
   }
   async combatPulse() {
     const b = this.bot;
-    const blocked=this.worker.running||this.worker.startRequested||this.worker.cleanupRequested?'mining':
+    const blocked=this.bowTask?'fast_crossbow':this.worker.running||this.worker.startRequested||this.worker.cleanupRequested?'mining':
       this.combatBusy?'combat_busy':this.destroyed||!b.connected||b.ended||b.loggingOut||b.dead?'inactive':
       this.paused?'paused':this.safety.active?'safety':this.travel.route||this.pendingMove?'route':
       !this.canFight()?'combat_disabled':this.restock.running||this.receiving||b.manualInventoryBusy?'inventory':null;
@@ -1202,7 +1206,7 @@ class Runtime {
   }
   syncCombatHand(enemy){
     const b=this.bot;
-    if(!enemy||this.paused||b.actionHandBusy||b.handUse||b.urgentOffhandPending||b.manualInventoryBusy||
+    if(!enemy||this.bowTask||this.paused||b.actionHandBusy||b.handUse||b.urgentOffhandPending||b.manualInventoryBusy||
        b.pilotApply||b.pendingStackRequest||this.pistonExclusive||this.crystals.piston||this.crystals.boost||
        this.consumeTask||this.worker.running||!this.config.crystalaura||this.config.crystalSwap!=='Switch')return;
     if(Date.now()-(this.handSyncAt||0)<100)return;
@@ -1496,6 +1500,7 @@ class Runtime {
     this.botListeners.push([event,handler]);
   }
   destroy() {
+    this.worker.kitJob?.stop('Disconnected');this.bowAbort?.abort();this.bowDetach?.();
     if (this.destroyed) return;
     this.destroyed = true;
     this.postMelee=null;

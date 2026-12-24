@@ -266,6 +266,13 @@ class WebControl{
      this.mutate(req,session);this.deviceAccess.sessions.delete(session.key);
      this.json(res,200,{ok:true});return;
     }
+    if(route==='kit'&&req.method==='POST'){
+     this.mutate(req,session);
+     const d=await body(req,65536),ids=this.targets(d.target);
+     if(ids.length!==1||String(ids[0])!==String(d.target))throw fail(400,'Select one bot by ID');
+     const run=()=>require('../../desktop/bridge/kit').route(this.manager,ids[0],d);
+     this.json(res,200,['status','scan','load'].includes(d.action)?run():await this.once(req,session,run,{action:'kit-'+d.action,target:d.target}));return;
+    }
     if(route==='catalog'&&req.method==='GET'){this.json(res,200,{catalog:require('../../desktop/bridge/desktop-modules').catalog});return;}
     if(route==='state'&&req.method==='GET'){this.renew(req,res,session);this.json(res,200,{...this.snapshot(),combatCatalogReady:true,desktopModules:require('../../desktop/bridge/desktop-modules').snapshot(this.manager),xboxFriends:Object.fromEntries([...this.manager.names.keys()].map(id=>[id,this.manager.xboxFriends.snapshot(id)])),protocolSelections:Object.fromEntries([...this.manager.names.keys()].map(id=>[id,this.manager.store.bot(id).builderVersion||""])),builderStatus:Object.fromEntries([...this.manager.names.keys()].map(id=>[id,require('../../model/world/autobuilder/builder').status(id)])),csrf:session.csrf,profile:this.publicProfile(session),isOwner:(session.discordId||session.owner)===this.owner});return;}
     if(route==='module'&&req.method==='POST'){this.mutate(req,session);const data=await body(req,65536);const result=await this.once(req,session,()=>require('../../desktop/bridge/desktop-modules').apply(this,session,data),data);this.json(res,200,{...result,desktopModules:require('../../desktop/bridge/desktop-modules').snapshot(this.manager)});this.requestPump();return;}

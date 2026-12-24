@@ -38,6 +38,7 @@ class BedrockBot extends EventEmitter {
   const clearBuilderEntities=()=>{this.builderPots.clear();this.builderChestPairs.clear();};
   this.client.on('change_dimension',clearBuilderEntities);this.client.on('start_game',clearBuilderEntities);
   this.client.on('block_entity_data',packet=>{
+   try{require('../../model/kit/catalog').ingest(this,packet.nbt||packet.namedtag,packet.position);}catch{this.kitTileFailures=(this.kitTileFailures||0)+1;}
    const n=packet.nbt?.value||packet.namedtag?.value,p=packet.position;
    if(!p||!n)return;
    const id=String(n.id?.value||''),k=[p.x,p.y,p.z].join(',');

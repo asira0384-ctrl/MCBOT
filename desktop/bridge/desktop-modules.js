@@ -86,6 +86,8 @@ catalog.AutoHole={group:'Combat',settings:[B('HoleLock',true),R('Range',3.5,1,3.
 catalog.AutoBreak={group:'Combat',settings:[]};
 catalog.AntiPiston={group:'Combat',settings:[]};
 catalog.PearlEscape={group:'Player',settings:[R('Health',12,6,20)]};
+catalog.FastCrossbow={group:'Combat',settings:[E('Arrow','Harming II',['Harming II','Harming I','Normal','Any']),R('Interval ms',100,100,3000,25),R('Range',18,2,48),B('Rotation',true),E('Targets','Enemies',['Enemies','All Players'])]};
+catalog.AutoCreateKit={group:'Misc',action:true,settings:[]};
 catalog.AutoGG={group:'Chat',settings:[T('Message','GG')]};
 catalog.ShieldSwap={group:'Player',settings:[B('RequireBackWall',false),B('AutoSneak',true),R('Heart',8,1,20),B('AntiPiston',true),B('AntiAnchor',true),B('AntiCrystal',true),B('AntiBreak',true)]};
 catalog.NukerPlus={group:'World',settings:[...catalog.Nuke.settings]};
@@ -123,6 +125,9 @@ function snapshot(m){return [...m.names.keys()].map(id=>{const s=m.store.bot(id)
  for(const name of require('../../model/combat/block-tactics').modules){
   const config=s.desktopSettings?.[name];states[name]=!!config?.enabled;values[name]=name==='SelfAnvil'?{Range:config?.Range??5,'Retry Delay':config?.['Retry Delay']??1000,'Reuse Support':config?.['Reuse Support']!==false}:{Range:config?.Range??5};
  }
+ states.AutoCreateKit=!!w?.kitJob;
+ states.FastCrossbow=!!s.desktopSettings?.FastCrossbow?.enabled;
+ values.FastCrossbow=validate('FastCrossbow',s.desktopSettings?.FastCrossbow);
  states.Lyrics=!!w?.bot?.lyrics;values.Lyrics=s.desktopSettings?.Lyrics||{};
  values.AdminUser={'Gamertags or XUIDs':(m.store.data.lumisAdmins||[]).map(user=>user.name||user.xuid).join(', ')};
  const ai=require('../../model/chat/ai/game-ai').settings(m.store);values.Gemini={Access:ai.mode,'Allowed Players':ai.allow.join('\n'),City:ai.city,Debug:ai.debug};
@@ -131,7 +136,8 @@ function snapshot(m){return [...m.names.keys()].map(id=>{const s=m.store.bot(id)
  values.Jetpack={Speed:cfg.jetpackSpeed??1.4,'Minimum Health':cfg.jetpackHealth??12,Rotate:s.desktopSettings?.Jetpack?.Rotate!==false};
  for(const n of ['KillAura','CrystalAura','PistonCrystal'])values[n].Targets=cfg.attackAll?'All Players':'Enemies';for(const n of ['KillAura','CrystalAura','PistonCrystal']){values[n].Rotate=cfg[n==='KillAura'?'rotateKA':n==='CrystalAura'?'rotateCA':'rotatePA']!==false;values[n]['Rotation Delay']=cfg[n==='KillAura'?'rotateDelayKA':n==='CrystalAura'?'rotateDelayCA':'rotateDelayPA']??0;}const live=w?.runtime?.config;
  const combatEffective=live?Object.fromEntries(['kaCps','attackDelay','crystalPlaceRange','crystalBreakRange','blockReach','crystalPipeline','rotateDelayCA','crystalSync','crystalPostDelay','chainRange','chainTriggerRange','maxMyChainDamage','crystalSelfDamage','crystalWallPlace'].map(k=>[k,live[k]??(k==='crystalBreakRange'?live.blockReach:undefined)])):null;
- return {id,states,values,combatEffective};});}
+ const stats=w?.runtime?.bowStats;
+ return {id,states,values,combatEffective,bow:stats?{phase:stats.phase,requests:stats.requests,confirmed:stats.confirmed}:{}};});}
 async function apply(web,session,d){
  if(typeof d.module!=='string'||!Object.hasOwn(catalog,d.module)||!(typeof d.enabled==='boolean'||d.enabled===null))throw fail('Specify a module and its ON/OFF state');
  const m=web.manager,n=d.module,c=catalog[n],v=validate(n,d.values),ids=web.targets(d.target),on=d.enabled; if(!ids.length)throw fail('Select bots');
@@ -139,6 +145,17 @@ async function apply(web,session,d){
  const cmd=(id,text)=>m.execute(String(id),text,'web');
  const coord=k=>{const x=Number(v[k]);if(!Number.isFinite(x)||Math.abs(x)>30000000)throw fail(k+' coordinate is invalid');return x;};
 
+ if(n==='AutoCreateKit')throw fail('Open the kit editor to start');
+ if(n==='FastCrossbow'){
+  for(const id of ids){
+   const s=m.store.bot(id),w=m.workers.get(id),ds=s.desktopSettings??={};
+   ds[n]={...validate(n,{...ds[n],...d.values}),enabled:on??!!ds[n]?.enabled};
+   if(on===true){s.runtimePaused=false;if(w?.runtime)w.runtime.paused=false;}
+   if(on===false)w?.runtime?.bowAbort?.abort();
+   m.changed?.(id,'desktop');
+  }
+  m.store.save();return {ok:true,result:'FastCrossbow settings saved'};
+ }
  if(n==='Lyrics'){
   const lyrics=require('../../model/chat/delivery/lyrics');
   const rows=on===true?lyrics.parse(v.Messages,v['Default Delay']):null;
