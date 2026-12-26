@@ -172,8 +172,8 @@ void drawPilotScene(Graphics& g,float left,float top,float width,float height){
  box(g,left+width/2,top+height/2-5,1,11,Color(255,255,255,255),0);
 }
 void drawPilot(Graphics& g,float W,float H){
- box(g,0,42,W,H-42,Color(255,15,25,28),0);
- drawPilotScene(g,0,42,W,H-88);
+ box(g,0,contentTop(),W,H-contentTop(),Color(255,15,25,28),0);
+ drawPilotScene(g,0,contentTop(),W,H-46-contentTop());
  if(!pilotThird&&!pilotInventory){auto state=g.Save();float bob=(pilotHeld&15)?std::sin(GetTickCount64()*.013)*3.f:0.f;
  g.TranslateTransform(W*.82f,H*.80f+bob);g.RotateTransform(-25.f);float pixel=std::max(4.f,H*.011f);
  const auto& skin=arrayMember(pilotScene,"skin");

@@ -1,5 +1,7 @@
 // Linux unit test for piano-core.h. Build: g++ -std=c++17 -I.. piano.cpp -o piano
 #include "piano-core.h"
+#include "piano-text.h"
+#include "piano-play.h"
 #include <cassert>
 #include <cmath>
 #include <iostream>
@@ -72,5 +74,93 @@ int main(){
  for(int i=0;i<3000;++i){bytes m=f;int edits=1+rnd()%6;for(int e=0;e<edits;++e)m[rnd()%m.size()]=(uint8_t)rnd();if(rnd()%4==0)m.resize(rnd()%m.size());
   try{auto x=piano::parseMidi(m);(void)x;++parsed;}catch(std::exception&){++rejected;}}
  assert(parsed+rejected==3000);
+ // ---- v0.3.49 text sheets ----
+ assert(piano::noteFromName("C4")==60&&piano::noteFromName("C#4")==61&&piano::noteFromName("Db4")==61&&piano::noteFromName("A0")==21&&piano::noteFromName("C8")==108);
+ assert(piano::noteFromName("B#3")==60&&piano::noteFromName("Cb4")==59&&piano::noteFromName("C-1")==0&&piano::noteFromName("G9")==127);
+ assert(piano::noteFromName("H4")==-1&&piano::noteFromName("C")==-1&&piano::noteFromName("C44")==-1&&piano::noteFromName("G#9")==-1);
+ assert(piano::virtualPianoKey('1')==36&&piano::virtualPianoKey('t')==60&&piano::virtualPianoKey('m')==96);
+ assert(piano::virtualPianoKey('!')==37&&piano::virtualPianoKey('T')==61&&piano::virtualPianoKey('B')==94&&piano::virtualPianoKey('#')==-1);
+ {// notes format: tempo, lengths, chord, hold, rest
+  auto r=piano::parseText("tempo 120\nC4 E4:1/2 [C4 E4 G4]:2 _ R D4 // comment\nlen 1/2 | F4 G4",120,"Auto");
+  assert(r.format=="Notes"&&r.ok());
+  auto& n=r.song.notes;assert(n.size()==8);
+  assert(n[0].note==60&&near(n[0].start,0)&&near(n[0].end,500));
+  assert(n[1].note==64&&near(n[1].start,500)&&near(n[1].end,750));
+  assert(near(n[2].start,750)&&near(n[2].end,2250)&&near(n[3].start,750)&&near(n[4].end,2250));   // chord 2 beats + 1 held
+  assert(n[5].note==62&&near(n[5].start,2750)&&near(n[5].end,3250));                              // after a 1-beat rest
+  assert(n[6].note==65&&near(n[6].start,3250)&&near(n[6].end,3500)&&near(n[7].start,3500));       // len 1/2
+  assert(r.steps==6&&near(r.song.lengthMs,3750));
+ }
+ {// "_" after a rest has nothing to hold: reported, not guessed
+  auto r=piano::parseText("C4 R _",120,"Notes");assert(!r.ok()&&r.errors.size()==1&&r.errors[0].line==1&&r.errors[0].column==6);
+ }
+ {// hold extends the previous step
+  auto r=piano::parseText("C4 _:2 D4",60,"Notes");assert(r.ok()&&near(r.song.notes[0].end,3000)&&near(r.song.notes[1].start,3000));
+ }
+ {// errors carry line and column; nothing is played from a text with errors
+  auto r=piano::parseText("C4 D4\nE4 X9 [C4 E4\nF4:abc",120,"Notes");
+  assert(!r.ok()&&r.errors.size()==3);
+  assert(r.errors[0].line==2&&r.errors[0].column==4);
+  assert(r.errors[1].line==2&&r.errors[1].column==7);
+  assert(r.errors[2].line==3&&r.errors[2].column==4);
+  assert(piano::describe(r.errors[0],false).rfind("2行 4文字目",0)==0&&piano::describe(r.errors[0],true).rfind("line 2, column 4",0)==0);
+ }
+ {// virtual piano format: letters, chords, pauses
+  auto r=piano::parseText("tyu [tuo] p|a",120,"Auto");
+  assert(r.format=="Virtual Piano"&&r.ok());
+  const double u=125;   // quarter beat at 120 BPM
+  auto& n=r.song.notes;assert(n.size()==8);
+  assert(n[0].note==60&&near(n[0].start,0)&&n[1].note==62&&near(n[1].start,u)&&n[2].note==64&&near(n[2].start,2*u));
+  assert(near(n[3].start,4*u)&&near(n[4].start,4*u)&&near(n[5].start,4*u));   // chord after one pause
+  assert(n[6].note==69&&near(n[6].start,6*u));
+  assert(n[7].note==71&&near(n[7].start,9*u));                                // "|" = two steps
+  for(auto& x:n)assert(x.end>x.start&&x.end-x.start<=4*u+.01);
+  auto bad=piano::parseText("tyu ~ [ab",120,"Virtual Piano");
+  assert(!bad.ok()&&bad.errors[0].line==1&&bad.errors[0].column==5);
+  auto empty=piano::parseText("   ",120,"Auto");assert(!empty.ok());
+ }
+ // events from text are ordered like MIDI events
+ {auto r=piano::parseText("C4 C4 C4",120,"Notes");for(size_t i=1;i<r.song.events.size();++i){assert(r.song.events[i-1].ms<=r.song.events[i].ms);if(r.song.events[i-1].ms==r.song.events[i].ms)assert(!(r.song.events[i-1].kind==0&&r.song.events[i].kind==1));}}
+ // ---- v0.3.49 step play ----
+ {
+  auto r=piano::parseText("[C4 E4] D4 F4",120,"Notes");
+  auto steps=piano::buildSteps(r.song);assert(steps.size()==3&&steps[0].notes==std::vector<int>({60,64}));
+  piano::StepPlayer sp;sp.load(steps);
+  const int AT=0xC0,BR=0xDB;   // JIS "@" and "[" virtual keys
+  auto a=sp.press(AT);assert(a==std::vector<int>({60,64}));
+  assert(sp.press(AT).empty());                 // key repeat does not advance
+  auto b=sp.press(BR);assert(b==std::vector<int>({62}));   // the other key plays the next step while "@" is held
+  assert(sp.release(AT)==std::vector<int>({60,64}));      // releasing "@" stops only its notes
+  assert(sp.release(AT).empty());
+  assert(sp.release(BR)==std::vector<int>({62}));
+  assert(sp.press(AT)==std::vector<int>({65})&&sp.finished());
+  assert(sp.press(BR).empty());                 // end of song
+  assert(sp.releaseAll()==std::vector<int>({65})&&sp.down.empty());
+  sp.reset();assert(sp.upcoming()&&sp.upcoming()->notes.size()==2&&near(sp.positionMs(),0));
+  // drums skipped, transposed notes outside 0..127 dropped, chord tolerance
+  piano::Song d;d.notes={{0,100,36,9,100},{0,100,60,0,100},{20,100,64,0,100},{100,200,126,0,100}};
+  auto ds=piano::buildSteps(d,2);assert(ds.size()==1&&ds[0].notes==std::vector<int>({62,66}));
+ }
+ // ---- v0.3.49 bars and sparks ----
+ {
+  piano::Bar b;
+  assert(!piano::risingBar(100,-1,50,.1,80,300,b));
+  assert(piano::risingBar(100,-1,600,.1,80,300,b)&&near(b.bottom,0)&&near(b.top,50));      // held: grows from the key
+  assert(piano::risingBar(100,110,150,.1,80,300,b)&&near(b.bottom,0)&&near(b.top,5));     // 10 ms tap drawn 80 ms long
+  assert(piano::risingBar(100,110,400,.1,80,300,b)&&near(b.bottom,22)&&near(b.top,30));   // then it rises, 8 px long
+  assert(piano::risingBar(0,1000,1500,.1,80,300,b)&&near(b.top-b.bottom,100));             // long press: its length
+  assert(!piano::risingBar(0,1000,5000,.1,80,300,b));                                      // left the lane
+  assert(piano::fallingBar(1000,1500,500,.2,80,400,b)&&near(b.bottom,100)&&near(b.top,200));
+  assert(!piano::fallingBar(1000,1500,2000,.2,80,400,b)&&!piano::fallingBar(5000,5100,0,.2,80,400,b));
+  piano::Sparks s;s.burst(60,12,1);assert(s.list.size()==12);
+  for(int i=0;i<10;++i)s.update(30);for(auto& x:s.list)assert(x.note==60&&x.y>0);
+  for(int i=0;i<40;++i)s.update(30);assert(s.list.empty());
+  for(int i=0;i<100;++i)s.burst(60+i%10,10,1);assert(s.list.size()==s.limit);
+  // the key a spark belongs to keeps its position when the layout changes
+  float x0,w0,x1,w1;auto small=piano::layout(48,72,300),large=piano::layout(21,108,1200);
+  assert(piano::keyGeometry(small,60,x0,w0)&&piano::keyGeometry(large,60,x1,w1));
+  assert(near(x0,(60-48)/12*7*300.f/15)&&!piano::keyGeometry(small,30,x0,w0));
+ }
  std::cout<<"piano: SMF parse (tempo map, running status, vel-0 off, open note, lyrics), text lyric timing, layout, hit test, key map passed\n";
+ std::cout<<"piano 0.3.49: text sheets (notes + virtual piano, errors with line/column), step play (@/[), bars, sparks passed\n";
 }

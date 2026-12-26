@@ -23,5 +23,14 @@ int main(){
  assert(big.toggle.x==300&&big.pilot.x==455);   // wide windows keep the old positions
  auto small=topbar::compute(480,false,false);
  assert(!small.search.show&&!small.protocolA.show&&!small.subtitle.show);
- std::cout<<"topbar: "<<checked<<" widths/modes without overlap or clipping\n";
+ // v0.3.49: with the custom title bar the three window buttons (3 x 46 px)
+ // take the right edge; the minimum window width is 640, so the controls get
+ // at least 502 px and must stay left of the buttons.
+ int framed=0;
+ for(float W=640;W<=2560;W+=8)for(int offlog=0;offlog<2;++offlog){
+  const float usable=W-138;auto l=topbar::compute(usable,offlog,false);
+  for(auto b:{l.toggle,l.pilot,l.protocolA,l.protocolB,l.search,l.profile,l.logout,l.inventory})if(b.show)assert(b.x>=0&&b.x+b.w<=usable);
+  assert(l.toggle.show&&l.logout.show);++framed;
+ }
+ std::cout<<"topbar: "<<checked<<" widths/modes without overlap or clipping, "<<framed<<" with window buttons\n";
 }
